@@ -12,9 +12,9 @@ concurrency:
 
 # The single app artifact includes both process adapters. UI tests run separately.
 jobs:
-  python:
-    # macos-26 carries Xcode 26.x, which the embedded-Python shipping scheme
-    # needs. The Python.framework module map does not resolve under Xcode 16.x.
+  static:
+    # Fast lane: source-text contracts + native stamp regressions. No app
+    # build, so it gates in ~4 minutes while the build lanes churn.
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -58,22 +58,6 @@ jobs:
             "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest \
             Tests.static.test_native_stamp_reference -v
 
-      - name: Resolve shipping Swift packages
-        run: |
-          set -euo pipefail
-          xcodebuild -resolvePackageDependencies \
-            -project Columba.xcodeproj \
-            -scheme Columba
-
-      - name: Find simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          DEVICE_ID=$(xcrun simctl list devices available -j \
-            | python3 -c "import sys,json; devs=json.load(sys.stdin)['devices']; print(next(d['udid'] for rt in devs for d in devs[rt] if 'iPhone' in d['name']))")
-          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
-          echo "Using simulator: $DEVICE_ID"
-
       - name: Run static host and entitlement contracts
         run: |
           set -euo pipefail
@@ -115,6 +99,49 @@ jobs:
             Tests.static.test_contacts_network_performance \
             Tests.static.test_tag_version_stamp
 
+  python:
+    # macos-26 carries Xcode 26.x, which the embedded-Python shipping scheme
+    # needs. The Python.framework module map does not resolve under Xcode 16.x.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone sibling packages
+        run: |
+          set -euo pipefail
+          git clone https://github.com/torlando-tech/LXST-swift.git ../LXST-swift
+
+      - name: Fetch Python framework + wheels
+        run: |
+          set -euo pipefail
+          support/fetch-python.sh
+          support/fetch-wheels.sh
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          echo "Available Xcodes:"; ls -d /Applications/Xcode_*.app 2>/dev/null || true
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Resolve shipping Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Columba.xcodeproj \
+            -scheme Columba
+
+      - name: Find simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          DEVICE_ID=$(xcrun simctl list devices available -j \
+            | python3 -c "import sys,json; devs=json.load(sys.stdin)['devices']; print(next(d['udid'] for rt in devs for d in devs[rt] if 'iPhone' in d['name']))")
+          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $DEVICE_ID"
+
       # Verify a standalone production-layout app before xcodebuild test embeds
       # ColumbaAppTests.xctest under PlugIns in its hosted test copy.
       - name: Build shipping artifact (embedded Python)
@@ -150,28 +177,6 @@ jobs:
             -resultBundlePath TestResults.xcresult \
             -enableCodeCoverage YES \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
-
-      # A normal Release build still contains symbols that Xcode removes during
-      # archive post-processing. Force that stripping stage and inspect the
-      # final Mach-O against every embedded-Python C ABI export.
-      - name: Build post-processed Release artifact
-        run: |
-          set -euo pipefail
-          xcodebuild build \
-            -project Columba.xcodeproj \
-            -scheme Columba \
-            -configuration Release \
-            -sdk iphonesimulator \
-            -destination "id=${{ steps.sim.outputs.device_id }}" \
-            -derivedDataPath "$PWD/DerivedData-Python" \
-            DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
-
-      - name: Verify post-processed Release native ABI
-        run: |
-          set -euo pipefail
-          RELEASE_APP="$PWD/DerivedData-Python/Build/Products/Release-iphonesimulator/ColumbaApp.app"
-          python3 support/verify-flavor-artifact.py unified "$RELEASE_APP" --allow-empty-simulator-entitlements
 
       - name: Export coverage report (function-level lcov)
         run: |
@@ -217,6 +222,72 @@ jobs:
         with:
           files: coverage/coverage.lcov
           fail_ci_if_error: false
+
+  release-abi:
+    # Release post-processing + embedded-Python C ABI export check. Fully
+    # independent of the Debug test lane, so it runs in parallel instead of
+    # extending the python lane's critical path.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone sibling packages
+        run: |
+          set -euo pipefail
+          git clone https://github.com/torlando-tech/LXST-swift.git ../LXST-swift
+
+      - name: Fetch Python framework + wheels
+        run: |
+          set -euo pipefail
+          support/fetch-python.sh
+          support/fetch-wheels.sh
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          echo "Available Xcodes:"; ls -d /Applications/Xcode_*.app 2>/dev/null || true
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Resolve shipping Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Columba.xcodeproj \
+            -scheme Columba
+
+      - name: Find simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          DEVICE_ID=$(xcrun simctl list devices available -j \
+            | python3 -c "import sys,json; devs=json.load(sys.stdin)['devices']; print(next(d['udid'] for rt in devs for d in devs[rt] if 'iPhone' in d['name']))")
+          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $DEVICE_ID"
+
+      # A normal Release build still contains symbols that Xcode removes during
+      # archive post-processing. Force that stripping stage and inspect the
+      # final Mach-O against every embedded-Python C ABI export.
+      - name: Build post-processed Release artifact
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Columba.xcodeproj \
+            -scheme Columba \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.device_id }}" \
+            -derivedDataPath "$PWD/DerivedData-Python" \
+            DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Verify post-processed Release native ABI
+        run: |
+          set -euo pipefail
+          RELEASE_APP="$PWD/DerivedData-Python/Build/Products/Release-iphonesimulator/ColumbaApp.app"
+          python3 support/verify-flavor-artifact.py unified "$RELEASE_APP" --allow-empty-simulator-entitlements
 
   ui:
     if: github.event_name == 'pull_request'
@@ -326,7 +397,11 @@ jobs:
           export PATH="$HOME/.maestro/bin:$PATH"
           mkdir -p ui-screenshots
           screenshot_status=0
-          for flow in contacts-list.yml chats-list.yml settings.yml theme-persistence.yml map.yml interface-connectivity-banner.yml network-interface-details.yml; do
+          # Cold-start policy: only the first flow (baseline wipe) and the
+          # banner flow (asserts cold-route semantics) clear state; the rest
+          # relaunch warm. theme-persistence mutates the theme, so map runs
+          # before it to keep the default-theme capture.
+          for flow in contacts-list.yml chats-list.yml settings.yml map.yml theme-persistence.yml interface-connectivity-banner.yml network-interface-details.yml; do
             if ! (
               cd ui-screenshots
               maestro --device "$DEVICE_ID" test "$GITHUB_WORKSPACE/flows/$flow"

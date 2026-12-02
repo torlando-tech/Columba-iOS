@@ -8,9 +8,11 @@ tags:
 # on the Settings screen, then persist across process termination and relaunch.
 # (Regression: the old themeVersion root rebuild tore down the whole view tree
 # and bounced the user back to Chats on every theme change.)
+# Warm relaunch: state was cleared by contacts-list at the head of the CI
+# lane, so the theme starts at the app default here. The regression this flow
+# guards (persistence across process death) is the killApp + relaunch below,
+# which stays warm on purpose.
 - launchApp:
-    clearState: true
-    clearKeychain: true
     arguments:
       ui-screenshotter: true
 - extendedWaitUntil:
