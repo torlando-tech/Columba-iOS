@@ -35,6 +35,11 @@ struct MapLibreMapView: UIViewRepresentable {
     /// pattern as `centerOnUser`. Raised by the discovery screen's
     /// coordinate row through MapView.
     @Binding var focusCoordinate: CLLocationCoordinate2D?
+    /// The interface whose detail sheet is open (issue #203). Non-nil keeps
+    /// MapLibre's selection highlight on that pin; nil (sheet dismissed)
+    /// deselects it so re-tapping the same pin re-fires `didSelect` and the
+    /// sheet can reopen — the peer route's `selectedPeerHash` contract.
+    @Binding var selectedInterfaceId: String?
     var showsUserLocation: Bool
     var peerLocations: [PeerLocation]
     /// Discovered interfaces that announced a location (issue #203): one
@@ -122,6 +127,10 @@ struct MapLibreMapView: UIViewRepresentable {
             }
             if CLLocationCoordinate2DIsValid(focus) {
                 mapView.setCenter(focus, zoomLevel: 13, animated: true)
+                // Explicit focus wins over the first-location auto-center:
+                // without this, a late first fix yanks the camera off the
+                // interface the user just asked to see.
+                context.coordinator.didCenterOnFirstLocation = true
             }
         }
 
@@ -129,6 +138,7 @@ struct MapLibreMapView: UIViewRepresentable {
         updatePeerAnnotations(on: mapView, coordinator: context.coordinator)
         // Update discovered-interface pins (issue #203)
         updateInterfaceAnnotations(on: mapView, coordinator: context.coordinator)
+        updateInterfaceSelection(on: mapView, coordinator: context.coordinator)
         // Keep the map's selection coherent across peer churn: re-assert the
         // highlight when a newer telemetry tick rebuilt the selected peer's
         // annotation, and clear it when the selection was lifted (sheet
@@ -206,6 +216,7 @@ struct MapLibreMapView: UIViewRepresentable {
             }
         }
 
+        var needsRepaint = false
         for iface in interfaceLocations {
             guard let lat = iface.latitude, let lon = iface.longitude else { continue }
             let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
@@ -215,10 +226,15 @@ struct MapLibreMapView: UIViewRepresentable {
                 UIView.animate(withDuration: 0.5) {
                     existing.coordinate = coordinate
                 }
+                let stale = iface.status == "stale"
+                let repaint = existing.symbolName != category.symbolName
+                    || existing.colorHex != category.colorHex
+                    || existing.isStale != stale
                 existing.title = iface.name
                 existing.symbolName = category.symbolName
                 existing.colorHex = category.colorHex
-                existing.isStale = iface.status == "stale"
+                existing.isStale = stale
+                if repaint { needsRepaint = true }
             } else {
                 let annotation = InterfacePointAnnotation()
                 annotation.coordinate = coordinate
@@ -230,6 +246,12 @@ struct MapLibreMapView: UIViewRepresentable {
                 mapView.addAnnotation(annotation)
                 coordinator.interfaceAnnotations[iface.id] = annotation
             }
+        }
+        // MapLibre caches annotation views: plain property changes do not
+        // repaint a visible pin, so reload the views only when a marker's
+        // paint (stale gray, category color, symbol) actually changed.
+        if needsRepaint {
+            mapView.reloadAnnotations()
         }
     }
 
@@ -258,11 +280,34 @@ struct MapLibreMapView: UIViewRepresentable {
         }
     }
 
+    /// Mirror of `updateSelection` for interface pins (issue #203): keeps
+    /// MapLibre's selection in sync with the SwiftUI-owned sheet state. The
+    /// deselect half is what lets a dismissed sheet reopen — a still-selected
+    /// pin never re-fires `didSelect` on re-tap.
+    private func updateInterfaceSelection(on mapView: MLNMapView, coordinator: Coordinator) {
+        if let id = selectedInterfaceId,
+           let annotation = coordinator.interfaceAnnotations[id] {
+            // No-op when already selected (same guard as the peer path).
+            if annotation !== coordinator.lastSelectedInterfaceAnnotation {
+                mapView.selectAnnotation(annotation, animated: true, completionHandler: nil)
+                coordinator.lastSelectedInterfaceAnnotation = annotation
+            }
+        } else if let last = coordinator.lastSelectedInterfaceAnnotation {
+            if mapView.selectedAnnotations.contains(where: { $0 === last }) {
+                mapView.deselectAnnotation(last, animated: false)
+            }
+            coordinator.lastSelectedInterfaceAnnotation = nil
+        }
+    }
+
     // MARK: - Coordinator
 
     final class Coordinator: NSObject, MLNMapViewDelegate, MLNNetworkConfigurationDelegate {
         @Binding var metersPerPixel: Double
-        private var didCenterOnFirstLocation = false
+        /// Internal (not private): `updateUIView` marks it handled when an
+        /// explicit focus route centers the map, so the first-location
+        /// auto-center below does not override the requested view.
+        var didCenterOnFirstLocation = false
 
         /// Whether HTTP tile fetching is allowed.
         var httpEnabled = true
@@ -278,6 +323,10 @@ struct MapLibreMapView: UIViewRepresentable {
         /// Tracks discovered-interface annotations by `iface.id`
         /// (issue #203).
         var interfaceAnnotations: [String: InterfacePointAnnotation] = [:]
+
+        /// Last interface annotation the representable selected
+        /// programmatically (issue #203 selection sync).
+        var lastSelectedInterfaceAnnotation: MLNAnnotation?
 
         /// Fired when the user taps a peer pin (main thread).
         var onPeerTapped: ((Data) -> Void)?

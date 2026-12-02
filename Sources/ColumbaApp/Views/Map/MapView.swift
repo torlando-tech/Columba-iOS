@@ -70,6 +70,10 @@ struct MapView: View {
                 metersPerPixel: $metersPerPixel,
                 selectedPeerHash: $selectedPeerHash,
                 focusCoordinate: $focusCoordinate,
+                selectedInterfaceId: Binding(
+                    get: { selectedInterface?.id },
+                    set: { if $0 == nil { selectedInterface = nil } }
+                ),
                 showsUserLocation: locationAuthorized,
                 peerLocations: locationSharingManager.map { Array($0.peerLocations.values) } ?? [],
                 interfaceLocations: discoveredWithLocation,
@@ -209,7 +213,7 @@ struct MapView: View {
                     .presentationDetents([.medium, .large])
             }
         }
-        .onChange(of: focusInterface) { _, iface in
+        .onChange(of: focusInterface, initial: true) { _, iface in
             // Consume the discovery-screen route: center + open the sheet,
             // then clear the binding so a re-render doesn't re-trigger.
             // The route interface always has a location (the coordinate row
@@ -228,6 +232,10 @@ struct MapView: View {
             // retry while empty, 30 s refresh while the layer has pins.
             while !Task.isCancelled {
                 let snapshot = await appServices.backend?.core.discovery()
+                // The layer toggle can flip (cancelling this task) while the
+                // discovery IPC is in flight; a resumed-but-cancelled loop
+                // must not resurrect the pins the new task just cleared.
+                guard !Task.isCancelled else { return }
                 let located = (snapshot?.discovered ?? []).filter { iface in
                     guard let lat = iface.latitude, let lon = iface.longitude else { return false }
                     // Announce data is untrusted: drop out-of-range coords.

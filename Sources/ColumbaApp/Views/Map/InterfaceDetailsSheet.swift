@@ -144,8 +144,10 @@ struct InterfaceDetailsSheet: View {
     private var locationText: String {
         guard let lat = iface.latitude, let lon = iface.longitude else { return "" }
         var text = String(format: "%.4f, %.4f", lat, lon)
-        if let height = iface.height {
-            text += " (\(Int(height.rounded())) m)"
+        // Announce data is untrusted: a huge/NaN height must not trap the
+        // Int conversion when the sheet renders.
+        if let height = iface.height, let roundedHeight = Int(exactly: height.rounded()) {
+            text += " (\(roundedHeight) m)"
         }
         return text
     }

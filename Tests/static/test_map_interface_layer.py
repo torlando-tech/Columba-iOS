@@ -84,6 +84,11 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         self.assertIn("Set(interfaceLocations.map { $0.id })", self.map_libre)
         self.assertIn("coordinator.interfaceAnnotations.removeValue(forKey: id)", self.map_libre)
         self.assertIn("coordinator.interfaceAnnotations[iface.id] = annotation", self.map_libre)
+        # Paint changes (stale gray / category color / symbol) must repaint:
+        # MapLibre caches annotation views, so a plain property write on an
+        # existing annotation is invisible without a reload.
+        self.assertIn("if repaint { needsRepaint = true }", self.map_libre)
+        self.assertIn("mapView.reloadAnnotations()", self.map_libre)
 
     def test_interface_pin_a11y_id_and_tap_route(self):
         # Pins are addressable from XCUITest/Maestro by a sanitized iface.id,
@@ -115,6 +120,18 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         focus_body = self.map_libre.split("if let focus = focusCoordinate")[1].split("}")[0:3]
         self.assertIn("focusCoordinate = nil", "".join(focus_body))
         self.assertIn("mapView.setCenter(focus, zoomLevel: 13, animated: true)", self.map_libre)
+        # Explicit focus wins over the late first-location auto-center.
+        self.assertIn("context.coordinator.didCenterOnFirstLocation = true", self.map_libre)
+
+    def test_interface_selection_sync_allows_reopen(self):
+        # A dismissed sheet must deselect the pin: a still-selected pin never
+        # re-fires didSelect on re-tap, so the sheet could not reopen. The
+        # SwiftUI selection binding drives both select and deselect halves,
+        # mirroring the peer route's selectedPeerHash contract.
+        self.assertIn("@Binding var selectedInterfaceId: String?", self.map_libre)
+        self.assertIn("selectedInterfaceId: Binding(", self.map_view)
+        self.assertIn("private func updateInterfaceSelection(", self.map_libre)
+        self.assertIn("mapView.deselectAnnotation(last, animated: false)", self.map_libre)
 
     # MARK: - MapView polling + sheet + route
 
@@ -126,6 +143,10 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         # Layer gate: toggle off clears the pins and stops the poll.
         self.assertIn(".task(id: mapShowInterfaces)", self.map_view)
         self.assertIn("var mapShowInterfaces: Bool = true", self.map_view)
+        # A cancelled poll loop must not resurrect pins after its last await
+        # (the toggle-off task clears them; the stale reply must lose).
+        poll_body = self.map_view.split("let snapshot = await appServices.backend?.core.discovery()")[1]
+        self.assertRegex(poll_body[:400], r"guard !Task\.isCancelled else \{ return \}")
 
     def test_map_view_presents_interface_sheet_and_consumes_focus_route(self):
         self.assertIn("InterfaceDetailsSheet(iface: iface)", self.map_view)
@@ -137,10 +158,13 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         )
         # Focus route: center + open sheet + clear the binding (consume
         # contract mirrors pendingPeerChat).
-        route = self.map_view.split(".onChange(of: focusInterface)")[1].split(".task")[0]
+        route = self.map_view.split(".onChange(of: focusInterface, initial: true)")[1].split(".task")[0]
         self.assertIn("focusCoordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)", route)
         self.assertIn("selectedInterface = iface", route)
         self.assertIn("focusInterface = nil", route)
+        # First-visit route: the Map tab can mount with the route already
+        # set, so consumption must observe the initial value too.
+        self.assertIn(".onChange(of: focusInterface, initial: true)", self.map_view)
 
     # MARK: - Discovery screen reroute (no more Apple Maps)
 
@@ -195,6 +219,9 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         self.assertIn('accessibilityIdentifier("interface_sheet_copy_params")', self.sheet)
         # Status pill colors: available green, stale gray, else orange.
         self.assertIn("case \"available\": return Theme.success", self.sheet)
+        # Untrusted altitude must not trap the Int conversion (both surfaces).
+        self.assertIn("Int(exactly: height.rounded())", self.sheet)
+        self.assertIn("Int(exactly: height.rounded())", self.discovery)
 
     # MARK: - pbxproj registration
 

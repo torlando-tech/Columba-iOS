@@ -1035,8 +1035,10 @@ private struct LocationDetails: View {
     private var locationText: String {
         guard let lat = iface.latitude, let lon = iface.longitude else { return "" }
         var text = String(format: "%.4f, %.4f", lat, lon)
-        if let height = iface.height {
-            text += " (" + String(format: String(localized: "%lld m"), Int64(Int(height.rounded()))) + ")"
+        // Untrusted announce data: a huge/NaN height must not trap the Int
+        // conversion (Int(exactly:) omits values outside Int's range).
+        if let height = iface.height, let roundedHeight = Int(exactly: height.rounded()) {
+            text += " (" + String(format: String(localized: "%lld m"), Int64(roundedHeight)) + ")"
         }
         if let distanceKm {
             let distance = distanceKm < 1.0
