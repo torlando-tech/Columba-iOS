@@ -1434,6 +1434,18 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 (message_id,),
             ).fetchone() is not None
 
+            # A re-projected duplicate keeps its original receipt time:
+            # `created_at` is the app's message-details "Received" timestamp
+            # (issue #204), so only `updated_at` moves on a refresh.
+            stored_created_at = now
+            if already_stored:
+                prev = conn.execute(
+                    "SELECT created_at FROM messages WHERE message_id = ? LIMIT 1",
+                    (message_id,),
+                ).fetchone()
+                if prev is not None and prev[0] is not None:
+                    stored_created_at = float(prev[0])
+
             # 1. Conversation upsert (foreign key requires it first). Mirrors
             #    LXMFSwift: set preview/timestamp if newer, increment unread if
             #    inbound. Skipped for telemetry-only location shares (see above)
@@ -1502,7 +1514,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                     float(rssi) if rssi is not None else None,
                     float(snr) if snr is not None else None,
                     float(q) if q is not None else None,
-                    None, packed, None, None, None, now, now,
+                    None, packed, None, None, None, stored_created_at, now,
                 ),
             )
             conn.commit()

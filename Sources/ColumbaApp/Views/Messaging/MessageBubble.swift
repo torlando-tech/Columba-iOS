@@ -370,6 +370,11 @@ public struct Message: Identifiable, Equatable {
     /// Interface name snapshotted at send time (outbound only); nil for
     /// received messages, pre-feature rows, and sends with no known path.
     public var sentInterface: String?
+    /// Local receipt time (GRDB `created_at` — when the row was first
+    /// persisted). Set for inbound rows only; the details screen shows it as
+    /// "Received" alongside the sender's `timestamp` (issue #204). Nil for
+    /// outbound rows and messages not loaded from the store.
+    public var receivedAt: Date?
 
     // Reply & reactions
     public var replyToId: String?
@@ -579,6 +584,11 @@ public struct Message: Identifiable, Equatable {
         // Receiving interface from DB
         self.receivedInterface = record.receivingInterface
         self.sentInterface = record.sentInterface
+        // Local receipt time: first-persisted `created_at`. Inbound only —
+        // the details screen pairs it with the sender's `timestamp`.
+        self.receivedAt = record.direction == .inbound
+            ? record.createdAt.map { Date(timeIntervalSince1970: $0) }
+            : nil
 
         // Reply
         self.replyToId = record.replyToId

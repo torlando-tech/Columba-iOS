@@ -1463,6 +1463,11 @@ public struct MessageRecord: Identifiable, Equatable, Sendable, Codable {
     /// Compat `LXMessage.pack()` / `unpackFromBytes` are stubs, so we carry
     /// just the field map. Decode with `LxmfFieldCodec.unpack(...)`.
     public var packedLxmf: Data
+    /// Record creation time (Unix time) — the local time the row was first
+    /// persisted. For received messages this is the receipt time shown on the
+    /// message-details screen alongside the sender's `timestamp` (issue #204).
+    /// Nil for records built without a store row.
+    public var createdAt: Double?
 
     public enum Direction: String, Equatable, Sendable, Codable { case inbound, outbound }
 
@@ -1482,7 +1487,8 @@ public struct MessageRecord: Identifiable, Equatable, Sendable, Codable {
         sentInterface: String? = nil,
         replyToId: String? = nil,
         reactionsJson: String? = nil,
-        packedLxmf: Data = Data()
+        packedLxmf: Data = Data(),
+        createdAt: Double? = nil
     ) {
         self.id = id
         self.conversationHash = conversationHash
@@ -1500,6 +1506,7 @@ public struct MessageRecord: Identifiable, Equatable, Sendable, Codable {
         self.replyToId = replyToId
         self.reactionsJson = reactionsJson
         self.packedLxmf = packedLxmf
+        self.createdAt = createdAt
     }
 }
 
