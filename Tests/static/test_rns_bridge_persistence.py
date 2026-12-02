@@ -526,6 +526,43 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self.assertEqual(1, self._grdb_message_count(store),
                          "a retried message must be projected exactly once (idempotent)")
 
+    def test_duplicate_write_preserves_original_created_at(self):
+        """Issue #204: a re-delivered message keeps its first receipt time.
+
+        `created_at` is the local receipt time the app shows as "Received" on
+        the message-details screen. The `INSERT OR REPLACE` refresh on a
+        duplicate delivery must advance only `updated_at`; resetting
+        `created_at` would silently move the displayed receipt time.
+        """
+        ns = self._build()
+        store = self._dir() / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        # Deterministic clock: the exec'd functions resolve `time` from the
+        # namespace at call time, so swap the module for a stub.
+        current = [1_700_000_000.0]
+        ns["time"] = types.SimpleNamespace(time=lambda: current[0])
+
+        msg = self._msg()
+        self.assertTrue(ns["_write_inbound_to_grdb_impl"](msg))
+        row = self._grdb_row(store)
+        self.assertEqual(1_700_000_000.0, row["created_at"])
+        self.assertEqual(1_700_000_000.0, row["updated_at"])
+
+        # Duplicate delivery an hour later (same message_id).
+        current[0] = 1_700_003_600.0
+        self.assertTrue(ns["_write_inbound_to_grdb_impl"](msg))
+        row = self._grdb_row(store)
+        self.assertEqual(
+            1_700_000_000.0, row["created_at"],
+            "a duplicate write must preserve the original receipt time",
+        )
+        self.assertEqual(
+            1_700_003_600.0, row["updated_at"],
+            "updated_at must still advance on a refresh",
+        )
+
     def _store_artifact_directly(self, ns, message):
         fields = ns["_ingress_retry_fields"](message)
         self.assertIsNotNone(fields)
@@ -536,7 +573,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         try:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS messages ("
-                " message_id BLOB, conversation_hash BLOB, destination_hash BLOB,"
+                " message_id BLOB PRIMARY KEY, conversation_hash BLOB, destination_hash BLOB,"
                 " source_hash BLOB, signature BLOB, timestamp REAL, title BLOB, content BLOB,"
                 " fields BLOB, stamp BLOB, state INTEGER, method INTEGER, delivery_attempts INTEGER,"
                 " progress REAL, incoming INTEGER, rssi REAL, snr REAL, q REAL, ratchet_id BLOB,"
@@ -558,6 +595,17 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         conn = sqlite3.connect(str(path))
         try:
             return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        finally:
+            conn.close()
+
+    def _grdb_row(self, path):
+        conn = sqlite3.connect(str(path))
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                "SELECT created_at, updated_at FROM messages"
+            ).fetchone()
+            return dict(row) if row else None
         finally:
             conn.close()
 
