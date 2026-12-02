@@ -396,4 +396,37 @@ final class DiscoveredInterfaceTests: XCTestCase {
         let empty = DiscoveredFilter.apply([], searchQuery: "x", typeFilters: [.tcp], ifacOnly: true)
         XCTAssertTrue(empty.isEmpty)
     }
+
+    // MARK: - InterfaceMarkerCategory (issue #203)
+
+    func testMarkerCategorySymbols() {
+        XCTAssertEqual(InterfaceMarkerCategory(type: "TCPServerInterface", host: "192.168.1.5").symbolName, "globe")
+        XCTAssertEqual(InterfaceMarkerCategory(type: "TCPClientInterface", host: nil).symbolName, "globe")
+        XCTAssertEqual(InterfaceMarkerCategory(type: "BackboneInterface", host: "10.0.0.1").symbolName, "globe")
+        XCTAssertEqual(InterfaceMarkerCategory(type: "I2PInterface", host: nil).symbolName, "person.and.mask")
+        for radio in ["RNodeInterface", "WeaveInterface", "KISSInterface"] {
+            XCTAssertEqual(InterfaceMarkerCategory(type: radio, host: nil).symbolName,
+                           "dot.radiowaves.left.and.right")
+        }
+        XCTAssertEqual(InterfaceMarkerCategory(type: "AutoInterface", host: nil).symbolName, "gearshape")
+    }
+
+    func testMarkerCategoryColors() {
+        XCTAssertEqual(InterfaceMarkerCategory(type: "TCPServerInterface", host: "192.168.1.5").colorHex, "#1565C0")
+        XCTAssertEqual(InterfaceMarkerCategory(type: "I2PInterface", host: nil).colorHex, "#7B1FA2")
+        XCTAssertEqual(InterfaceMarkerCategory(type: "RNodeInterface", host: nil).colorHex, "#E64A19")
+        XCTAssertEqual(InterfaceMarkerCategory(type: "AutoInterface", host: nil).colorHex, "#9E9E9E")
+    }
+
+    func testMarkerCategoryYggdrasilFlipsTcpToLeaf() {
+        // Same TCP type, Yggdrasil host (0200::/7) — same vectors as
+        // testIsYggdrasilAddress.
+        let ygg = InterfaceMarkerCategory(type: "TCPServerInterface", host: "[02d0::1]")
+        XCTAssertEqual(ygg.symbolName, "leaf")
+        XCTAssertEqual(ygg.colorHex, "#00695C")
+        // A non-Yggdrasil IPv6 host stays TCP blue.
+        let tcp = InterfaceMarkerCategory(type: "TCPServerInterface", host: "2001:db8::1")
+        XCTAssertEqual(tcp.symbolName, "globe")
+        XCTAssertEqual(tcp.colorHex, "#1565C0")
+    }
 }

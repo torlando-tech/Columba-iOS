@@ -150,6 +150,7 @@
 		773C73F2EB6E852B7B91C98F /* ProxyDrainRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RDRF01 /* ProxyDrainRaceTests.swift */; };
 		783B5BE1CB14A4CE10FCA195 /* BackgroundTransportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BGTF /* BackgroundTransportView.swift */; };
 		7BC38A40688391B27CAF196D /* PeerContactSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E000A64C153F97167050B87D /* PeerContactSheet.swift */; platformFilter = ios; };
+		IFD5HEET000000000000B1 /* InterfaceDetailsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = IFD5HEET000000000000F1 /* InterfaceDetailsSheet.swift */; platformFilter = ios; };
 		7BE550B9F4D32F6346EBD2F2 /* CodecProfileInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA6D4C7151A87D862FF9B8A /* CodecProfileInfo.swift */; };
 		7CE3523F6D1459A0A5CE76BE /* RNodeSeamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA0AA6C472B1D4EFA2896086 /* RNodeSeamTests.swift */; };
 		85C01EE558921012E4E057D6 /* NodeHostContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6FA51D689C6EEA75831D2C8 /* NodeHostContractTests.swift */; };
@@ -423,6 +424,7 @@
 		DIAGROT001 /* DiagLogRotationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/DiagLogRotationTests.swift; sourceTree = SOURCE_ROOT; };
 		DRAFT001 /* DraftMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/DraftMessageTests.swift; sourceTree = SOURCE_ROOT; };
 		E000A64C153F97167050B87D /* PeerContactSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Map/PeerContactSheet.swift; sourceTree = SOURCE_ROOT; };
+		IFD5HEET000000000000F1 /* InterfaceDetailsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Map/InterfaceDetailsSheet.swift; sourceTree = SOURCE_ROOT; };
 		E284643CB4F95B1B3DBA965B /* OneShotLocationProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/OneShotLocationProvider.swift; sourceTree = SOURCE_ROOT; };
 		E4AB432DD1264CAE1F35B22A /* JetBrainsMono-Regular.ttf */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = file; path = "JetBrainsMono-Regular.ttf"; sourceTree = "<group>"; };
 		E85BA5BB165924E702EB877C /* BackgroundVPNExplainer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Components/BackgroundVPNExplainer.swift; sourceTree = SOURCE_ROOT; };
@@ -916,6 +918,7 @@
 				C6877E3C038C0DC36597F1D5 /* PythonBridge */,
 				4AD6205A86259FBAD00F37F1 /* RNSAPI */,
 				E000A64C153F97167050B87D /* PeerContactSheet.swift */,
+				IFD5HEET000000000000F1 /* InterfaceDetailsSheet.swift */,
 				A2BA54B809AFB1AB900074CD /* DirectionsLauncher.swift */,
 				977911678B80FDC0021BFC8D /* PeerLocationFormatting.swift */,
 				BGPSYNCREF001 /* BackgroundPropagationSync.swift */,
@@ -1410,6 +1413,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7BC38A40688391B27CAF196D /* PeerContactSheet.swift in Sources */,
+				IFD5HEET000000000000B1 /* InterfaceDetailsSheet.swift in Sources */,
 				EC11D7B3ACB169889DFDCAD6 /* DirectionsLauncher.swift in Sources */,
 				60CC574F0906D247788E05C0 /* PeerLocationFormatting.swift in Sources */,
 				BGPSYNCBUILD001 /* BackgroundPropagationSync.swift in Sources */,

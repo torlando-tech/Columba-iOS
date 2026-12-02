@@ -6,7 +6,7 @@
 //  (issue #193). Mirrors the Android DiscoveredInterfacesScreen layout:
 //  discovery settings card, status summary, sort/search/type-chip/IFAC
 //  display filters, and one card per discovered interface with type
-//  details, location (tap to open in Maps), and an expandable
+//  details, location (tap to show on the Columba map), and an expandable
 //  "all announced fields" section.
 //
 //  Every sub-view is a separate private struct (not inlined into the
@@ -21,7 +21,6 @@
 //
 
 import SwiftUI
-import MapKit
 import RNSAPI
 #if canImport(UIKit)
 import UIKit
@@ -42,6 +41,10 @@ struct DiscoveredInterfacesScreen: View {
     /// reads, keeping the list fresh after "Add to Config" without a
     /// relaunch. Fallback to a fresh repo when the caller has none.
     var interfaceRepository: InterfaceRepository?
+    /// Cross-tab route (issue #203): tapping an interface's coordinate row
+    /// switches to the Map tab, centers on the coordinate, and opens the
+    /// interface detail sheet there. Held by MainTabView; nil until wired.
+    var onOpenOnMap: ((DiscoveredInterface) -> Void)? = nil
 
     // MARK: - Card action state (issue #193)
 
@@ -192,6 +195,7 @@ struct DiscoveredInterfacesScreen: View {
             onAddToConfig: { card in addToConfig(card) },
             onCopyLoRaParams: { card in copyLoRaParams(card) },
             onUseForRNode: { card in useForRNode(card) },
+            onOpenOnMap: { card in onOpenOnMap?(card) },
             justCopied: copiedCardID == iface.id
         )
     }
@@ -621,6 +625,9 @@ private struct DiscoveredInterfaceCard: View {
     var onAddToConfig: (DiscoveredInterface) -> Void
     var onCopyLoRaParams: (DiscoveredInterface) -> Void
     var onUseForRNode: (DiscoveredInterface) -> Void
+    /// Coordinate-row route (issue #203): show this interface on the
+    /// Columba map instead of Apple Maps.
+    var onOpenOnMap: (DiscoveredInterface) -> Void
 
     /// Set briefly after "Copy LoRa Params" so the button can show a checkmark.
     var justCopied: Bool = false
@@ -707,9 +714,9 @@ private struct DiscoveredInterfaceCard: View {
                 }
             }
 
-            // Location (tappable → opens Maps)
+            // Location (tappable → Columba map, issue #203)
             if iface.hasLocation {
-                LocationDetails(iface: iface, distanceKm: distanceKm)
+                LocationDetails(iface: iface, distanceKm: distanceKm, onOpen: { onOpenOnMap(iface) })
             }
 
             // Last heard + hops
@@ -996,18 +1003,20 @@ private struct RadioInterfaceDetails: View {
 
 // MARK: - Location Details
 
-/// Tappable "lat, lon (H m) · D km away" row (distance omitted when nil)
-/// that opens Apple Maps for the coordinate — same MKPlacemark → MKMapItem
-/// pattern as DirectionsLauncher.
+/// Tappable "lat, lon (H m) · D km away" row (distance omitted when nil).
+/// Issue #203: instead of launching Apple Maps, the tap routes through the
+/// parent card's `onOpen` to Columba's own map (focus marker + detail
+/// sheet), matching Android's in-app focus behavior.
 @available(iOS 17.0, macOS 14.0, *)
 private struct LocationDetails: View {
 
     let iface: DiscoveredInterface
     let distanceKm: Double?
+    let onOpen: () -> Void
 
     var body: some View {
         Button {
-            openInMaps()
+            onOpen()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "location")
@@ -1020,7 +1029,7 @@ private struct LocationDetails: View {
                     .underline()
             }
         }
-        .accessibilityHint(String(localized: "Open in Maps"))
+        .accessibilityHint(String(localized: "Show on Map"))
     }
 
     private var locationText: String {
@@ -1037,23 +1046,12 @@ private struct LocationDetails: View {
         }
         return text
     }
-
-    private func openInMaps() {
-        guard let lat = iface.latitude, let lon = iface.longitude else { return }
-        let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
-        let placemark = MKPlacemark(coordinate: coordinate)
-        let item = MKMapItem(placemark: placemark)
-        item.openInMaps(launchOptions: [
-            MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking,
-        ])
-    }
 }
 
 // MARK: - Interface Type Icon
 
-/// SF Symbol for the interface type (no MDI font on iOS): globe for TCP
-/// (leaf for Yggdrasil), mask for I2P, radiowaves for radio, gear for
-/// everything else.
+/// SF Symbol for the interface type, from the shared
+/// `InterfaceMarkerCategory` (single source of truth with the map pins).
 @available(iOS 17.0, macOS 14.0, *)
 private struct InterfaceTypeIcon: View {
 
@@ -1061,23 +1059,10 @@ private struct InterfaceTypeIcon: View {
     let host: String?
 
     var body: some View {
-        Image(systemName: symbolName)
+        Image(systemName: InterfaceMarkerCategory(type: type, host: host).symbolName)
             .font(.system(size: 20))
             .foregroundStyle(Theme.textSecondary)
             .frame(width: 24)
-    }
-
-    private var symbolName: String {
-        if type == "TCPServerInterface" || type == "TCPClientInterface" || type == "BackboneInterface" {
-            return isYggdrasilAddress(host) ? "leaf" : "globe"
-        }
-        if type == "I2PInterface" {
-            return "person.and.mask"
-        }
-        if type == "RNodeInterface" || type == "WeaveInterface" || type == "KISSInterface" {
-            return "dot.radiowaves.left.and.right"
-        }
-        return "gearshape"
     }
 }
 

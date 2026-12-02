@@ -220,3 +220,46 @@ public enum DiscoveredFilter {
         }
     }
 }
+
+/// Marker category for a discovered interface: SF Symbol + color shared by
+/// the discovery list icon and the map pins (issue #203). The colors are the
+/// Android Columba `InterfaceCategory` marker fills so both apps paint the
+/// same interface type the same way.
+public enum InterfaceMarkerCategory {
+    case tcp, yggdrasil, i2p, lora, other
+
+    public init(type: String, host: String?) {
+        if type == "TCPServerInterface" || type == "TCPClientInterface" || type == "BackboneInterface" {
+            self = isYggdrasilAddress(host) ? .yggdrasil : .tcp
+        } else if type == "I2PInterface" {
+            self = .i2p
+        } else if type == "RNodeInterface" || type == "WeaveInterface" || type == "KISSInterface" {
+            self = .lora
+        } else {
+            self = .other
+        }
+    }
+
+    /// SF Symbol for the category (no MDI font on iOS) — mirrors the
+    /// interface-type icon the discovery list uses.
+    public var symbolName: String {
+        switch self {
+        case .tcp: return "globe"
+        case .yggdrasil: return "leaf"
+        case .i2p: return "person.and.mask"
+        case .lora: return "dot.radiowaves.left.and.right"
+        case .other: return "gearshape"
+        }
+    }
+
+    /// Android InterfaceCategory marker colors.
+    public var colorHex: String {
+        switch self {
+        case .tcp: return "#1565C0"
+        case .yggdrasil: return "#00695C"
+        case .i2p: return "#7B1FA2"
+        case .lora: return "#E64A19"
+        case .other: return "#9E9E9E"
+        }
+    }
+}

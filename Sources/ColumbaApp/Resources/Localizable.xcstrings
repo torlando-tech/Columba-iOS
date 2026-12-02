@@ -3323,6 +3323,56 @@
           }
         }
       }
+    },
+    "Show on Map": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show on Map"
+          }
+        }
+      }
+    },
+    "Radio": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radio"
+          }
+        }
+      }
+    },
+    "Host:": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host:"
+          }
+        }
+      }
+    },
+    "First seen: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First seen: %@"
+          }
+        }
+      }
+    },
+    "When enabled, discovered interfaces that announced a location appear as pins on the map.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When enabled, discovered interfaces that announced a location appear as pins on the map."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

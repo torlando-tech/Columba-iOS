@@ -15,11 +15,18 @@ import CoreLocation
 struct MapView: View {
     var appServices: AppServices
     var mapHttpEnabled: Bool = true
+    var mapShowInterfaces: Bool = true
     /// Cross-tab route raised by the peer contact sheet's Message button.
     /// Carries the peer's destination hash up to MainTabView, which switches
     /// to the Chats tab and hands the hash to ChatsView for opening the
     /// conversation (session-route precedent: `shouldOpenInterfaceManagement`).
     var onOpenPeerChat: ((Data) -> Void)? = nil
+    /// Cross-tab route raised by the discovery screen's coordinate row
+    /// (issue #203): MainTabView switches to the Map tab and sets this;
+    /// MapView centers on the coordinate, opens the interface detail
+    /// sheet, and clears the binding (consume contract mirrors
+    /// `pendingPeerChat`).
+    @Binding var focusInterface: DiscoveredInterface?
 
     private var locationSharingManager: LocationSharingManager? {
         appServices.locationSharingManager
@@ -47,6 +54,13 @@ struct MapView: View {
     /// Maps-app choices for the directions chooser; non-nil presents the
     /// "Apple Maps / Google Maps" picker.
     @State private var directionsProvider: [DirectionsProvider]?
+    /// Discovered interfaces with a valid announced location (issue #203),
+    /// refreshed by the polling `.task` below.
+    @State private var discoveredWithLocation: [DiscoveredInterface] = []
+    /// The tapped/focused interface; non-nil presents the detail sheet.
+    @State private var selectedInterface: DiscoveredInterface?
+    /// One-shot center request consumed by MapLibreMapView (issue #203).
+    @State private var focusCoordinate: CLLocationCoordinate2D?
 
     var body: some View {
         NavigationStack {
@@ -55,12 +69,17 @@ struct MapView: View {
                 centerOnUser: $centerOnUser,
                 metersPerPixel: $metersPerPixel,
                 selectedPeerHash: $selectedPeerHash,
+                focusCoordinate: $focusCoordinate,
                 showsUserLocation: locationAuthorized,
                 peerLocations: locationSharingManager.map { Array($0.peerLocations.values) } ?? [],
+                interfaceLocations: discoveredWithLocation,
                 httpEnabled: mapHttpEnabled,
                 isDark: ThemeManager.shared.isDarkMode,
                 onPeerTapped: { hash in
                     selectedPeerHash = hash
+                },
+                onInterfaceTapped: { id in
+                    selectedInterface = discoveredWithLocation.first { $0.id == id }
                 },
                 onUserLocationChanged: { coordinate in
                     userCoordinate = coordinate
@@ -180,6 +199,47 @@ struct MapView: View {
             set: { if !$0 { clearPeerSelection() } }
         )) {
             peerContactSheet
+        }
+        .sheet(isPresented: Binding(
+            get: { selectedInterface != nil },
+            set: { if !$0 { selectedInterface = nil } }
+        )) {
+            if let iface = selectedInterface {
+                InterfaceDetailsSheet(iface: iface)
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .onChange(of: focusInterface) { _, iface in
+            // Consume the discovery-screen route: center + open the sheet,
+            // then clear the binding so a re-render doesn't re-trigger.
+            // The route interface always has a location (the coordinate row
+            // only renders when `hasLocation`), but validate anyway.
+            guard let iface, let lat = iface.latitude, let lon = iface.longitude else { return }
+            focusCoordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            selectedInterface = iface
+            focusInterface = nil
+        }
+        .task(id: mapShowInterfaces) {
+            guard mapShowInterfaces else {
+                discoveredWithLocation = []
+                return
+            }
+            // Android cadence (MapViewModel.kt:565-578): initial fetch, 5 s
+            // retry while empty, 30 s refresh while the layer has pins.
+            while !Task.isCancelled {
+                let snapshot = await appServices.backend?.core.discovery()
+                let located = (snapshot?.discovered ?? []).filter { iface in
+                    guard let lat = iface.latitude, let lon = iface.longitude else { return false }
+                    // Announce data is untrusted: drop out-of-range coords.
+                    return (-90...90).contains(lat) && (-180...180).contains(lon)
+                }
+                discoveredWithLocation = located
+                if let sel = selectedInterface,
+                   let fresh = located.first(where: { $0.id == sel.id }) {
+                    selectedInterface = fresh   // live-refresh the open sheet
+                }
+                try? await Task.sleep(for: .seconds(located.isEmpty ? 5 : 30))
+            }
         }
         .confirmationDialog(
             String(localized: "Open Directions in:"),
@@ -574,7 +634,7 @@ private final class LocationAuthorizationDelegate: NSObject, CLLocationManagerDe
 #if DEBUG
 @available(iOS 17.0, macOS 14.0, *)
 #Preview {
-    MapView(appServices: AppServices())
+    MapView(appServices: AppServices(), focusInterface: .constant(nil))
         .preferredColorScheme(.dark)
 }
 #endif

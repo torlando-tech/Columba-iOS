@@ -30,14 +30,26 @@ struct MapLibreMapView: UIViewRepresentable {
     /// The peer hash whose pin is currently selected (drives the contact
     /// sheet in MapView and the map's selection highlight).
     @Binding var selectedPeerHash: Data?
+    /// Focus route (issue #203): when non-nil, center the map on this
+    /// coordinate (zoom 13) and clear the binding — the same deferred-clear
+    /// pattern as `centerOnUser`. Raised by the discovery screen's
+    /// coordinate row through MapView.
+    @Binding var focusCoordinate: CLLocationCoordinate2D?
     var showsUserLocation: Bool
     var peerLocations: [PeerLocation]
+    /// Discovered interfaces that announced a location (issue #203): one
+    /// pin each, painted with the `InterfaceMarkerCategory` symbol/color.
+    var interfaceLocations: [DiscoveredInterface] = []
     var httpEnabled: Bool
     var isDark: Bool
     /// Called on the main thread when the user taps a peer pin. MapView
     /// sets `selectedPeerHash`, which both presents the contact sheet and
     /// re-asserts the selection highlight from `updateUIView`.
     var onPeerTapped: ((Data) -> Void)?
+    /// Called on the main thread when the user taps an interface pin;
+    /// passes the interface's `id` (issue #203). MapView presents the
+    /// interface detail sheet for it.
+    var onInterfaceTapped: ((String) -> Void)?
     /// Mirrors `MLNMapView.userLocation?.coordinate` up to SwiftUI so the
     /// contact sheet can compute distance/direction before the map has
     /// rendered a fix.
@@ -80,6 +92,7 @@ struct MapLibreMapView: UIViewRepresentable {
         context.coordinator.httpEnabled = httpEnabled
         context.coordinator.onPeerTapped = onPeerTapped
         context.coordinator.onUserLocationChanged = onUserLocationChanged
+        context.coordinator.onInterfaceTapped = onInterfaceTapped
 
         // Swap style URL when color scheme changes; lastStyleURL avoids
         // a no-op assignment (which would still trigger a reload) on every
@@ -100,8 +113,22 @@ struct MapLibreMapView: UIViewRepresentable {
             }
         }
 
+        // Focus route (issue #203): center on the coordinate requested from
+        // the discovery screen, then clear the binding so a re-render does
+        // not re-center (deferred clear mirrors `centerOnUser` above).
+        if let focus = focusCoordinate {
+            DispatchQueue.main.async {
+                focusCoordinate = nil
+            }
+            if CLLocationCoordinate2DIsValid(focus) {
+                mapView.setCenter(focus, zoomLevel: 13, animated: true)
+            }
+        }
+
         // Update peer annotations
         updatePeerAnnotations(on: mapView, coordinator: context.coordinator)
+        // Update discovered-interface pins (issue #203)
+        updateInterfaceAnnotations(on: mapView, coordinator: context.coordinator)
         // Keep the map's selection coherent across peer churn: re-assert the
         // highlight when a newer telemetry tick rebuilt the selected peer's
         // annotation, and clear it when the selection was lifted (sheet
@@ -164,6 +191,48 @@ struct MapLibreMapView: UIViewRepresentable {
         }
     }
 
+    // MARK: - Interface Annotation Management (issue #203)
+
+    /// Diff the discovered-interface pins against `interfaceLocations`,
+    /// keyed on `iface.id` — same pattern as `updatePeerAnnotations`.
+    private func updateInterfaceAnnotations(on mapView: MLNMapView, coordinator: Coordinator) {
+        let currentIds = Set(interfaceLocations.map { $0.id })
+
+        // Remove pins for interfaces no longer present.
+        for (id, annotation) in coordinator.interfaceAnnotations {
+            if !currentIds.contains(id) {
+                mapView.removeAnnotation(annotation)
+                coordinator.interfaceAnnotations.removeValue(forKey: id)
+            }
+        }
+
+        for iface in interfaceLocations {
+            guard let lat = iface.latitude, let lon = iface.longitude else { continue }
+            let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            let category = InterfaceMarkerCategory(type: iface.type, host: iface.reachableOn)
+
+            if let existing = coordinator.interfaceAnnotations[iface.id] {
+                UIView.animate(withDuration: 0.5) {
+                    existing.coordinate = coordinate
+                }
+                existing.title = iface.name
+                existing.symbolName = category.symbolName
+                existing.colorHex = category.colorHex
+                existing.isStale = iface.status == "stale"
+            } else {
+                let annotation = InterfacePointAnnotation()
+                annotation.coordinate = coordinate
+                annotation.title = iface.name
+                annotation.markerId = iface.id
+                annotation.symbolName = category.symbolName
+                annotation.colorHex = category.colorHex
+                annotation.isStale = iface.status == "stale"
+                mapView.addAnnotation(annotation)
+                coordinator.interfaceAnnotations[iface.id] = annotation
+            }
+        }
+    }
+
     /// Keep MapLibre's built-in selection highlight in sync with the
     /// SwiftUI-owned `selectedPeerHash`. Selection is keyed on the peer hash
     /// (the source of truth), never on the annotation object: MapLibre
@@ -206,8 +275,15 @@ struct MapLibreMapView: UIViewRepresentable {
         /// Tracks peer annotations by hash for efficient updates.
         var peerAnnotations: [Data: PeerPointAnnotation] = [:]
 
+        /// Tracks discovered-interface annotations by `iface.id`
+        /// (issue #203).
+        var interfaceAnnotations: [String: InterfacePointAnnotation] = [:]
+
         /// Fired when the user taps a peer pin (main thread).
         var onPeerTapped: ((Data) -> Void)?
+
+        /// Fired when the user taps an interface pin (main thread, issue #203).
+        var onInterfaceTapped: ((String) -> Void)?
 
         /// Mirrors the map's user-location coordinate up to SwiftUI.
         var onUserLocationChanged: ((CLLocationCoordinate2D?) -> Void)?
@@ -265,8 +341,11 @@ struct MapLibreMapView: UIViewRepresentable {
         /// YES); this reports the tapped peer up to SwiftUI, which presents
         /// the contact sheet and re-asserts the selection highlight.
         func mapView(_ mapView: MLNMapView, didSelect annotation: MLNAnnotation) {
-            guard let peerAnnotation = annotation as? PeerPointAnnotation else { return }
-            onPeerTapped?(peerAnnotation.peerHash)
+            if let peerAnnotation = annotation as? PeerPointAnnotation {
+                onPeerTapped?(peerAnnotation.peerHash)
+            } else if let ifaceAnnotation = annotation as? InterfacePointAnnotation {
+                onInterfaceTapped?(ifaceAnnotation.markerId)
+            }
         }
 
         func mapView(_ mapView: MLNMapView, didDeselect annotation: MLNAnnotation) {
@@ -281,10 +360,13 @@ struct MapLibreMapView: UIViewRepresentable {
         /// (driven by `onPeerTapped`) is the only selection UI, so a
         /// redundant title/subtitle callout would flash on every tap.
         func mapView(_ mapView: MLNMapView, annotationCanShowCallout annotation: MLNAnnotation) -> Bool {
-            return annotation is PeerPointAnnotation ? false : true
+            return annotation is PeerPointAnnotation || annotation is InterfacePointAnnotation ? false : true
         }
 
         func mapView(_ mapView: MLNMapView, viewFor annotation: MLNAnnotation) -> MLNAnnotationView? {
+            if annotation is InterfacePointAnnotation {
+                return interfaceAnnotationView(for: annotation, in: mapView)
+            }
             guard let peerAnnotation = annotation as? PeerPointAnnotation else {
                 return nil
             }
@@ -352,6 +434,55 @@ struct MapLibreMapView: UIViewRepresentable {
 
             return annotationView
         }
+
+        /// Rounded-square interface marker (Android MarkerBitmapFactory
+        /// parity): 32 pt square, 6 pt corner radius, 2 pt white border,
+        /// white SF Symbol on the category color; gray when stale.
+        private func interfaceAnnotationView(for annotation: MLNAnnotation, in mapView: MLNMapView) -> MLNAnnotationView? {
+            guard let ifaceAnnotation = annotation as? InterfacePointAnnotation else { return nil }
+            let reuseId = "iface-marker"
+            var annotationView = mapView.dequeueReusableAnnotationView(withIdentifier: reuseId)
+            if annotationView == nil {
+                annotationView = MLNAnnotationView(annotation: annotation, reuseIdentifier: reuseId)
+                annotationView?.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
+            }
+            // XCUITest/Maestro addressability; set on every refresh because
+            // annotation views are reused (same rule as the peer marker).
+            annotationView?.accessibilityIdentifier = "interface_pin_" + Self.sanitizedMarkerId(ifaceAnnotation.markerId)
+            annotationView?.isAccessibilityElement = true
+            annotationView?.accessibilityLabel = ifaceAnnotation.title ?? "Interface"
+            annotationView?.accessibilityTraits = .button
+
+            let fillColor: UIColor = ifaceAnnotation.isStale ? .gray : UIColor(hexRGB: ifaceAnnotation.colorHex)
+            let square = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+            square.backgroundColor = fillColor
+            square.layer.cornerRadius = 6
+            square.layer.borderColor = UIColor.white.cgColor
+            square.layer.borderWidth = 2
+            square.layer.shadowColor = UIColor.black.cgColor
+            square.layer.shadowOffset = CGSize(width: 0, height: 2)
+            square.layer.shadowRadius = 3
+            square.layer.shadowOpacity = 0.3
+
+            let icon = UIImageView(frame: CGRect(x: 7, y: 7, width: 18, height: 18))
+            let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+            icon.image = UIImage(systemName: ifaceAnnotation.symbolName, withConfiguration: configuration)?
+                .withRenderingMode(.alwaysTemplate)
+            icon.tintColor = .white
+            icon.contentMode = .scaleAspectFit
+            square.addSubview(icon)
+
+            annotationView?.subviews.forEach { $0.removeFromSuperview() }
+            annotationView?.addSubview(square)
+            return annotationView
+        }
+
+        /// `iface.id` can contain `#` and other punctuation (the synthesized
+        /// `type#name#reachableOn` key); keep XCUITest identifiers inside
+        /// `[A-Za-z0-9_-]`.
+        static func sanitizedMarkerId(_ id: String) -> String {
+            String(id.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" ? $0 : "_" })
+        }
     }
 }
 
@@ -381,5 +512,14 @@ final class PeerPointAnnotation: MLNPointAnnotation {
     var iconName: String?
     var iconForegroundColor: String?
     var iconBackgroundColor: String?
+}
+
+/// Custom annotation class carrying discovered-interface marker metadata
+/// (issue #203).
+final class InterfacePointAnnotation: MLNPointAnnotation {
+    var markerId: String = ""
+    var symbolName: String = "gearshape"
+    var colorHex: String = "#9E9E9E"
+    var isStale: Bool = false
 }
 #endif

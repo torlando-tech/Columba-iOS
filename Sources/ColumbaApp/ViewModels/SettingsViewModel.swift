@@ -354,6 +354,11 @@ public final class SettingsViewModel {
     /// Whether HTTP map tile fetching is enabled (vs offline-only).
     public var mapHttpEnabled: Bool = true
 
+    /// Whether discovered interfaces that announced a location appear as
+    /// pins on the map (issue #203). Default on, mirroring Android's
+    /// always-visible layer; the toggle makes it optional on iOS.
+    public var mapShowInterfaces: Bool = true
+
     // MARK: - Active Identity Info
 
     /// Display name of the currently active identity (from IdentityManager).
@@ -519,6 +524,7 @@ public final class SettingsViewModel {
         }
 
         mapHttpEnabled = defaults.object(forKey: "map_http_enabled") as? Bool ?? true
+        mapShowInterfaces = defaults.object(forKey: "map_show_interfaces") as? Bool ?? true
 
         if let qualityRaw = defaults.string(forKey: "image_quality_preset"),
            let preset = ImageQualityPreset(rawValue: qualityRaw) {
@@ -580,6 +586,7 @@ public final class SettingsViewModel {
         defaults.set(locationPrecisionRadius, forKey: "location_precision_radius")
         defaults.set(defaultSharingDuration, forKey: "default_sharing_duration")
         defaults.set(mapHttpEnabled, forKey: "map_http_enabled")
+        defaults.set(mapShowInterfaces, forKey: "map_show_interfaces")
         defaults.set(imageQualityPreset.rawValue, forKey: "image_quality_preset")
     }
 

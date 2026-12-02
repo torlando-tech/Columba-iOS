@@ -88,6 +88,7 @@ struct MainTabView: View {
 
     @State private var selectedTab: Tab = .chats
     @AppStorage("map_http_enabled") private var mapHttpEnabled: Bool = true
+    @AppStorage("map_show_interfaces") private var mapShowInterfaces: Bool = true
     @AppStorage(OnboardingViewModel.pendingRNodeSetupKey) private var pendingRNodeSetup: Bool = false
     /// Session-scoped copy of `pendingRNodeSetup` consumed by `SettingsView` to
     /// trigger the wizard. The request may exist before MainTabView appears or
@@ -112,6 +113,11 @@ struct MainTabView: View {
     /// here (not on MapView) so the route survives until ChatsView is mounted
     /// and explicitly clears it - same lifecycle as `shouldOpenInterfaceManagement`.
     @State private var pendingPeerChat: Data? = nil
+    /// Session-scoped route request raised by the discovered-interfaces
+    /// screen's coordinate row (issue #203): the interface to focus on the
+    /// Map tab. MainTabView switches to Map; MapView consumes and clears
+    /// the binding — same lifecycle as `pendingPeerChat`.
+    @State private var pendingMapInterface: DiscoveredInterface? = nil
     /// Which app-root voice-call cover (if any) is showing, driven off
     /// callManager.callState so a call's UI shows from any tab and survives
     /// navigating away from the chat. A single optional makes the two covers
@@ -173,13 +179,15 @@ struct MainTabView: View {
             MapView(
                 appServices: appServices,
                 mapHttpEnabled: mapHttpEnabled,
+                mapShowInterfaces: mapShowInterfaces,
                 onOpenPeerChat: { hash in
                     // The Map tab can't push onto the Chats tab's stack, so the
                     // request is held on MainTabView (survives until ChatsView
                     // consumes it) and ChatsView is switched to now.
                     selectedTab = .chats
                     pendingPeerChat = hash
-                }
+                },
+                focusInterface: $pendingMapInterface
             )
                 .tabItem {
                     Label(Tab.map.title, systemImage: Tab.map.icon)
@@ -195,7 +203,13 @@ struct MainTabView: View {
                 identityManager: identityManager,
                 onIdentitySwitch: onIdentitySwitch,
                 shouldOpenRNodeWizard: $shouldOpenRNodeWizard,
-                shouldOpenInterfaceManagement: $shouldOpenInterfaceManagement
+                shouldOpenInterfaceManagement: $shouldOpenInterfaceManagement,
+                onOpenMapInterface: { iface in
+                    // Issue #203: the coordinate row routes to the Map tab,
+                    // which consumes and clears the binding.
+                    selectedTab = .map
+                    pendingMapInterface = iface
+                }
             )
             .tabItem {
                 Label(Tab.settings.title, systemImage: Tab.settings.icon)

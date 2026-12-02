@@ -38,6 +38,9 @@ struct SettingsView: View {
     @Binding var shouldOpenRNodeWizard: Bool
     /// Session-scoped request from the app shell to push Network Interfaces.
     @Binding var shouldOpenInterfaceManagement: Bool
+    /// Cross-tab route (issue #203): the discovered-interfaces screen asks
+    /// to show an interface on the Map tab; MainTabView owns the route.
+    var onOpenMapInterface: ((DiscoveredInterface) -> Void)? = nil
 
     // MARK: - State
 
@@ -174,7 +177,8 @@ struct SettingsView: View {
                         // Shared repo (issue #193): sheet saves append to the
                         // same observable array the IMS list reads, so the
                         // Interfaces list stays fresh after "Add to Config".
-                        interfaceRepository: interfaceRepository
+                        interfaceRepository: interfaceRepository,
+                        onOpenOnMap: { iface in onOpenMapInterface?(iface) }
                     )
                 }
                 .navigationDestination(isPresented: $showNetworkStatus) {
@@ -1329,6 +1333,21 @@ struct SettingsView: View {
                 )
 
                 Text("When enabled, map tiles are fetched from OpenFreeMap via HTTP. When disabled, only downloaded offline maps are shown.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+
+                settingsToggleRow(
+                    title: "Discovered Interfaces",
+                    isOn: Binding(
+                        get: { vm.mapShowInterfaces },
+                        set: {
+                            vm.mapShowInterfaces = $0
+                            vm.saveSettings()
+                        }
+                    )
+                )
+
+                Text("When enabled, discovered interfaces that announced a location appear as pins on the map.")
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
             }
