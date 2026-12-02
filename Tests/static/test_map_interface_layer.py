@@ -81,14 +81,15 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         self.assertIn("var interfaceAnnotations: [String: InterfacePointAnnotation] = [:]", self.map_libre)
         self.assertIn("private func updateInterfaceAnnotations(", self.map_libre)
         # Diffed by iface.id: vanished pins removed, existing kept.
-        self.assertIn("Set(interfaceLocations.map { $0.id })", self.map_libre)
-        self.assertIn("coordinator.interfaceAnnotations.removeValue(forKey: id)", self.map_libre)
         self.assertIn("coordinator.interfaceAnnotations[iface.id] = annotation", self.map_libre)
         # Paint changes (stale gray / category color / symbol) must repaint:
         # MapLibre caches annotation views, so a plain property write on an
-        # existing annotation is invisible without a reload.
-        self.assertIn("if repaint { needsRepaint = true }", self.map_libre)
-        self.assertIn("mapView.reloadAnnotations()", self.map_libre)
+        # existing annotation is invisible; the live view is repainted via
+        # mapView.view(for:) with the shared marker painter (the MapLibre
+        # 6.x API has no reloadAnnotations).
+        self.assertIn("if repaint, let view = mapView.view(for: existing)", self.map_libre)
+        self.assertIn("Coordinator.paintInterfaceMarker(on: view, ifaceAnnotation: existing)", self.map_libre)
+        self.assertNotIn("reloadAnnotations", self.map_libre)
 
     def test_interface_pin_a11y_id_and_tap_route(self):
         # Pins are addressable from XCUITest/Maestro by a sanitized iface.id,

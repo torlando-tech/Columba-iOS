@@ -216,7 +216,6 @@ struct MapLibreMapView: UIViewRepresentable {
             }
         }
 
-        var needsRepaint = false
         for iface in interfaceLocations {
             guard let lat = iface.latitude, let lon = iface.longitude else { continue }
             let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
@@ -234,7 +233,12 @@ struct MapLibreMapView: UIViewRepresentable {
                 existing.symbolName = category.symbolName
                 existing.colorHex = category.colorHex
                 existing.isStale = stale
-                if repaint { needsRepaint = true }
+                if repaint, let view = mapView.view(for: existing) {
+                    // MapLibre caches annotation views: property writes
+                    // alone are invisible on a visible pin. Off-screen pins
+                    // rebuild fresh in `viewFor` when they scroll back in.
+                    Coordinator.paintInterfaceMarker(on: view, ifaceAnnotation: existing)
+                }
             } else {
                 let annotation = InterfacePointAnnotation()
                 annotation.coordinate = coordinate
@@ -246,12 +250,6 @@ struct MapLibreMapView: UIViewRepresentable {
                 mapView.addAnnotation(annotation)
                 coordinator.interfaceAnnotations[iface.id] = annotation
             }
-        }
-        // MapLibre caches annotation views: plain property changes do not
-        // repaint a visible pin, so reload the views only when a marker's
-        // paint (stale gray, category color, symbol) actually changed.
-        if needsRepaint {
-            mapView.reloadAnnotations()
         }
     }
 
@@ -495,12 +493,24 @@ struct MapLibreMapView: UIViewRepresentable {
                 annotationView = MLNAnnotationView(annotation: annotation, reuseIdentifier: reuseId)
                 annotationView?.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
             }
+            if let annotationView {
+                Self.paintInterfaceMarker(on: annotationView, ifaceAnnotation: ifaceAnnotation)
+            }
+            return annotationView
+        }
+
+        /// Build/refresh the rounded-square marker (Android
+        /// MarkerBitmapFactory parity: 32 pt, 6 pt corner, 2 pt white
+        /// border, white template icon, gray when stale). Shared by the
+        /// delegate and the stale/color repaint path in
+        /// `updateInterfaceAnnotations`.
+        static func paintInterfaceMarker(on annotationView: MLNAnnotationView, ifaceAnnotation: InterfacePointAnnotation) {
             // XCUITest/Maestro addressability; set on every refresh because
             // annotation views are reused (same rule as the peer marker).
-            annotationView?.accessibilityIdentifier = "interface_pin_" + Self.sanitizedMarkerId(ifaceAnnotation.markerId)
-            annotationView?.isAccessibilityElement = true
-            annotationView?.accessibilityLabel = ifaceAnnotation.title ?? "Interface"
-            annotationView?.accessibilityTraits = .button
+            annotationView.accessibilityIdentifier = "interface_pin_" + Self.sanitizedMarkerId(ifaceAnnotation.markerId)
+            annotationView.isAccessibilityElement = true
+            annotationView.accessibilityLabel = ifaceAnnotation.title ?? "Interface"
+            annotationView.accessibilityTraits = .button
 
             let fillColor: UIColor = ifaceAnnotation.isStale ? .gray : UIColor(hexRGB: ifaceAnnotation.colorHex)
             let square = UIView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
@@ -521,10 +531,10 @@ struct MapLibreMapView: UIViewRepresentable {
             icon.contentMode = .scaleAspectFit
             square.addSubview(icon)
 
-            annotationView?.subviews.forEach { $0.removeFromSuperview() }
-            annotationView?.addSubview(square)
-            return annotationView
+            annotationView.subviews.forEach { $0.removeFromSuperview() }
+            annotationView.addSubview(square)
         }
+
 
         /// `iface.id` can contain `#` and other punctuation (the synthesized
         /// `type#name#reachableOn` key); keep XCUITest identifiers inside
