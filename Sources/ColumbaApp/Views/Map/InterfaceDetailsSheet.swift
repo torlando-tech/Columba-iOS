@@ -97,7 +97,9 @@ struct InterfaceDetailsSheet: View {
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // Short content must not bounce or scroll inside the medium detent.
+        // Clear the sheet grabber; content hugging the top edge reads
+        // cramped on iOS (Android's ModalBottomSheet insets it already).
+        .padding(.top, 20)
         .scrollBounceBehavior(.basedOnSize)
     }
 
