@@ -4,10 +4,11 @@
 //
 //  Bottom sheet shown when a discovered-interface map pin is tapped
 //  (issue #203). Mirrors Android Columba's FocusInterfaceContent minus the
-//  RNode-wizard shortcut: category icon + name/type/status, announced
-//  location, LoRa radio parameters with a Copy-LoRa-Params button, TCP
-//  host/port, and first-seen / last-heard / hops. No distance line —
-//  Android's map sheet has none.
+//  RNode-wizard shortcut: name/type header with a status pill, then
+//  divider-separated label→value sections (Location/Altitude, Radio
+//  Parameters with a Copy-LoRa-Params button, Network host/port, Status
+//  first-seen/last-heard/hops). No distance line — Android's map sheet has
+//  none.
 //
 
 import SwiftUI
@@ -23,112 +24,140 @@ struct InterfaceDetailsSheet: View {
     /// Brief checkmark state for the Copy LoRa Params button.
     @State private var copied = false
 
-    private var category: InterfaceMarkerCategory {
-        InterfaceMarkerCategory(type: iface.type, host: iface.reachableOn)
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
 
                 if iface.hasLocation {
-                    Label {
-                        Text(verbatim: locationText)
-                    } icon: {
-                        Image(systemName: "location")
+                    Divider()
+                    detailRow(String(localized: "Location"), value: locationText)
+                    if let altitudeText {
+                        detailRow(String(localized: "Altitude"), value: altitudeText)
                     }
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textPrimary)
                 }
 
-                if iface.isRadioInterface && !radioParts.isEmpty {
-                    radioSection
+                // Android gates the radio block on frequency presence, not
+                // on the interface type string.
+                if let frequency = iface.frequency {
+                    Divider()
+                    sectionTitle(String(localized: "Radio Parameters"))
+                    detailRow(
+                        String(localized: "Frequency"),
+                        value: String(format: "%.3f MHz", frequency / 1_000_000.0)
+                    )
+                    if let bandwidth = iface.bandwidth {
+                        detailRow(String(localized: "Bandwidth"), value: "\(bandwidth / 1000) kHz")
+                    }
+                    if let sf = iface.spreadingFactor {
+                        detailRow(String(localized: "Spreading Factor"), value: "SF\(sf)")
+                    }
+                    if let cr = iface.codingRate {
+                        detailRow(String(localized: "Coding Rate"), value: "4/\(cr)")
+                    }
+                    if let modulation = iface.modulation, !modulation.isEmpty {
+                        detailRow(String(localized: "Modulation"), value: modulation)
+                    }
+                    Button {
+                        copyLoRaParams()
+                    } label: {
+                        Label(
+                            copied ? String(localized: "Copied") : String(localized: "Copy LoRa Params"),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("interface_sheet_copy_params")
                 }
 
                 if iface.isTcpInterface, let host = iface.reachableOn, !host.isEmpty {
-                    HStack(spacing: 4) {
-                        Text(String(localized: "Host:"))
-                            .font(.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                        Text(verbatim: iface.port != nil ? "\(host):\(iface.port!)" : host)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(Theme.textPrimary)
+                    Divider()
+                    sectionTitle(String(localized: "Network"))
+                    detailRow(String(localized: "Host"), value: host, monospaced: true)
+                    if let port = iface.port {
+                        detailRow(String(localized: "Port"), value: "\(port)", monospaced: true)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(String(format: String(localized: "Last heard: %@"), formatLastHeard(iface.lastHeard)))
-                    if let discoveredAt = iface.discoveredAt {
-                        Text(String(format: String(localized: "First seen: %@"), formatLastHeard(discoveredAt)))
-                    }
-                    if let hops = iface.hops {
-                        Text(String(format: String(localized: "%lld hops"), Int64(hops)))
-                    }
+                Divider()
+                sectionTitle(String(localized: "Status"))
+                if let discoveredAt = iface.discoveredAt {
+                    detailRow(String(localized: "First Seen"), value: formatLastHeard(discoveredAt))
                 }
-                .font(.caption)
-                .foregroundStyle(Theme.textSecondary)
+                detailRow(String(localized: "Last Heard"), value: formatLastHeard(iface.lastHeard))
+                if let hops = iface.hops {
+                    detailRow(String(localized: "Hops"), value: "\(hops)")
+                }
             }
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // Short content must not bounce or scroll inside the medium detent.
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     // MARK: - Sections
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: category.symbolName)
-                .font(.system(size: 20))
-                .foregroundStyle(Color(hex: category.colorHex))
-                .frame(width: 40, height: 40)
-                .background(Color(hex: category.colorHex).opacity(0.15))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-
+        HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: iface.name)
-                    .font(.headline)
+                    .font(.title3.weight(.bold))
                     .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
                 Text(formatInterfaceType(iface.type))
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(Theme.textSecondary)
             }
-
-            Spacer()
-
+            Spacer(minLength: 12)
             Text(iface.status.capitalized)
-                .font(.caption.weight(.semibold))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(statusColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(statusColor.opacity(0.15))
-                .clipShape(Capsule())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(statusColor.opacity(0.15), in: Capsule())
         }
         .accessibilityIdentifier("interface_sheet_header")
     }
 
-    private var radioSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(String(localized: "Radio"))
-                .font(.caption.weight(.semibold))
+    // MARK: - Rows
+
+    /// Android `InterfaceDetailRow`: label left (secondary), value right
+    /// (medium weight), on one baseline.
+    private func detailRow(_ label: String, value: String, monospaced: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
                 .foregroundStyle(Theme.textSecondary)
-            Text(verbatim: radioParts.joined(separator: " · "))
-                .font(.subheadline)
-                .foregroundStyle(Theme.textPrimary)
-            Button {
-                copyLoRaParams()
-            } label: {
-                Label(
-                    copied ? String(localized: "Copied") : String(localized: "Copy LoRa Params"),
-                    systemImage: copied ? "checkmark" : "doc.on.doc"
-                )
-                .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityIdentifier("interface_sheet_copy_params")
+            Spacer(minLength: 16)
+            valueText(value, monospaced: monospaced)
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func valueText(_ value: String, monospaced: Bool) -> some View {
+        if monospaced {
+            Text(verbatim: value)
+                .font(.body.monospaced())
+                .fontWeight(.medium)
+                .foregroundStyle(Theme.textPrimary)
+                .multilineTextAlignment(.trailing)
+        } else {
+            Text(verbatim: value)
+                .fontWeight(.medium)
+                .foregroundStyle(Theme.textPrimary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.textPrimary)
     }
 
     // MARK: - Formatting
@@ -143,38 +172,14 @@ struct InterfaceDetailsSheet: View {
 
     private var locationText: String {
         guard let lat = iface.latitude, let lon = iface.longitude else { return "" }
-        var text = String(format: "%.4f, %.4f", lat, lon)
-        // Announce data is untrusted: a huge/NaN height must not trap the
-        // Int conversion when the sheet renders.
-        if let height = iface.height, let roundedHeight = Int(exactly: height.rounded()) {
-            text += " (\(roundedHeight) m)"
-        }
-        return text
+        return String(format: "%.4f, %.4f", lat, lon)
     }
 
-    /// Same part list as the discovery card's radio details; frequency uses
-    /// Android's 3-decimal MHz format for the map sheet.
-    private var radioParts: [String] {
-        var result: [String] = []
-        if let frequency = iface.frequency {
-            result.append(String(format: "%.3f MHz", frequency / 1_000_000.0))
-        }
-        if let bandwidth = iface.bandwidth {
-            result.append("\(bandwidth / 1000) kHz")
-        }
-        if let sf = iface.spreadingFactor {
-            result.append("SF\(sf)")
-        }
-        if let cr = iface.codingRate {
-            result.append("CR 4/\(cr)")
-        }
-        if let modulation = iface.modulation, !modulation.isEmpty {
-            result.append(modulation)
-        }
-        if let channel = iface.channel {
-            result.append("CH\(channel)")
-        }
-        return result
+    /// Announce data is untrusted: a huge/NaN height must not trap the Int
+    /// conversion; the Altitude row is simply omitted when unusable.
+    private var altitudeText: String? {
+        guard let height = iface.height, let roundedHeight = Int(exactly: height.rounded()) else { return nil }
+        return "\(roundedHeight) m"
     }
 
     private func copyLoRaParams() {

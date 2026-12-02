@@ -223,6 +223,12 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         # Untrusted altitude must not trap the Int conversion (both surfaces).
         self.assertIn("Int(exactly: height.rounded())", self.sheet)
         self.assertIn("Int(exactly: height.rounded())", self.discovery)
+        # Android FocusInterfaceContent shape: divider-separated label→value
+        # rows under section titles, not a loose caption stack.
+        self.assertIn("private func detailRow(", self.sheet)
+        self.assertIn("sectionTitle(String(localized: \"Radio Parameters\"))", self.sheet)
+        self.assertIn("sectionTitle(String(localized: \"Network\"))", self.sheet)
+        self.assertIn("sectionTitle(String(localized: \"Status\"))", self.sheet)
 
     # MARK: - pbxproj registration
 
@@ -258,9 +264,11 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         keys = catalog["strings"]
         for key in (
             "Show on Map",
-            "Radio",
-            "Host:",
-            "First seen: %@",
+            "Radio Parameters",
+            "Host",
+            "First Seen",
+            "Last Heard",
+            "Altitude",
             "When enabled, discovered interfaces that announced a location appear as pins on the map.",
         ):
             with self.subTest(key=key):
