@@ -2712,6 +2712,16 @@ def start(
             os.makedirs(storage_path, exist_ok=True)
             router = LXMF.LXMRouter(identity=identity, storagepath=storage_path)
             router.register_delivery_callback(_delivery_callback)
+            # Hard inbound ceiling until router creation: LXMRouter defaults to
+            # no per-transfer limit, and the iOS network extension cannot
+            # survive one - a 20 MB advertised resource jetsams the NE within
+            # seconds of the first sync (per-part tracking metadata alone is
+            # ~0.5 B per byte of resource, and completion needs ~4x the size in
+            # transient buffers). 8 MB is the largest attachment measured to
+            # survive (5 MB peaked 50 MB footprint). The app may lower this via
+            # `set_incoming_message_size_limit_kb`; it cannot raise it past the
+            # clamp in that function.
+            router.delivery_per_transfer_limit = _MAX_INBOUND_KB
             _state["router"] = router
             # DIAG(router-health): `jobs()` runs on the router's job thread;
             # stamping its start time lets `drain_events` report jobloop
@@ -2859,6 +2869,17 @@ def set_propagation_node(dest_hash_hex: str, stamp_cost: int = 0) -> dict[str, A
         return {"ok": True, "reason": "ok"}
 
 
+# Hard ceiling for inbound delivery/propagation resources, in KB. The iOS
+# network extension cannot survive larger transfers: per-part tracking
+# metadata alone is ~0.5 B per byte of resource at transfer start, and
+# completion (unpack + signature verify + GRDB BLOB commit) needs ~4x the
+# size in transient buffers. 5 MB was measured to survive (peak 50 MB
+# footprint); 20 MB jetsams the NE
+# within seconds of the first advertise. The app's "unlimited" setting
+# (128 MB) is clamped to this value - on iOS unlimited means a jetsam death
+# loop, which is worse than a rejection.
+_MAX_INBOUND_KB = 8_192
+
 def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
     """Set LXMRouter.delivery_per_transfer_limit in KB.
 
@@ -2872,7 +2893,7 @@ def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
         router = _state["router"]
         if router is None:
             return {"ok": False, "reason": "no-router"}
-        bounded = max(512, min(int(limit_kb), 131072))
+        bounded = max(512, min(int(limit_kb), _MAX_INBOUND_KB))
         try:
             router.delivery_per_transfer_limit = bounded
         except Exception as e:
