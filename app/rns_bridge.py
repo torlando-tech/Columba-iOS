@@ -581,6 +581,7 @@ def _open_inbox() -> None:
         conn = sqlite3.connect(_inbox_path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-1024")
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute(
             """CREATE TABLE IF NOT EXISTS ne_inbox (
@@ -1092,6 +1093,7 @@ def _open_grdb() -> None:
         conn = sqlite3.connect(_grdb_path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-1024")
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA foreign_keys=ON")
         # One-time repair (idempotent): earlier inbound INSERTs (559eccb4)
@@ -1378,7 +1380,19 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             conn = _grdb_conn
             if conn is None:
                 return False
-            packed = bytes(getattr(message, "packed", None) or b"")
+            # Bind the wire buffer without a heap copy: on the streaming path
+            # `message.packed` is an mmap of the received file (evictable file-
+            # backed pages, not counted against the iOS jetsam footprint the
+            # way a second 5 MB heap copy would be), and sqlite3 binds any
+            # buffer-protocol object directly.
+            packed = getattr(message, "packed", None) or b""
+            if not isinstance(packed, (bytes, bytearray)):
+                try:
+                    # mmap (streaming path) and any other buffer object: view
+                    # it, never copy - sqlite3 binds the buffer protocol.
+                    packed = memoryview(packed)
+                except Exception:  # noqa: BLE001
+                    packed = bytes(packed)
             if not packed:
                 return False  # the app requires a non-empty packed_lxmf
             message_id = bytes(getattr(message, "hash", None) or b"")
@@ -1517,7 +1531,27 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                     None, packed, None, None, None, stored_created_at, now,
                 ),
             )
+            # The statement has copied the multi-megabyte blob into SQLite's
+            # page cache by now; drop every Python-side reference to it BEFORE
+            # paying for the WAL fsync. On the iOS network extension the jetsam
+            # ceiling otherwise has to hold packed + WAL + dirty page cache for
+            # the same payload at the same time, which is what tipped a 5 MB
+            # attachment over the limit during the commit.
+            packed = None
             conn.commit()
+            # Only after the commit: on failure the ingress-retry wrapper still
+            # needs `message.packed` to retain the artifact durably.
+            try:
+                message.packed = None
+            except Exception:  # noqa: BLE001
+                pass
+            # Truncate the WAL back to zero: its dirty file pages count against
+            # the footprint on iOS, and delivery writes are rare enough that an
+            # explicit checkpoint per inbound message is cheap insurance.
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:  # noqa: BLE001
+                pass
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
     except Exception as e:  # noqa: BLE001
@@ -1824,6 +1858,7 @@ def _signal_metrics(interface_obj: Any) -> tuple[int | None, float | None]:
 
 def _delivery_callback(message: "LXMF.LXMessage") -> None:
     """Fires for every inbound LXMF message routed to our delivery destination."""
+    _diag_append(f"[PEAK] cb_enter rss_peak={_peak_rss_bytes()} packed={len(getattr(message, 'packed', b'') or b'')}")
     try:
         content = message.content_as_string()
     except Exception:
@@ -1832,6 +1867,22 @@ def _delivery_callback(message: "LXMF.LXMessage") -> None:
         title = message.title_as_string()
     except Exception:
         title = ""
+    # Attachment payloads never leave the wire buffer: they are already inside
+    # `packed_lxmf` (the persisted artifact the app decodes attachments from).
+    # Re-packing and hex-encoding a multi-megabyte attachment here allocated
+    # ~3x its size in transient buffers (packb copy + hex string) within one
+    # second of transfer completion — the exact spike that pushed the network
+    # extension past its jetsam ceiling. Drop the payload bytes (names are
+    # kept for the banner/preview path) before anything else touches the map.
+    try:
+        _fields = getattr(message, "fields", None)
+        if isinstance(_fields, dict) and _fields.get(5):
+            message.fields = {
+                _k: ([[n, b""] for n, _ in v] if _k == 5 else v)
+                for _k, v in _fields.items()
+            }
+    except Exception:
+        pass
     # Carry the inbound LXMF field map (telemetry / attachments / reactions /
     # replies / icon / cease) to Swift as MessagePack-packed hex. Swift decodes
     # it via LxmfFieldCodec → IncomingMessageHandler. Empty when there are no
@@ -1887,7 +1938,9 @@ def _delivery_callback(message: "LXMF.LXMessage") -> None:
         # durably (ingress-retry.jsonl, P1 #4), so the content is not lost - it is
         # re-projected into the store by `_retry_pending_ingress` as soon as the
         # store is reachable again (a later successful inbound write, or start).
+        _diag_append(f"[PEAK] pre_write rss_peak={_peak_rss_bytes()}")
         persisted = _write_inbound_to_grdb(message)
+        _diag_append(f"[PEAK] post_write rss_peak={_peak_rss_bytes()} persisted={persisted}")
         if not persisted:
             RNS.log(
                 f"rns_bridge: inbound NOT persisted (grdb write failed) source={src[:8]} "
@@ -2596,6 +2649,48 @@ def start(
             reticulum = RNS.Reticulum(config_dir)
             _state["reticulum"] = reticulum
             STARTUP_TIMING["reticulum_ms"] = (time.perf_counter() - _t0) * 1000
+            # DIAG(resource-mem): surface the crypto provider and whether
+            # streaming reception engages per resource, so a jetsam kill can
+            # be attributed to the assembly path vs the LXMF persistence path.
+            try:
+                _diag_append(f"[CRYPTO] backend={RNS.Cryptography.Provider.backend()} loglevel={RNS.loglevel}")
+            except Exception as _ce:
+                _diag_append(f"[CRYPTO] backend query failed: {_ce}")
+            def _rns_log_diag(logstring):
+                try:
+                    if "Streaming reception" in logstring:
+                        _diag_append(f"[RNSLOG] {logstring}")
+                except Exception:
+                    pass
+            RNS.logcall = _rns_log_diag
+            RNS.logdest = RNS.LOG_CALLBACK
+            RNS.loglevel = RNS.LOG_DEBUG
+            # DIAG(resource-mem): dump Python stacks on a native fatal signal
+            # (SIGSEGV/SIGABRT/...) so a silent NE death is distinguishable from
+            # a jetsam SIGKILL (which leaves no trace).
+            try:
+                import faulthandler as _fh
+                _fatal_path = os.path.join(os.path.dirname(_ne_diag_path() or ""), "rns-fatal.log")
+                _state["fatal_file"] = open(_fatal_path, "a")
+                _fh.enable(file=_state["fatal_file"])
+            except Exception:
+                pass
+            # DIAG(resource-mem): ru_maxrss is the monotonic peak RSS — a 10 Hz
+            # watcher records any >2 MB allocation spike to ext-diag even when
+            # the spike itself ends (or kills the process) between Swift ring
+            # samples.
+            def _rss_watcher():
+                last = 0
+                while True:
+                    try:
+                        peak = _peak_rss_bytes()
+                        if peak - last > 2_000_000:
+                            last = peak
+                            _diag_append(f"[PEAK] rss_peak={peak}")
+                    except Exception:
+                        pass
+                    time.sleep(0.1)
+            threading.Thread(target=_rss_watcher, daemon=True, name="rss-watch").start()
 
             _t0 = time.perf_counter()
             if identity_bytes is not None and len(identity_bytes) > 0:

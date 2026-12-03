@@ -123,14 +123,14 @@ public enum NEMemoryTrace {
 
     /// Sampler period. 1 Hz is one Mach call per second — negligible next to the
     /// NE's own work, and fine-grained enough to see a reassembly ramp.
-    static let sampleIntervalSeconds: Double = 1.0
+    static let sampleIntervalSeconds: Double = 0.05
     /// Rewrite the live slot at most this often (seconds), or on a jump.
-    static let liveWriteIntervalSeconds: Double = 5.0
+    static let liveWriteIntervalSeconds: Double = 1.0
     /// Append a ring bucket at most this often (seconds), or on a jump.
     static let bucketFlushIntervalSeconds: Double = 60.0
     /// A footprint rise of this size forces an immediate live write + bucket
     /// flush, so a kill during a ramp leaves a fresh record behind.
-    static let jumpTriggerBytes: UInt64 = 1_048_576
+    static let jumpTriggerBytes: UInt64 = 65_536
 
     // MARK: - Record kinds
 

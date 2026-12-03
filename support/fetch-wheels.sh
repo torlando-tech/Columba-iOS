@@ -70,23 +70,24 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 # RNS 1.6.1 plus native hash search, native key-stamp search, AutoInterface
 # lifecycle fixes, reduced receive copies, streaming resource reception (parts
 # are decrypted, decompressed and written to disk as they arrive, bounding
-# receive memory by the transfer window instead of the resource size) and iOS
+# receive memory by the transfer window instead of the resource size), a
+# memoryview-capable vendored umsgpack (zero-copy payload unpack) and iOS
 # stamp dispatch (is_ios routes
 # both hash and stamped-key generation to the single-process path; the pooled
 # jobs need _multiprocessing, which CPython does not build for iOS). The native
 # key-stamp hook keeps iOS link stamps viable at the cost-18 default of rngit
 # page servers, where the single-core Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-66dfeb0c80d9cc11ae9df23a4ae51f6070d8c579}"
+RETICULUM_REF="${RETICULUM_REF:-32c57d8bf0f6ef4657dd6a240e8ef3de6d135e7f}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"
 else
     RNS_SPEC="git+https://github.com/torlando-tech/Reticulum.git@${RETICULUM_REF}"
 fi
-# LXMF 1.3.0 plus receiving metadata and mutex-serialized SQLite compatibility.
+# LXMF 1.3.0 plus receiving metadata, mutex-serialized SQLite compatibility,
+# and bounded receive-completion memory (zero-copy unpack, file unlink).
 # Point at a local working copy only when explicitly developing the fork:
-#   LXMF_LOCAL=~/repos/LXMF support/fetch-wheels.sh
-LXMF_REF="${LXMF_REF:-09cd6be4324345ed07964e9f6e5372308f6d6883}"
+LXMF_REF="${LXMF_REF:-aca0a646c9ca1f58850933e801e7aeaee022712d}"
 if [ -n "${LXMF_LOCAL:-}" ]; then
     echo "==> LXMF_LOCAL set — using local LXMF checkout: $LXMF_LOCAL"
     LXMF_SPEC="$LXMF_LOCAL"
