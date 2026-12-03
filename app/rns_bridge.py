@@ -1155,6 +1155,27 @@ def _stage_message_file(message_id: bytes, packed: Any) -> str | None:
         return None
 
 
+def _relocate_message_file(message_id: bytes, src_path: str) -> str | None:
+    """Zero-copy staging: rename the streamed resource file into the message
+    store instead of copying it. The router hands the delivery wire over as an
+    mmap of that file and unlinks it after the callback returns, so a rename
+    both avoids a full 64 KB-chunk copy (dirty pages + disk-write budget) and
+    keeps the router's unlink a no-op (the path no longer exists). Returns the
+    final path, or None on failure (caller falls back to the copy)."""
+    cfg = _state.get("config_dir")
+    if cfg is None or not message_id:
+        return None
+    try:
+        directory = os.path.join(cfg, "messages")
+        os.makedirs(directory, exist_ok=True)
+        final = os.path.join(directory, message_id.hex() + ".lxmf")
+        os.replace(src_path, final)
+        return final
+    except Exception as e:  # noqa: BLE001
+        RNS.log(f"rns_bridge: message file relocation failed: {e}", RNS.LOG_DEBUG)
+        return None
+
+
 def _sweep_orphan_message_files() -> None:
     """Delete staged message files no longer referenced by any row (rows can
     be deleted by the app while the NE holds no handle; the sweep runs at NE
@@ -1597,7 +1618,10 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             # The app resolves packed_path lazily when rendering the message.
             packed_path = None
             if len(packed) > _FILE_STORE_THRESHOLD:
-                packed_path = _stage_message_file(message_id, packed)
+                src = getattr(message, "packed_file_path", None)
+                packed_path = _relocate_message_file(message_id, src) if src else None
+                if packed_path is None:
+                    packed_path = _stage_message_file(message_id, packed)
                 if packed_path is None:
                     return False  # staging failed; ingress-retry retains
                 packed = b""  # packed_lxmf is NOT NULL; empty BLOB marks file-backed rows

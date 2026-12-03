@@ -88,7 +88,7 @@ fi
 # and bounded receive-completion memory (zero-copy unpack, file unlink), plus
 # metadata-only receive unpack (attachments stay on disk, never in RAM).
 # Point at a local working copy only when explicitly developing the fork:
-LXMF_REF="${LXMF_REF:-8dd35a8d723a280dd3b8245c232fdf539be5b756}"
+LXMF_REF="${LXMF_REF:-4a24f3eebffcfc4c70fae8d7c600e291ca1ac873}"
 if [ -n "${LXMF_LOCAL:-}" ]; then
     echo "==> LXMF_LOCAL set — using local LXMF checkout: $LXMF_LOCAL"
     LXMF_SPEC="$LXMF_LOCAL"
