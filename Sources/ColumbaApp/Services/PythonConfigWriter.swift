@@ -46,13 +46,32 @@ enum PythonConfigWriter {
     ///   - autoconnectDiscoveredCount: max number of discovered interfaces
     ///     RNS should auto-connect to (0-10; 0 = discovery without
     ///     autoconnect). Also restart-gated.
+    ///   - announceFilterEnabled: RNS 1.6.1 `[filter] required_only` gate —
+    ///     announces for destination types outside `allowed_types` are dropped
+    ///     before ed25519 verification, path-table insertion, and handler
+    ///     dispatch. Set from the Settings "Announce Filtering" master toggle
+    ///     (App Group UserDefaults `announce_filter_enabled`). Restart-gated:
+    ///     RNS reads `[filter]` at `Reticulum.__init__` time, like the
+    ///     options above.
+    ///   - announceAllowNodes / announceAllowCalls: add `nomadnetwork.node` /
+    ///     `lxst.telephony` to `allowed_types`. `lxmf.delivery` and
+    ///     `lxmf.propagation` are always allowed (load-bearing for messaging
+    ///     and relay sync). Restart-gated.
+    ///   - announceMaxHops: `[filter] hop_limiter` — announces heard beyond
+    ///     this many hops are dropped (0 = unlimited → line omitted so RNS
+    ///     keeps its default; RNS clamps to PATHFINDER_M = 128).
+    ///     Restart-gated.
     /// - Returns: ConfigObj-format text suitable for writing to
     ///   `<configDir>/config`.
     static func write(
         interfaces: [InterfaceEntity],
         enableTransport: Bool = false,
         discoverInterfaces: Bool = false,
-        autoconnectDiscoveredCount: Int = 0
+        autoconnectDiscoveredCount: Int = 0,
+        announceFilterEnabled: Bool = false,
+        announceAllowNodes: Bool = true,
+        announceAllowCalls: Bool = true,
+        announceMaxHops: Int = 0
     ) -> String {
         var lines: [String] = []
 
@@ -70,6 +89,26 @@ enum PythonConfigWriter {
         lines.append("[logging]")
         lines.append("  loglevel = 4")
         lines.append("")
+        // RNS 1.6.1 announce ingress filter (issue #253). Emitted BEFORE the
+        // empty-interface early return so the offline/no-interface config
+        // still carries the user's filter. lxmf.delivery/lxmf.propagation are
+        // always allowed; the discovery aspect is forced on with interface
+        // discovery (RNS's Discovery self-registers it — emitted explicitly
+        // to match Android's forced behavior).
+        if announceFilterEnabled {
+            lines.append("[filter]")
+            lines.append("  required_only = yes")
+            var allowedTypes = ["lxmf.delivery", "lxmf.propagation"]
+            if announceAllowNodes { allowedTypes.append("nomadnetwork.node") }
+            if announceAllowCalls { allowedTypes.append("lxst.telephony") }
+            if discoverInterfaces { allowedTypes.append("rnstransport.discovery.interface") }
+            lines.append("  allowed_types = \(allowedTypes.joined(separator: ", "))")
+            // 0 = unlimited: omit the line so RNS keeps its own default.
+            if announceMaxHops > 0 {
+                lines.append("  hop_limiter = \(announceMaxHops)")
+            }
+            lines.append("")
+        }
 
         if interfaces.isEmpty {
             // No interfaces configured yet — the app starts in an offline

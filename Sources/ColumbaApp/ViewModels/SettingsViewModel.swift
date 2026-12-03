@@ -217,6 +217,16 @@ public final class SettingsViewModel {
     public var isTransportEnabled: Bool = false
     public var isTransportExpanded: Bool = false
 
+    // MARK: - Announce Filtering
+
+    // RNS 1.6.1 announce ingress filter (issue #253). All restart-gated:
+    // RNS reads the [filter] section at Reticulum.__init__ time.
+    public var isAnnounceFilterEnabled: Bool = true
+    public var isAnnounceFilterAllowNodes: Bool = true
+    public var isAnnounceFilterAllowCalls: Bool = true
+    public var announceFilterMaxHops: Int = 0
+    public var isAnnounceFilterExpanded: Bool = false
+
     // MARK: - Card Expansion State
 
     public var isNetworkExpanded: Bool = false
@@ -517,6 +527,13 @@ public final class SettingsViewModel {
         let lastTs = defaults.double(forKey: "last_announce_time")
         lastAnnounceTime = lastTs > 0 ? Date(timeIntervalSince1970: lastTs) : nil
         isTransportEnabled = SharedDefaults.suite.bool(forKey: "transport_enabled")
+        // Announce filtering lives in the App Group suite (the config writer
+        // and the NE read the same store). Bools default ON for first launch;
+        // integer 0 doubles as both "unlimited" and "unset" — correct default.
+        isAnnounceFilterEnabled = SharedDefaults.suite.object(forKey: "announce_filter_enabled") as? Bool ?? true
+        isAnnounceFilterAllowNodes = SharedDefaults.suite.object(forKey: "announce_filter_allow_nodes") as? Bool ?? true
+        isAnnounceFilterAllowCalls = SharedDefaults.suite.object(forKey: "announce_filter_allow_calls") as? Bool ?? true
+        announceFilterMaxHops = min(max(SharedDefaults.suite.integer(forKey: "announce_filter_max_hops"), 0), 128)
         isLocationSharingEnabled = defaults.bool(forKey: "location_sharing_enabled")
         locationPrecisionRadius = defaults.integer(forKey: "location_precision_radius")
         if let storedDuration = defaults.string(forKey: "default_sharing_duration") {
@@ -582,6 +599,10 @@ public final class SettingsViewModel {
         defaults.set(autoAnnounceOnPeerSpawned, forKey: "auto_announce_on_peer_spawned")
         defaults.set(announceIntervalHours, forKey: "announce_interval_hours")
         SharedDefaults.suite.set(isTransportEnabled, forKey: "transport_enabled")
+        SharedDefaults.suite.set(isAnnounceFilterEnabled, forKey: "announce_filter_enabled")
+        SharedDefaults.suite.set(isAnnounceFilterAllowNodes, forKey: "announce_filter_allow_nodes")
+        SharedDefaults.suite.set(isAnnounceFilterAllowCalls, forKey: "announce_filter_allow_calls")
+        SharedDefaults.suite.set(min(max(announceFilterMaxHops, 0), 128), forKey: "announce_filter_max_hops")
         defaults.set(isLocationSharingEnabled, forKey: "location_sharing_enabled")
         defaults.set(locationPrecisionRadius, forKey: "location_precision_radius")
         defaults.set(defaultSharingDuration, forKey: "default_sharing_duration")

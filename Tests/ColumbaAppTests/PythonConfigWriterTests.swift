@@ -145,6 +145,100 @@ final class PythonConfigWriterTests: XCTestCase {
         XCTAssertFalse(config.contains("bootstrap_only"),
                        "bootstrap_only must be omitted unless the flag is set\n\(config)")
     }
+
+    // MARK: - Announce ingress filter (issue #253)
+
+    private func filterTestIface() -> InterfaceEntity {
+        InterfaceEntity(
+            name: "kin",
+            type: .tcpClient,
+            config: .tcpClient(TCPClientConfig(targetHost: "rns.kin.earth", targetPort: 4242))
+        )
+    }
+
+    func testAnnounceFilterOmittedByDefault() {
+        let config = PythonConfigWriter.write(interfaces: [filterTestIface()])
+        XCTAssertFalse(config.contains("[filter]"),
+                       "no [filter] section unless the master gate is on\n\(config)")
+        XCTAssertFalse(config.contains("required_only"),
+                       "no required_only line unless the master gate is on\n\(config)")
+    }
+
+    func testAnnounceFilterEmitsRequiredOnlyAndBothOptionalTypes() {
+        let config = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            announceFilterEnabled: true,
+            announceAllowNodes: true,
+            announceAllowCalls: true
+        )
+        XCTAssertTrue(config.contains("required_only = yes"),
+                      "master gate must emit required_only\n\(config)")
+        XCTAssertTrue(
+            config.contains("allowed_types = lxmf.delivery, lxmf.propagation, nomadnetwork.node, lxst.telephony"),
+            "both optional aspects on must appear in fixed order after the always-allowed pair\n\(config)")
+    }
+
+    func testAnnounceFilterDropsDisabledOptionalTypesFromAllowedList() {
+        let config = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            announceFilterEnabled: true,
+            announceAllowNodes: false,
+            announceAllowCalls: false
+        )
+        XCTAssertTrue(
+            config.contains("  allowed_types = lxmf.delivery, lxmf.propagation\n"),
+            "with both toggles off only the always-allowed pair may remain\n\(config)")
+        XCTAssertFalse(config.contains("nomadnetwork.node"),
+                       "nodes off must not leak into allowed_types\n\(config)")
+        XCTAssertFalse(config.contains("lxst.telephony"),
+                       "calls off must not leak into allowed_types\n\(config)")
+    }
+
+    func testAnnounceFilterForcesDiscoveryTypeWhenDiscoveryOn() {
+        let config = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            discoverInterfaces: true,
+            announceFilterEnabled: true
+        )
+        XCTAssertTrue(
+            config.contains("allowed_types = lxmf.delivery, lxmf.propagation, nomadnetwork.node, lxst.telephony, rnstransport.discovery.interface"),
+            "interface discovery must force rnstransport.discovery.interface into allowed_types\n\(config)")
+    }
+
+    func testAnnounceFilterPresentWithNoInterfaces() {
+        let config = PythonConfigWriter.write(interfaces: [], announceFilterEnabled: true)
+        XCTAssertTrue(config.contains("[filter]"),
+                      "offline config must still carry the filter (early-return path)\n\(config)")
+        XCTAssertTrue(config.contains("required_only = yes"),
+                      "offline config must carry required_only\n\(config)")
+    }
+
+    func testAnnounceFilterEmitsHopLimiterAfterAllowedTypes() {
+        let config = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            announceFilterEnabled: true,
+            announceMaxHops: 24
+        )
+        XCTAssertTrue(config.contains("hop_limiter = 24"),
+                      "non-zero hop limit must emit hop_limiter\n\(config)")
+        if let allowed = config.range(of: "allowed_types"),
+           let hop = config.range(of: "hop_limiter") {
+            XCTAssertLessThan(allowed.lowerBound, hop.lowerBound,
+                              "hop_limiter must follow the allowed_types line\n\(config)")
+        } else {
+            XCTFail("expected both allowed_types and hop_limiter lines\n\(config)")
+        }
+    }
+
+    func testAnnounceFilterOmitsHopLimiterWhenUnlimited() {
+        let config = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            announceFilterEnabled: true,
+            announceMaxHops: 0
+        )
+        XCTAssertFalse(config.contains("hop_limiter"),
+                       "0 = unlimited must omit the line so RNS keeps its default\n\(config)")
+    }
 }
 
 private final class FakePythonRNodeTransport: PythonRNodeTransporting {

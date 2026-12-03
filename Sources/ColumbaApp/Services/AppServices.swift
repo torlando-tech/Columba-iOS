@@ -1915,7 +1915,15 @@ public final class AppServices {
         // suite the toggle persists to, so the config matches the UI.
         let discoverOn = await settingsRepository.getDiscoverInterfacesEnabled()
         let autoCount = await settingsRepository.getAutoconnectDiscoveredCount()
-        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount)
+        // RNS 1.6.1 announce ingress filter (issue #253): same App Group
+        // suite, same restart-gated semantics as discovery above — the config
+        // must carry the user's [filter] settings or the toggles would
+        // persist in UserDefaults while the backend stays unfiltered.
+        let announceFilterOn = await settingsRepository.getAnnounceFilterEnabled()
+        let announceAllowNodes = await settingsRepository.getAnnounceFilterAllowNodes()
+        let announceAllowCalls = await settingsRepository.getAnnounceFilterAllowCalls()
+        let announceMaxHops = await settingsRepository.getAnnounceFilterMaxHops()
+        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount, announceFilterEnabled: announceFilterOn, announceAllowNodes: announceAllowNodes, announceAllowCalls: announceAllowCalls, announceMaxHops: announceMaxHops)
         let configFile = pyDir.appendingPathComponent("config")
         do {
             try configText.write(to: configFile, atomically: true, encoding: .utf8)
@@ -3057,7 +3065,14 @@ public final class AppServices {
         // (discover_interfaces = no).
         let discoverOn = await settingsRepository.getDiscoverInterfacesEnabled()
         let autoCount = await settingsRepository.getAutoconnectDiscoveredCount()
-        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount)
+        // Announce filter (issue #253) is restart-gated like discovery — the
+        // durability write must carry it or a cold launch would drop the
+        // user's [filter] settings.
+        let announceFilterOn = await settingsRepository.getAnnounceFilterEnabled()
+        let announceAllowNodes = await settingsRepository.getAnnounceFilterAllowNodes()
+        let announceAllowCalls = await settingsRepository.getAnnounceFilterAllowCalls()
+        let announceMaxHops = await settingsRepository.getAnnounceFilterMaxHops()
+        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount, announceFilterEnabled: announceFilterOn, announceAllowNodes: announceAllowNodes, announceAllowCalls: announceAllowCalls, announceMaxHops: announceMaxHops)
         let configFile = pyDir.appendingPathComponent("config")
         do {
             try configText.write(to: configFile, atomically: true, encoding: .utf8)
