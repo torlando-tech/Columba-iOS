@@ -103,7 +103,8 @@ class MapPeerPinTapContractTests(unittest.TestCase):
         # the default behavior.
         self.assertRegex(
             self.map_libre,
-            r"annotationCanShowCallout[^\n]*\n[^\n]*return annotation is PeerPointAnnotation \? false : true",
+            r"annotationCanShowCallout[^\n]*\n[^\n]*return annotation is PeerPointAnnotation"
+            r"( \|\| annotation is InterfacePointAnnotation)? \? false : true",
         )
 
     def test_map_view_reports_peer_taps_and_user_location(self):
