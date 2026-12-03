@@ -216,7 +216,18 @@ public actor MessageStore {
         try dbPool.write { db in
             // Update/create conversation FIRST (foreign key requires it)
             try self.updateConversationFor(row: row, in: db)
-            // Save message (insert or replace)
+            // Save message (insert or replace). A re-delivered / re-projected
+            // row must keep its ORIGINAL `created_at` — that column is the
+            // local receipt time the details screen shows as "Received"
+            // (issue #204); only `updated_at` moves on a refresh.
+            var row = row
+            if let originalCreatedAt: Double = try Double.fetchOne(
+                db,
+                sql: "SELECT created_at FROM messages WHERE message_id = ?",
+                arguments: [row.messageId]
+            ) {
+                row.createdAt = originalCreatedAt
+            }
             try row.save(db)
         }
     }

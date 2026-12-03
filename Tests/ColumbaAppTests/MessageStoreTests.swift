@@ -264,6 +264,66 @@ final class MessageStoreTests: XCTestCase {
         XCTAssertEqual(convo?.lastMessagePreview, "inbound msg")
     }
 
+    func testResavePreservesOriginalCreatedAtReceiptTime() async throws {
+        // Issue #204: `created_at` is the local receipt time shown on the
+        // message-details screen. A duplicate delivery / ingress re-projection
+        // replaces the row — it must NOT move the first receipt time.
+        let store = try MessageStore(path: temporaryDatabaseURL().path)
+        let firstReceipt = Date().timeIntervalSince1970 - 3600
+        let resend = Date().timeIntervalSince1970
+        let dest = Data(repeating: 0x0A, count: 16)
+        let src = Data(repeating: 0x0B, count: 16)
+        let msgId = Data(repeating: 0x2A, count: 32)
+        var row = MessageRow(
+            messageId: msgId, conversationHash: src, destinationHash: dest, sourceHash: src,
+            signature: Data(repeating: 0x33, count: 64), timestamp: firstReceipt, title: Data(),
+            content: Data("first delivery".utf8), fields: nil, stamp: nil,
+            state: GRDBState.delivered.rawValue, method: GRDBDeliveryMethod.opportunistic.rawValue,
+            deliveryAttempts: 0, progress: 0.0, incoming: true,
+            rssi: nil, snr: nil, q: nil, ratchetId: nil,
+            receivingInterface: nil, replyToId: nil, reactionsJson: nil,
+            packedLxmf: Data(), createdAt: firstReceipt, updatedAt: firstReceipt
+        )
+        try await store.saveMessage(row)
+
+        row.content = Data("re-delivered".utf8)
+        row.createdAt = resend
+        row.updatedAt = resend
+        try await store.saveMessage(row)
+
+        let readBack = try await store.getMessageRecord(id: msgId)
+        XCTAssertEqual(readBack?.content, Data("re-delivered".utf8))
+        XCTAssertEqual(readBack?.createdAt, firstReceipt,
+                       "re-save must keep the original receipt time")
+        XCTAssertEqual(readBack?.updatedAt, resend,
+                       "updated_at must still move on a refresh")
+    }
+
+    func testInboundMessageExposesReceiptTimeFromRecord() {
+        // The details screen reads `Message.receivedAt`; inbound records must
+        // surface `created_at` through the RNSAPI bridge (issue #204).
+        let senderTs: Double = 1_764_000_000
+        let receiptTs: Double = 1_764_000_300
+        let record = RNSAPI.MessageRecord(
+            id: Data(repeating: 0x01, count: 32),
+            conversationHash: Data(repeating: 0x0B, count: 16),
+            content: Data("hi".utf8),
+            timestamp: senderTs,
+            direction: .inbound,
+            state: RNSAPI.LXMessageState.delivered.rawValue,
+            createdAt: receiptTs
+        )
+        let localHash = Data(repeating: 0xFF, count: 16)
+        let message = Message(from: record, localHash: localHash)
+        XCTAssertEqual(message.timestamp, Date(timeIntervalSince1970: senderTs))
+        XCTAssertEqual(message.receivedAt, Date(timeIntervalSince1970: receiptTs))
+
+        var outbound = record
+        outbound.direction = .outbound
+        XCTAssertNil(Message(from: outbound, localHash: localHash).receivedAt,
+                     "outbound rows have no receipt time")
+    }
+
     // MARK: - Cross-process: app reads a row the NE Python would write
 
     func testAppReadsRawNEStyleInboundRow() async throws {

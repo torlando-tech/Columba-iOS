@@ -14,7 +14,8 @@ import RNSAPI
 /// Shows different cards based on message direction:
 /// - **Sent**: Timestamp, Status, Delivery Method, Sending Interface
 ///   (snapshotted at send time), Error (if failed), Message ID.
-/// - **Received**: Timestamp, Delivery Method, Receiving Interface, RSSI, SNR,
+/// - **Received**: Sent (sender timestamp), Received (local receipt time),
+///   Delivery Method, Receiving Interface, RSSI, SNR,
 ///   Message ID.
 @available(iOS 17.0, macOS 14.0, *)
 struct MessageDetailView: View {
@@ -153,14 +154,28 @@ struct MessageDetailView: View {
 
     @ViewBuilder
     private var receivedMessageCards: some View {
-        // Timestamp
+        // Sender's own timestamp (LXMF wire time), shown alongside the local
+        // receipt time below — Android parity, issue #204.
         InfoCard(
             icon: "clock",
             iconColor: .blue,
-            title: "Received",
+            title: "Sent",
             content: formattedTimestamp,
             subtitle: relativeTime
         )
+
+        // Local receipt time (when the message was first persisted). Hidden
+        // for rows written before the receipt time was captured.
+        if let receivedAt = message.receivedAt {
+            InfoCard(
+                icon: "tray.and.arrow.down.fill",
+                iconColor: .green,
+                title: "Received",
+                content: Self.mediumFormatter.string(from: receivedAt),
+                subtitle: Self.relativeFormatter.localizedString(
+                    for: min(receivedAt, Date()), relativeTo: Date())
+            )
+        }
 
         // Delivery method
         if let method = message.deliveryMethod {
@@ -509,17 +524,28 @@ struct MessageDetailView: View {
 
     // MARK: - Formatting
 
-    private var formattedTimestamp: String {
+    private static let mediumFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .medium
-        return formatter.string(from: message.timestamp)
+        return formatter
+    }()
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
+    private var formattedTimestamp: String {
+        Self.mediumFormatter.string(from: message.timestamp)
     }
 
     private var relativeTime: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: message.timestamp, relativeTo: Date())
+        // Clamp future-dated sender clocks: never render "in 5 min" for a
+        // message that has already arrived (mirrors MessageBubble.formattedTime).
+        let now = Date()
+        return Self.relativeFormatter.localizedString(for: min(message.timestamp, now), relativeTo: now)
     }
 }
 
