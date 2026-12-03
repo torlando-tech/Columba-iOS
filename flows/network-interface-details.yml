@@ -5,14 +5,12 @@ tags:
   - screenshot
 ---
 # Covers Network Status -> Interface Details with the RNS announce-rate rows.
-# A fresh screenshotter install has no interfaces, so the flow adds the
-# Auto Discovery (AutoInterface) type through the real Manage Interfaces
-# path first; the Add hot-attaches it and the status poll turns it into a
-# Network Status row. The rates are live RNS reads, so a quiet simulator
-# shows "<0.01 Hz" — the flow asserts the rows, not a specific rate.
+# The preceding banner flow clears state and adds no interfaces, so this flow
+# starts with none and adds the Auto Discovery (AutoInterface) type through
+# the real Manage Interfaces path; the Add hot-attaches it and the status poll
+# turns it into a Network Status row. The rates are live RNS reads, so a quiet
+# simulator shows "<0.01 Hz" — the flow asserts the rows, not a specific rate.
 - launchApp:
-    clearState: true
-    clearKeychain: true
     arguments:
       ui-screenshotter: true
 - extendedWaitUntil:

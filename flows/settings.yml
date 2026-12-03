@@ -6,9 +6,9 @@ tags:
 ---
 # Open the Settings tab and capture the top of the panel — the most static UI
 # surface in the app, ideal for catching unintended typography/theme drift.
+# Warm relaunch: state was cleared by contacts-list at the head of the CI
+# lane; warm launches keep the run inside the screenshot budget.
 - launchApp:
-    clearState: true
-    clearKeychain: true
     arguments:
       ui-screenshotter: true
 - extendedWaitUntil:

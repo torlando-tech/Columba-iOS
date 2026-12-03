@@ -6,9 +6,10 @@ tags:
 ---
 # Capture the Chats tab — the default landing tab. Stable enough that the
 # onboarding-skip path lands here naturally without further taps.
+# Warm relaunch: the CI lane runs this right after contacts-list, which owns
+# the state wipe. Cold starts cost ~90 s each on CI; only the first flow and
+# the cold-route banner flow clear state.
 - launchApp:
-    clearState: true
-    clearKeychain: true
     arguments:
       ui-screenshotter: true
 - extendedWaitUntil:
