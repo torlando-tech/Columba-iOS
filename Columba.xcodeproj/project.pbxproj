@@ -86,6 +86,8 @@
 		064B /* ThemeColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = F064 /* ThemeColors.swift */; };
 		065B /* ThemeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F065 /* ThemeManager.swift */; };
 		066B /* AppearanceCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = F066 /* AppearanceCard.swift */; };
+		AB0C2 /* AboutCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0C1 /* AboutCard.swift */; };
+		AB0C4 /* AboutCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0C3 /* AboutCardTests.swift */; };
 		067B /* CustomThemeEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F067 /* CustomThemeEditorView.swift */; };
 		071B /* BLEConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F071 /* BLEConnectionsView.swift */; };
 		072B /* RNodeProbeScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F072 /* RNodeProbeScanner.swift */; };
@@ -509,6 +511,8 @@
 		F064 /* ThemeColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Theme/ThemeColors.swift; sourceTree = SOURCE_ROOT; };
 		F065 /* ThemeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Theme/ThemeManager.swift; sourceTree = SOURCE_ROOT; };
 		F066 /* AppearanceCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Settings/AppearanceCard.swift; sourceTree = SOURCE_ROOT; };
+		AB0C1 /* AboutCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Settings/AboutCard.swift; sourceTree = SOURCE_ROOT; };
+		AB0C3 /* AboutCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/AboutCardTests.swift; sourceTree = SOURCE_ROOT; };
 		F067 /* CustomThemeEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Settings/CustomThemeEditorView.swift; sourceTree = SOURCE_ROOT; };
 		F071 /* BLEConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Settings/BLEConnectionsView.swift; sourceTree = SOURCE_ROOT; };
 		F072 /* RNodeProbeScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Settings/RNodeWizard/RNodeProbeScanner.swift; sourceTree = SOURCE_ROOT; };
@@ -1028,6 +1032,7 @@
 				F064 /* ThemeColors.swift */,
 				F065 /* ThemeManager.swift */,
 				F066 /* AppearanceCard.swift */,
+				AB0C1 /* AboutCard.swift */,
 				F067 /* CustomThemeEditorView.swift */,
 				F071 /* BLEConnectionsView.swift */,
 				F074 /* SharedDefaults.swift */,
@@ -1133,6 +1138,7 @@
 				RFT001 /* RuntimeFlavorTests.swift */,
 				RMLT001 /* RuntimeActivityMonitorLeaseTests.swift */,
 				EDLR001 /* ExtensionDiagLogRotationTests.swift */,
+				AB0C3 /* AboutCardTests.swift */,
 				TMP001 /* ThemeManagerPersistenceTests.swift */,
 				MAFLD01 /* MessageAudioFieldTests.swift */,
 				VMRCD01 /* VoiceMessageRecorderTests.swift */,
@@ -1523,6 +1529,7 @@
 				064B /* ThemeColors.swift in Sources */,
 				065B /* ThemeManager.swift in Sources */,
 				066B /* AppearanceCard.swift in Sources */,
+				AB0C2 /* AboutCard.swift in Sources */,
 				067B /* CustomThemeEditorView.swift in Sources */,
 				071B /* BLEConnectionsView.swift in Sources */,
 				074B /* SharedDefaults.swift in Sources */,
@@ -1633,6 +1640,7 @@
 				RFT002 /* RuntimeFlavorTests.swift in Sources */,
 				RMLT002 /* RuntimeActivityMonitorLeaseTests.swift in Sources */,
 				EDLR002 /* ExtensionDiagLogRotationTests.swift in Sources */,
+				AB0C4 /* AboutCardTests.swift in Sources */,
 				TMP002 /* ThemeManagerPersistenceTests.swift in Sources */,
 				MAFLD02 /* MessageAudioFieldTests.swift in Sources */,
 				VMRCD02 /* VoiceMessageRecorderTests.swift in Sources */,
