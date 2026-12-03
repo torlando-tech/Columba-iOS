@@ -85,9 +85,10 @@ else
     RNS_SPEC="git+https://github.com/torlando-tech/Reticulum.git@${RETICULUM_REF}"
 fi
 # LXMF 1.3.0 plus receiving metadata, mutex-serialized SQLite compatibility,
-# and bounded receive-completion memory (zero-copy unpack, file unlink).
+# and bounded receive-completion memory (zero-copy unpack, file unlink), plus
+# metadata-only receive unpack (attachments stay on disk, never in RAM).
 # Point at a local working copy only when explicitly developing the fork:
-LXMF_REF="${LXMF_REF:-aca0a646c9ca1f58850933e801e7aeaee022712d}"
+LXMF_REF="${LXMF_REF:-8dd35a8d723a280dd3b8245c232fdf539be5b756}"
 if [ -n "${LXMF_LOCAL:-}" ]; then
     echo "==> LXMF_LOCAL set — using local LXMF checkout: $LXMF_LOCAL"
     LXMF_SPEC="$LXMF_LOCAL"

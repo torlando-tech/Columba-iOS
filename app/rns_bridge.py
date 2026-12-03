@@ -1102,11 +1102,93 @@ def _open_grdb() -> None:
         # getConversations() and freezes the Chats list. Backfill to the schema
         # default 0; no-op once fixed.
         conn.execute("UPDATE conversations SET is_pinned = 0 WHERE is_pinned IS NULL")
+        # File-backed large messages (see _stage_message_file): add the
+        # indirection column idempotently. The app's GRDB migrator may or may
+        # not know this column yet; SQLite ignores unknown columns on decode,
+        # and whichever side opens first adds it. `duplicate column name` is
+        # the expected steady-state error.
+        try:
+            conn.execute("ALTER TABLE messages ADD COLUMN packed_path TEXT")
+        except Exception as _alter_err:  # noqa: BLE001
+            if "duplicate column" not in str(_alter_err).lower():
+                raise
         conn.commit()
         _grdb_conn = conn
         _grdb_bound_path = _grdb_path
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: grdb open failed: {e}", RNS.LOG_ERROR)
+
+
+# Messages larger than this are stored as files in <config_dir>/messages/ with
+# the row keeping only the path (packed_lxmf NULL). The network extension
+# cannot commit a multi-megabyte BLOB within its jetsam ceiling (bind copy +
+# dirty pages + WAL all scale with the payload), and the app would have to
+# slurp the whole BLOB to render one attachment. Small messages stay inline.
+_FILE_STORE_THRESHOLD = 1_000_000
+
+
+def _stage_message_file(message_id: bytes, packed: Any) -> str | None:
+    """Stream-copy the wire bytes to the App Group message store in 64 KB
+    chunks (bounded memory regardless of source: mmap, bytes, or view) and
+    return the final path, or None on failure. Temp file + atomic rename so a
+    mid-copy kill never leaves a truncated file a row could point at."""
+    cfg = _state.get("config_dir")
+    if cfg is None or not message_id:
+        return None
+    try:
+        directory = os.path.join(cfg, "messages")
+        os.makedirs(directory, exist_ok=True)
+        final = os.path.join(directory, message_id.hex() + ".lxmf")
+        tmp = final + ".tmp"
+        view = memoryview(packed)
+        with open(tmp, "wb") as fh:
+            for off in range(0, len(view), 65_536):
+                fh.write(view[off:off + 65_536])
+        os.replace(tmp, final)
+        return final
+    except Exception as e:  # noqa: BLE001
+        RNS.log(f"rns_bridge: message file staging failed: {e}", RNS.LOG_ERROR)
+        try:
+            os.unlink(tmp)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _sweep_orphan_message_files() -> None:
+    """Delete staged message files no longer referenced by any row (rows can
+    be deleted by the app while the NE holds no handle; the sweep runs at NE
+    start, before deliveries, so it never races a staging write)."""
+    try:
+        cfg = _state.get("config_dir")
+        if cfg is None:
+            return
+        directory = os.path.join(cfg, "messages")
+        if not os.path.isdir(directory):
+            return
+        _open_grdb()
+        conn = _grdb_conn
+        if conn is None:
+            return
+        with _grdb_lock:
+            live = {
+                row[0] for row in conn.execute(
+                    "SELECT packed_path FROM messages WHERE packed_path IS NOT NULL"
+                )
+            }
+        removed = 0
+        for name in os.listdir(directory):
+            path = os.path.join(directory, name)
+            if path not in live:
+                try:
+                    os.unlink(path)
+                    removed += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        if removed:
+            RNS.log(f"rns_bridge: swept {removed} orphan message file(s)", RNS.LOG_DEBUG)
+    except Exception as e:  # noqa: BLE001
+        RNS.log(f"rns_bridge: message file sweep failed: {e}", RNS.LOG_ERROR)
 
 
 # ── Inbound ingress retry (P1 #4) ─────────────────────────────────────────────
@@ -1509,6 +1591,17 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                             (int(unread or 0) + 1, now, conversation_hash),
                         )
 
+            # File-backed storage for large messages: stream the wire bytes to
+            # the App Group store and keep only the path, so the commit never
+            # pays BLOB-sized dirty pages + WAL against the jetsam ceiling.
+            # The app resolves packed_path lazily when rendering the message.
+            packed_path = None
+            if len(packed) > _FILE_STORE_THRESHOLD:
+                packed_path = _stage_message_file(message_id, packed)
+                if packed_path is None:
+                    return False  # staging failed; ingress-retry retains
+                packed = b""  # packed_lxmf is NOT NULL; empty BLOB marks file-backed rows
+
             # 2. Message row (insert or replace by message_id). Mirrors
             #    MessageRecord(from:) column-for-column. `fields` column is left
             #    NULL (the app stores the wire in packed_lxmf and ignores the
@@ -1518,9 +1611,9 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 "(message_id, conversation_hash, destination_hash, source_hash, "
                 " signature, timestamp, title, content, fields, stamp, state, "
                 " method, delivery_attempts, progress, incoming, rssi, snr, q, "
-                " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
-                " reactions_json, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " ratchet_id, packed_lxmf, packed_path, receiving_interface, "
+                " reply_to_id, reactions_json, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     message_id, conversation_hash, destination_hash, source_hash,
                     signature, timestamp, title, content, None, stamp_b,
@@ -1528,7 +1621,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                     float(rssi) if rssi is not None else None,
                     float(snr) if snr is not None else None,
                     float(q) if q is not None else None,
-                    None, packed, None, None, None, stored_created_at, now,
+                    None, packed, packed_path, None, None, None, stored_created_at, now,
                 ),
             )
             # The statement has copied the multi-megabyte blob into SQLite's
@@ -2723,6 +2816,12 @@ def start(
             # clamp in that function.
             router.delivery_per_transfer_limit = _MAX_INBOUND_KB
             _state["router"] = router
+            # The NE unpacks inbound messages without materializing attachment
+            # bytes (LXMessage._light_scan); the full wire is persisted per
+            # message (BLOB or staged file) and the app decodes attachments on
+            # demand. The in-process app backend keeps the full unpack.
+            router.lightweight_delivery = _durable_mode
+            _sweep_orphan_message_files()
             # DIAG(router-health): `jobs()` runs on the router's job thread;
             # stamping its start time lets `drain_events` report jobloop
             # staleness to the app over the event bus. A stalled tick (e.g.
@@ -2870,15 +2969,16 @@ def set_propagation_node(dest_hash_hex: str, stamp_cost: int = 0) -> dict[str, A
 
 
 # Hard ceiling for inbound delivery/propagation resources, in KB. The iOS
-# network extension cannot survive larger transfers: per-part tracking
-# metadata alone is ~0.5 B per byte of resource at transfer start, and
-# completion (unpack + signature verify + GRDB BLOB commit) needs ~4x the
-# size in transient buffers. 5 MB was measured to survive (peak 50 MB
-# footprint); 20 MB jetsams the NE
-# within seconds of the first advertise. The app's "unlimited" setting
-# (128 MB) is clamped to this value - on iOS unlimited means a jetsam death
-# loop, which is worse than a rejection.
-_MAX_INBOUND_KB = 8_192
+# network extension runs under a ~50 MB jetsam ceiling, so the receive path
+# must stay bounded: per-part tracking metadata is ~0.5 B per byte of
+# resource, and completion (light unpack over the mmap, hash-over-parts
+# verify, file-staged GRDB commit) no longer materializes the payload - the
+# old path (full unpack + BLOB commit) needed ~4x the size transiently and
+# jetsammed at 20 MB; the file-backed path keeps peak footprint within a few
+# MB of the baseline regardless of message size. The app's "unlimited"
+# setting (128 MB) is clamped to this value - on iOS unlimited means a
+# jetsam death loop, which is worse than a rejection.
+_MAX_INBOUND_KB = 32_768
 
 def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
     """Set LXMRouter.delivery_per_transfer_limit in KB.

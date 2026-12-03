@@ -58,6 +58,11 @@ final class MessageStoreTests: XCTestCase {
             // The NE writer never touches it (inbound rows keep it NULL), so
             // it is absent from the NE INSERT column list by design.
             "sent_interface",
+            // File-backed large messages: the NE stages the wire to a file and
+            // stores the path here (packed_lxmf then holds an empty BLOB, the
+            // column being NOT NULL). The NE ALTERs this column on too; the
+            // app's v8 migration is existence-guarded for that reason.
+            "packed_path",
         ]
         XCTAssertEqual(Set(columns), expected,
                        "messages schema drifted from the NE writer contract")
@@ -78,7 +83,7 @@ final class MessageStoreTests: XCTestCase {
             "incoming": "INTEGER", "rssi": "DOUBLE", "snr": "DOUBLE", "q": "DOUBLE",
             "ratchet_id": "BLOB", "packed_lxmf": "BLOB", "created_at": "DOUBLE",
             "updated_at": "DOUBLE", "receiving_interface": "TEXT", "reply_to_id": "TEXT",
-            "reactions_json": "TEXT", "sent_interface": "TEXT",
+            "reactions_json": "TEXT", "sent_interface": "TEXT", "packed_path": "TEXT",
         ]
         XCTAssertEqual(types, expectedTypes, "messages column types drifted")
 

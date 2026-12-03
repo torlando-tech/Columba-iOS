@@ -1122,7 +1122,7 @@ extension MessageRepository {
             sentInterface: r.sentInterface,
             replyToId: r.replyToId,
             reactionsJson: r.reactionsJson,
-            packedLxmf: normalizedFieldMap(r.packedLxmf),
+            packedLxmf: normalizedFieldMap(r.wireBytes()),
             createdAt: r.createdAt
         )
     }
@@ -1131,7 +1131,8 @@ extension MessageRepository {
     static func mapToLXMessage(_ r: MessageRow) -> RNSAPI.LXMessage {
         // Recover fields whether `packed_lxmf` is a field map or the LXMF wire,
         // so attachment/icon fields survive for Swift/NE-delivered rows too.
-        let fields = recoverFields(from: r.packedLxmf)
+        let wire = r.wireBytes()
+        let fields = recoverFields(from: wire)
         let msg = RNSAPI.LXMessage(
             destinationHash: r.destinationHash,
             sourceIdentity: nil,
@@ -1153,7 +1154,7 @@ extension MessageRepository {
         msg.sentInterface = r.sentInterface
         // Keep `packed` as the field map (matching `msg.fields` and the A0
         // bridge contract): wire rows are normalized so this stays coherent.
-        msg.packed = normalizedFieldMap(r.packedLxmf)
+        msg.packed = normalizedFieldMap(wire)
         return msg
     }
 
