@@ -301,7 +301,7 @@ private struct InfoRow: View {
         }
     }
 
-    private var styledValue: Text {
+    private var styledValue: some View {
         Text(value)
             .font(.subheadline.weight(.medium))
             .foregroundStyle(Theme.textPrimary)
