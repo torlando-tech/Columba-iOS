@@ -2993,16 +2993,18 @@ def set_propagation_node(dest_hash_hex: str, stamp_cost: int = 0) -> dict[str, A
 
 
 # Hard ceiling for inbound delivery/propagation resources, in KB. The iOS
-# network extension runs under a ~50 MB jetsam ceiling, so the receive path
-# must stay bounded: per-part tracking metadata is ~0.5 B per byte of
-# resource, and completion (light unpack over the mmap, hash-over-parts
-# verify, file-staged GRDB commit) no longer materializes the payload - the
-# old path (full unpack + BLOB commit) needed ~4x the size transiently and
-# jetsammed at 20 MB; the file-backed path keeps peak footprint within a few
-# MB of the baseline regardless of message size. The app's "unlimited"
-# setting (128 MB) is clamped to this value - on iOS unlimited means a
-# jetsam death loop, which is worse than a rejection.
-_MAX_INBOUND_KB = 32_768
+# network extension runs under a ~50 MB jetsam ceiling with a 27-30 MB
+# baseline. The receive path is streamed to disk end to end (fork streaming
+# receive + fsync pacing, light unpack over an mmap, zero-copy rename into
+# the message store), so the one remaining payload-sized transient is the
+# contiguous buffer Ed25519 verification needs (PyCA cannot verify over
+# chunks): peak footprint = baseline + 1x payload + ~2 MB. Measured on
+# device: a 20 MB attachment peaks at 49.1 MB - it survives, but with no
+# margin. 16 MB keeps the worst-case peak (~48 MB) clear of the ceiling;
+# the old path (~4x transient) jetsammed at 20 MB outright. The app's
+# "unlimited" setting (128 MB) is clamped to this value - on iOS unlimited
+# means a jetsam death loop, which is worse than a rejection.
+_MAX_INBOUND_KB = 16_384
 
 def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
     """Set LXMRouter.delivery_per_transfer_limit in KB.
