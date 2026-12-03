@@ -24,3 +24,18 @@ tags:
 - assertVisible:
     id: "screen_settings"
 - takeScreenshot: "settings"
+
+# About card (issue #212): scroll to the bottom of the list, expand it,
+# and assert the Version row renders.
+- scrollUntilVisible:
+    element:
+      id: "about_card"
+- tapOn:
+    id: "about_card"
+# The expanded content extends below the fold; scroll until the Version row
+# is on screen before asserting.
+- scrollUntilVisible:
+    element:
+      id: "about_version"
+- assertVisible:
+    id: "about_version"

@@ -57,6 +57,8 @@ struct SettingsView: View {
     @State private var onboardingReviewIdentity: LocalIdentity?
     @State private var onboardingReviewError: String?
     @State private var isMessagingExpanded = false
+    /// Expanded state for the About card (Settings).
+    @State private var isAboutExpanded = false
     @AppStorage(ComposerKeyboardPreference.key)
     private var sendsOnReturn = ComposerKeyboardPreference.defaultValue
     /// Expanded state for the Reticulum Network card (Settings).
@@ -136,6 +138,14 @@ struct SettingsView: View {
 
                         // Transport Mode (advanced)
                         transportModeCard(vm)
+
+                        // About — app/device/protocol info, links, legal,
+                        // attribution. Android parity (issue #212); last card
+                        // in the list.
+                        AboutCard(
+                            isExpanded: $isAboutExpanded,
+                            identityHash: vm.identity.identityHash
+                        )
 
                         #if os(iOS)
                         DiagnosticsShareButton()

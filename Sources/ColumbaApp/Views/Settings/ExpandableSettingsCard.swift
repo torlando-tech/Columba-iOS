@@ -40,6 +40,13 @@ struct ExpandableSettingsCard<Content: View>: View {
     /// Optional toggle binding for cards with switch.
     var toggle: Binding<Bool>?
 
+    /// Optional accessibility identifier applied to the header row (the
+    /// expand/collapse tap target). Do NOT put an identifier on the card
+    /// container instead: a container-level identifier propagates onto every
+    /// descendant element and overwrites their own identifiers (verified via
+    /// maestro hierarchy dump).
+    var headerAccessibilityId: String? = nil
+
     /// Expanded content builder.
     @ViewBuilder let content: () -> Content
 
@@ -75,7 +82,16 @@ struct ExpandableSettingsCard<Content: View>: View {
 
     // MARK: - Subviews
 
+    @ViewBuilder
     private var headerView: some View {
+        if let headerAccessibilityId {
+            headerRow.accessibilityIdentifier(headerAccessibilityId)
+        } else {
+            headerRow
+        }
+    }
+
+    private var headerRow: some View {
         HStack(spacing: 12) {
             // Icon
             Image(systemName: icon)
@@ -147,12 +163,14 @@ extension ExpandableSettingsCard {
         icon: String,
         title: String,
         isExpanded: Binding<Bool>,
+        headerAccessibilityId: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.icon = icon
         self.title = title
         self._isExpanded = isExpanded
         self.toggle = nil
+        self.headerAccessibilityId = headerAccessibilityId
         self.content = content
     }
 }
