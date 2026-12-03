@@ -32,5 +32,10 @@ tags:
       id: "about_card"
 - tapOn:
     id: "about_card"
+# The expanded content extends below the fold; scroll until the Version row
+# is on screen before asserting.
+- scrollUntilVisible:
+    element:
+      id: "about_version"
 - assertVisible:
     id: "about_version"
