@@ -297,29 +297,27 @@ private struct InfoRow: View {
                 .font(.subheadline)
                 .foregroundStyle(Theme.textSecondary)
             Spacer(minLength: 16)
-            Text(value)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.textPrimary)
-                .multilineTextAlignment(.trailing)
+            valueText
         }
-        // One element per row: an identifier on a multi-Text container never
-        // reaches the accessibility tree, so the row must be a real element
-        // before the id is applied (Maestro `about_version` matcher).
-        .accessibilityElement(children: .combine)
-        .modifier(OptionalAccessibilityId(id: accessibilityId))
     }
-}
 
-/// Applies `.accessibilityIdentifier` only when an id is provided.
-@available(iOS 17.0, macOS 14.0, *)
-private struct OptionalAccessibilityId: ViewModifier {
-    let id: String?
+    private var styledValue: Text {
+        Text(value)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.textPrimary)
+            .multilineTextAlignment(.trailing)
+    }
 
-    func body(content: Content) -> some View {
-        if let id {
-            content.accessibilityIdentifier(id)
+    // The identifier goes on the value Text leaf directly: identifiers set
+    // on containers or through a ViewModifier never reach the accessibility
+    // tree here (Maestro `about_version` matcher; same pattern as
+    // `share_diagnostics` on the diagnostics Button).
+    @ViewBuilder
+    private var valueText: some View {
+        if let accessibilityId {
+            styledValue.accessibilityIdentifier(accessibilityId)
         } else {
-            content
+            styledValue
         }
     }
 }
