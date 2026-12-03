@@ -82,7 +82,8 @@ struct AboutCard: View {
         ExpandableSettingsCard(
             icon: "info.circle",
             title: String(localized: "About"),
-            isExpanded: $isExpanded
+            isExpanded: $isExpanded,
+            headerAccessibilityId: "about_card"
         ) {
             header
             Divider()
@@ -104,7 +105,6 @@ struct AboutCard: View {
             Divider()
             copySystemInfoButton
         }
-        .accessibilityIdentifier("about_card")
     }
 
     // MARK: - Header
