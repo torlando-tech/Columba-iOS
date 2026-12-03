@@ -60,6 +60,10 @@ public actor SettingsRepository {
         static let iconBgColor = "profileIconBgColor"
         static let discoverInterfacesEnabled = "discover_interfaces_enabled"
         static let autoconnectDiscoveredCount = "autoconnect_discovered_count"
+        static let announceFilterEnabled = "announce_filter_enabled"
+        static let announceFilterAllowNodes = "announce_filter_allow_nodes"
+        static let announceFilterAllowCalls = "announce_filter_allow_calls"
+        static let announceFilterMaxHops = "announce_filter_max_hops"
     }
 
     // MARK: - Properties
@@ -357,6 +361,53 @@ public actor SettingsRepository {
     /// Persist the max discovered interfaces to auto-connect, clamped to 0-10.
     public func setAutoconnectDiscoveredCount(_ v: Int) {
         defaults.set(min(max(v, 0), 10), forKey: Keys.autoconnectDiscoveredCount)
+    }
+
+    // MARK: - Announce Filtering
+
+    /// RNS 1.6.1 `[filter] required_only` master gate (config-restart-gated).
+    /// Defaults ON for first launch — `defaults.bool` returns false for a
+    /// missing key, so read through `object(forKey:)` to default true.
+    public func getAnnounceFilterEnabled() -> Bool {
+        defaults.object(forKey: Keys.announceFilterEnabled) as? Bool ?? true
+    }
+
+    /// Set the announce-filter master gate.
+    public func setAnnounceFilterEnabled(_ v: Bool) {
+        defaults.set(v, forKey: Keys.announceFilterEnabled)
+    }
+
+    /// Allow `nomadnetwork.node` announces in the filter allow list
+    /// (default on, restart-gated).
+    public func getAnnounceFilterAllowNodes() -> Bool {
+        defaults.object(forKey: Keys.announceFilterAllowNodes) as? Bool ?? true
+    }
+
+    /// Set the `nomadnetwork.node` allow toggle.
+    public func setAnnounceFilterAllowNodes(_ v: Bool) {
+        defaults.set(v, forKey: Keys.announceFilterAllowNodes)
+    }
+
+    /// Allow `lxst.telephony` announces in the filter allow list
+    /// (default on, restart-gated).
+    public func getAnnounceFilterAllowCalls() -> Bool {
+        defaults.object(forKey: Keys.announceFilterAllowCalls) as? Bool ?? true
+    }
+
+    /// Set the `lxst.telephony` allow toggle.
+    public func setAnnounceFilterAllowCalls(_ v: Bool) {
+        defaults.set(v, forKey: Keys.announceFilterAllowCalls)
+    }
+
+    /// `[filter] hop_limiter`: 0 = unlimited (line omitted). Clamped to RNS's
+    /// PATHFINDER_M ceiling of 128, mirroring Reticulum.py's own clamp.
+    public func getAnnounceFilterMaxHops() -> Int {
+        min(max(defaults.integer(forKey: Keys.announceFilterMaxHops), 0), 128)
+    }
+
+    /// Persist the announce hop ceiling, clamped to 0-128.
+    public func setAnnounceFilterMaxHops(_ v: Int) {
+        defaults.set(min(max(v, 0), 128), forKey: Keys.announceFilterMaxHops)
     }
 
     /// Get last sync timestamp.

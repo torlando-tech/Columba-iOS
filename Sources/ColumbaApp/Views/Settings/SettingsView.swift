@@ -48,6 +48,8 @@ struct SettingsView: View {
     @State private var viewModel: SettingsViewModel?
     @State private var showMyIdentity = false
     @State private var transportChangeNotice: String?
+    @State private var showHopDialog = false
+    @State private var hopDraft = ""
     @State private var showManageIdentities = false
     @State private var showInterfaceManagement = false
     @State private var showDiscoveredInterfaces = false
@@ -138,6 +140,9 @@ struct SettingsView: View {
 
                         // Transport Mode (advanced)
                         transportModeCard(vm)
+
+                        // Announce Filtering (advanced)
+                        announceFilterCard(vm)
 
                         // About — app/device/protocol info, links, legal,
                         // attribution. Android parity (issue #212); last card
@@ -260,6 +265,20 @@ struct SettingsView: View {
             Button("OK") { transportChangeNotice = nil }
         } message: {
             Text(transportChangeNotice ?? "")
+        }
+        .alert("Max Announce Hops", isPresented: $showHopDialog) {
+            TextField("Hops (0 = unlimited)", text: $hopDraft)
+                .keyboardType(.numberPad)
+            Button("Save") {
+                // Invalid or out-of-range input discards the change (old
+                // value kept, no restart) — mirrors Android's HopLimitDialog.
+                if let hops = Int(hopDraft), (0...128).contains(hops),
+                   hops != vm.announceFilterMaxHops {
+                    vm.announceFilterMaxHops = hops
+                    applyAnnounceFilterChange(vm, label: "Max Announce Hops")
+                }
+            }
+            Button("Cancel", role: .cancel) { }
         }
         .fullScreenCover(item: $onboardingReviewIdentity) { existingIdentity in
             #if COLUMBA_ONBOARDING_ENABLED
@@ -537,6 +556,100 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Text("Toggling restarts Reticulum (~1-2s offline).")
+                .font(.caption2)
+                .foregroundStyle(Theme.textSecondary.opacity(0.7))
+        }
+    }
+
+    // MARK: - Announce Filtering Card
+
+    /// Save + restart for a restart-gated announce-filter change. RNS reads
+    /// `[filter]` at `Reticulum.__init__`, so every control on this card
+    /// rewrites the config and bounces the backend — same contract as the
+    /// Transport Mode master above, reusing its notice alert state.
+    private func applyAnnounceFilterChange(_ vm: SettingsViewModel, label: String) {
+        vm.saveSettings()
+        Task {
+            let outcome = await appServices.restartPythonBackend()
+            switch outcome {
+            case .applied: break
+            case .skipped:
+                transportChangeNotice = "\(label) is saved and will apply when Reticulum starts."
+            case .failed:
+                transportChangeNotice = "\(label) is saved, but Reticulum could not restart. Close and reopen Columba to retry."
+            }
+        }
+    }
+
+    private func announceFilterCard(_ vm: SettingsViewModel) -> some View {
+        ExpandableSettingsCard(
+            icon: "line.3.horizontal.decrease.circle",
+            title: "Announce Filtering",
+            isExpanded: Binding(get: { vm.isAnnounceFilterExpanded }, set: { vm.isAnnounceFilterExpanded = $0 }),
+            toggle: Binding(get: { vm.isAnnounceFilterEnabled }, set: { newValue in
+                vm.isAnnounceFilterEnabled = newValue
+                applyAnnounceFilterChange(vm, label: "Announce Filtering")
+            })
+        ) {
+            // Copy mirrors Columba Android's announce-filter strings
+            // (settings_announce_filter_*) so both clients describe the RNS
+            // ingress filter identically. Update both sides together.
+            Text("Unlisted announce types are dropped at the interface edge, before further processing.")
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Always received: Peers (LXMF delivery), Relays (LXMF propagation nodes).")
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // Sub-controls only matter while the master gate is on — hidden
+            // when off so the card offers no dead switches.
+            if vm.isAnnounceFilterEnabled {
+                subToggleRow(
+                    title: "Sites (NomadNetwork Node)",
+                    subtitle: "Needed for discovering NomadNet sites to browse",
+                    isOn: Binding(get: { vm.isAnnounceFilterAllowNodes }, set: { newValue in
+                        vm.isAnnounceFilterAllowNodes = newValue
+                        applyAnnounceFilterChange(vm, label: "Announce Filtering")
+                    })
+                )
+
+                subToggleRow(
+                    title: "Voice Calls",
+                    subtitle: "Needed for discovering audio destinations to call",
+                    isOn: Binding(get: { vm.isAnnounceFilterAllowCalls }, set: { newValue in
+                        vm.isAnnounceFilterAllowCalls = newValue
+                        applyAnnounceFilterChange(vm, label: "Announce Filtering")
+                    })
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Button {
+                        hopDraft = String(vm.announceFilterMaxHops)
+                        showHopDialog = true
+                    } label: {
+                        HStack {
+                            Text("Max Announce Hops")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Text(vm.announceFilterMaxHops == 0 ? "Unlimited" : "\(vm.announceFilterMaxHops) hops")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    Text("Announces heard beyond this many hops are dropped before any further processing. 0 = unlimited, max 128.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
 
             Text("Toggling restarts Reticulum (~1-2s offline).")
                 .font(.caption2)
@@ -988,7 +1101,7 @@ struct SettingsView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.textPrimary)
 
-                        autoAnnounceTriggerRow(
+                        subToggleRow(
                             title: "On interval",
                             subtitle: "Periodic timer (configurable below)",
                             isOn: Binding(
@@ -1001,7 +1114,7 @@ struct SettingsView: View {
                             )
                         )
 
-                        autoAnnounceTriggerRow(
+                        subToggleRow(
                             title: "On interface (re)connect",
                             subtitle: "When TCP / RNode interfaces reach connected",
                             isOn: Binding(
@@ -1013,7 +1126,7 @@ struct SettingsView: View {
                             )
                         )
 
-                        autoAnnounceTriggerRow(
+                        subToggleRow(
                             title: "On peer spawned",
                             subtitle: "When AutoInterface / BLE / Multipeer accepts a new peer",
                             isOn: Binding(
@@ -1150,9 +1263,10 @@ struct SettingsView: View {
         }
     }
 
-    /// Single-row toggle for one auto-announce trigger.
+    /// Generic title + subtitle + trailing-toggle row (Auto Announce triggers,
+    /// Announce Filtering options).
     @ViewBuilder
-    private func autoAnnounceTriggerRow(
+    private func subToggleRow(
         title: String,
         subtitle: String,
         isOn: Binding<Bool>
