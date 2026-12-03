@@ -269,15 +269,7 @@ struct SettingsView: View {
         .alert("Max Announce Hops", isPresented: $showHopDialog) {
             TextField("Hops (0 = unlimited)", text: $hopDraft)
                 .keyboardType(.numberPad)
-            Button("Save") {
-                // Invalid or out-of-range input discards the change (old
-                // value kept, no restart) — mirrors Android's HopLimitDialog.
-                if let hops = Int(hopDraft), (0...128).contains(hops),
-                   hops != vm.announceFilterMaxHops {
-                    vm.announceFilterMaxHops = hops
-                    applyAnnounceFilterChange(vm, label: "Max Announce Hops")
-                }
-            }
+            Button("Save") { commitHopDraft() }
             Button("Cancel", role: .cancel) { }
         }
         .fullScreenCover(item: $onboardingReviewIdentity) { existingIdentity in
@@ -581,6 +573,17 @@ struct SettingsView: View {
                 transportChangeNotice = "\(label) is saved, but Reticulum could not restart. Close and reopen Columba to retry."
             }
         }
+    }
+
+    /// Validate + persist the hop dialog draft. Invalid or out-of-range input
+    /// discards the change (old value kept, no restart) — mirrors Android's
+    /// HopLimitDialog. Bound outside the `if let vm` body scope, so the view
+    /// model is re-unwrapped here.
+    private func commitHopDraft() {
+        guard let hops = Int(hopDraft), (0...128).contains(hops),
+              let vm = viewModel, hops != vm.announceFilterMaxHops else { return }
+        vm.announceFilterMaxHops = hops
+        applyAnnounceFilterChange(vm, label: "Max Announce Hops")
     }
 
     private func announceFilterCard(_ vm: SettingsViewModel) -> some View {
