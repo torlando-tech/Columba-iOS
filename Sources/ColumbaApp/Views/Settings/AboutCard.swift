@@ -130,8 +130,7 @@ struct AboutCard: View {
 
     private var appInformationSection: some View {
         InfoSection(title: String(localized: "App Information")) {
-            InfoRow(label: String(localized: "Version"), value: AboutInfo.appVersion)
-                .accessibilityIdentifier("about_version")
+            InfoRow(label: String(localized: "Version"), value: AboutInfo.appVersion, accessibilityId: "about_version")
             InfoRow(label: String(localized: "Build Number"), value: AboutInfo.buildNumber)
             InfoRow(label: String(localized: "Build Type"), value: AboutInfo.buildType)
         }
@@ -160,8 +159,7 @@ struct AboutCard: View {
 
     private var identitySection: some View {
         InfoSection(title: String(localized: "Identity")) {
-            InfoRow(label: String(localized: "Identity Hash"), value: identityHash)
-                .accessibilityIdentifier("about_identity_hash")
+            InfoRow(label: String(localized: "Identity Hash"), value: identityHash, accessibilityId: "about_identity_hash")
         }
     }
 
@@ -291,6 +289,7 @@ private struct InfoSection<Content: View>: View {
 private struct InfoRow: View {
     let label: String
     let value: String
+    var accessibilityId: String? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -302,6 +301,25 @@ private struct InfoRow: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.textPrimary)
                 .multilineTextAlignment(.trailing)
+        }
+        // One element per row: an identifier on a multi-Text container never
+        // reaches the accessibility tree, so the row must be a real element
+        // before the id is applied (Maestro `about_version` matcher).
+        .accessibilityElement(children: .combine)
+        .modifier(OptionalAccessibilityId(id: accessibilityId))
+    }
+}
+
+/// Applies `.accessibilityIdentifier` only when an id is provided.
+@available(iOS 17.0, macOS 14.0, *)
+private struct OptionalAccessibilityId: ViewModifier {
+    let id: String?
+
+    func body(content: Content) -> some View {
+        if let id {
+            content.accessibilityIdentifier(id)
+        } else {
+            content
         }
     }
 }
