@@ -2996,15 +2996,16 @@ def set_propagation_node(dest_hash_hex: str, stamp_cost: int = 0) -> dict[str, A
 # network extension runs under a ~50 MB jetsam ceiling with a 27-30 MB
 # baseline. The receive path is streamed to disk end to end (fork streaming
 # receive + fsync pacing, light unpack over an mmap, zero-copy rename into
-# the message store), so the one remaining payload-sized transient is the
-# contiguous buffer Ed25519 verification needs (PyCA cannot verify over
-# chunks): peak footprint = baseline + 1x payload + ~2 MB. Measured on
-# device: a 20 MB attachment peaks at 49.1 MB - it survives, but with no
-# margin. 16 MB keeps the worst-case peak (~48 MB) clear of the ceiling;
-# the old path (~4x transient) jetsammed at 20 MB outright. The app's
-# "unlimited" setting (128 MB) is clamped to this value - on iOS unlimited
-# means a jetsam death loop, which is worse than a rejection.
-_MAX_INBOUND_KB = 16_384
+# the message store) and large payloads verify their signature from chunks
+# (Identity.validate_streaming), so no step materialises a payload-sized
+# buffer any more: peak footprint is baseline + ~6 MB of bounded transients
+# (reordering window, scan buffers, fsync dirty window) regardless of
+# resource size. 32 MB keeps the worst-case peak (~36 MB) well clear of the
+# ceiling while admitting realistic attachment sizes; the cap is now a
+# policy bound, not a memory bound. The app's "unlimited" setting (128 MB)
+# is clamped to this value - on iOS unlimited means a jetsam death loop on
+# adversarial transfers, which is worse than a rejection.
+_MAX_INBOUND_KB = 32_768
 
 def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
     """Set LXMRouter.delivery_per_transfer_limit in KB.
