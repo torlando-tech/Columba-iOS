@@ -77,7 +77,7 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 # jobs need _multiprocessing, which CPython does not build for iOS). The native
 # key-stamp hook keeps iOS link stamps viable at the cost-18 default of rngit
 # page servers, where the single-core Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-8683d16e48e481ae05da6cc8fad07b573543e732}"
+RETICULUM_REF="${RETICULUM_REF:-69829d72846dbe8116a47d4f0e890cf480176081}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"
@@ -88,7 +88,7 @@ fi
 # and bounded receive-completion memory (zero-copy unpack, file unlink), plus
 # metadata-only receive unpack (attachments stay on disk, never in RAM).
 # Point at a local working copy only when explicitly developing the fork:
-LXMF_REF="${LXMF_REF:-4a24f3eebffcfc4c70fae8d7c600e291ca1ac873}"
+LXMF_REF="${LXMF_REF:-8c006e5f5dfeb036fedb4aa9386cf0b51acc9bae}"
 if [ -n "${LXMF_LOCAL:-}" ]; then
     echo "==> LXMF_LOCAL set — using local LXMF checkout: $LXMF_LOCAL"
     LXMF_SPEC="$LXMF_LOCAL"
