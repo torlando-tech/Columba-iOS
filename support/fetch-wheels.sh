@@ -77,7 +77,7 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 # jobs need _multiprocessing, which CPython does not build for iOS). The native
 # key-stamp hook keeps iOS link stamps viable at the cost-18 default of rngit
 # page servers, where the single-core Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-69829d72846dbe8116a47d4f0e890cf480176081}"
+RETICULUM_REF="${RETICULUM_REF:-4b46e466e59fa6e6cfdc1a7b3155b486c6aa7de1}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"
