@@ -196,6 +196,21 @@ public actor MessageStore {
             }
         }
 
+        // v8: Add packed_path column to messages — file-backed storage for
+        // large inbound messages (the NE stages the wire bytes to a file and
+        // leaves packed_lxmf empty; see rns_bridge.py `_stage_message_file`).
+        // The NE's Python writer adds this column idempotently too when it
+        // opens the shared store first (it owns the schema under Model B), so
+        // guard on existence — whichever side migrates first wins.
+        migrator.registerMigration("v8_add_packed_path") { db in
+            let hasColumn = try db.columns(in: "messages").contains { $0.name == "packed_path" }
+            if !hasColumn {
+                try db.alter(table: "messages") { t in
+                    t.add(column: "packed_path", .text)
+                }
+            }
+        }
+
         // Only the writer runs migrations: GRDB's migrator issues an internal
         // `write {}` to atomically check/apply schema versions, which returns
         // SQLITE_READONLY (throws) on a read-only pool. Under Model B the writer (the
@@ -290,21 +305,50 @@ public actor MessageStore {
 
     /// Delete conversation and all its messages (CASCADE foreign key).
     public func deleteConversation(hash: Data) throws {
-        try dbPool.write { db in
+        // Collect staged files inside the write transaction, unlink only
+        // after the delete commits: a failed delete never orphans a live
+        // message's payload.
+        let staged: [String] = try dbPool.write { db in
+            let paths = try String.fetchAll(
+                db,
+                sql: """
+                    SELECT packed_path FROM messages
+                    WHERE conversation_hash = ? AND packed_path IS NOT NULL
+                    """,
+                arguments: [hash]
+            )
             try db.execute(
                 sql: "DELETE FROM conversations WHERE destination_hash = ?",
                 arguments: [hash]
             )
+            return paths
         }
+        Self.removeStagedFiles(staged)
     }
 
     /// Delete a single message by its ID hash.
     public func deleteMessage(id messageId: Data) throws {
-        try dbPool.write { db in
+        let staged: [String] = try dbPool.write { db in
+            let path = try String.fetchOne(
+                db,
+                sql: "SELECT packed_path FROM messages WHERE message_id = ?",
+                arguments: [messageId]
+            )
             try db.execute(
                 sql: "DELETE FROM messages WHERE message_id = ?",
                 arguments: [messageId]
             )
+            return [path].compactMap { $0 }
+        }
+        Self.removeStagedFiles(staged)
+    }
+
+    /// Unlink file-backed message payloads after their rows are gone. The NE
+    /// sweeps stragglers (kills between commit and unlink) at startup, so a
+    /// missed unlink delays reclamation, never leaks past the next start.
+    private static func removeStagedFiles(_ paths: [String]) {
+        for path in paths where !path.isEmpty {
+            try? FileManager.default.removeItem(atPath: path)
         }
     }
 

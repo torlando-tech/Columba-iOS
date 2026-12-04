@@ -110,6 +110,12 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
     /// Packed LXMF wire format (or MessagePack field map) for retransmission
     public var packedLxmf: Data
 
+    /// Absolute path of the file holding the packed bytes when the row is
+    /// file-backed (large inbound messages the Network Extension could not
+    /// commit as a BLOB inside its jetsam ceiling; `packed_lxmf` is then an
+    /// empty BLOB). Nil for every other row. See `wireBytes()`.
+    public var packedPath: String?
+
     /// Record creation timestamp
     public var createdAt: Double
 
@@ -143,6 +149,7 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
         case replyToId = "reply_to_id"
         case reactionsJson = "reactions_json"
         case packedLxmf = "packed_lxmf"
+        case packedPath = "packed_path"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
@@ -178,6 +185,7 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
         replyToId: String?,
         reactionsJson: String?,
         packedLxmf: Data,
+        packedPath: String? = nil,
         createdAt: Double,
         updatedAt: Double
     ) {
@@ -205,7 +213,19 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
         self.replyToId = replyToId
         self.reactionsJson = reactionsJson
         self.packedLxmf = packedLxmf
+        self.packedPath = packedPath
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    /// The message's packed bytes, wherever they live. File-backed rows (the
+    /// NE staged the wire to disk and left `packed_lxmf` empty) read the file;
+    /// every other row returns the inline BLOB. An unreadable file falls back
+    /// to the BLOB (empty), which all decoders already tolerate as
+    /// no-fields. The NE re-sweeps orphan files at startup, so a deleted file
+    /// degrades display, never correctness.
+    public func wireBytes() -> Data {
+        guard let path = packedPath, !path.isEmpty else { return packedLxmf }
+        return (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? packedLxmf
     }
 }
