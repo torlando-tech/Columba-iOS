@@ -61,6 +61,10 @@ enum PythonConfigWriter {
     ///     this many hops are dropped (0 = unlimited → line omitted so RNS
     ///     keeps its default; RNS clamps to PATHFINDER_M = 128).
     ///     Restart-gated.
+    ///   - lowMemoryResourceReceive: RNS `[reticulum] low_memory_resource_receive`
+    ///     opt-in mode. Set for the Network Extension host so incoming resources
+    ///     are decrypted and assembled incrementally instead of holding all parts
+    ///     in memory. Restart-gated.
     /// - Returns: ConfigObj-format text suitable for writing to
     ///   `<configDir>/config`.
     static func write(
@@ -71,7 +75,8 @@ enum PythonConfigWriter {
         announceFilterEnabled: Bool = false,
         announceAllowNodes: Bool = true,
         announceAllowCalls: Bool = true,
-        announceMaxHops: Int = 0
+        announceMaxHops: Int = 0,
+        lowMemoryResourceReceive: Bool = false
     ) -> String {
         var lines: [String] = []
 
@@ -79,6 +84,10 @@ enum PythonConfigWriter {
         lines.append("  enable_transport = \(enableTransport ? "yes" : "no")")
         lines.append("  share_instance = no")
         lines.append("  panic_on_interface_error = no")
+        // RNS low-memory incoming resource receive mode. Restart-gated: RNS
+        // reads this at Reticulum.__init__. The NE host enables it to stay
+        // under its iOS memory budget; foreground hosting leaves it disabled.
+        lines.append("  low_memory_resource_receive = \(lowMemoryResourceReceive ? "yes" : "no")")
         // RNS 1.1.x interface discovery. Restart-gated: RNS reads these at
         // Reticulum.__init__. discover_interfaces lists announced interfaces;
         // autoconnect_discovered_interfaces auto-connects up to N discovered

@@ -239,6 +239,21 @@ final class PythonConfigWriterTests: XCTestCase {
         XCTAssertFalse(config.contains("hop_limiter"),
                        "0 = unlimited must omit the line so RNS keeps its default\n\(config)")
     }
+
+    func testLowMemoryResourceReceiveConfigKeyEmitsEnabledAndDisabledValues() {
+        let configOn = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            lowMemoryResourceReceive: true
+        )
+        XCTAssertTrue(configOn.contains("  low_memory_resource_receive = yes\n"),
+                      "NE background hosting must enable low_memory_resource_receive\n\(configOn)")
+        let configOff = PythonConfigWriter.write(
+            interfaces: [filterTestIface()],
+            lowMemoryResourceReceive: false
+        )
+        XCTAssertTrue(configOff.contains("  low_memory_resource_receive = no\n"),
+                      "foreground hosting must leave low_memory_resource_receive disabled\n\(configOff)")
+    }
 }
 
 private final class FakePythonRNodeTransport: PythonRNodeTransporting {
