@@ -65,7 +65,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for target ownership and dependency bound
 
 The embedded dependencies are immutable commits from the `torlando-tech` forks:
 
-- [Reticulum 1.6.2, `4152b811d0eba50dfcce9a1c58af02063d6c8d5c`](https://github.com/torlando-tech/Reticulum/commit/4152b811d0eba50dfcce9a1c58af02063d6c8d5c) is based directly on upstream 1.6.2 and retains only the native hash-search hook, the native key-stamp search hook, AutoInterface lifecycle fixes, receive-assembly allocation reductions and iOS stamp dispatch. Ratchet-file handling, TCP/backbone connection handling and PHY telemetry use unchanged upstream code.
+- [Reticulum 1.6.2, `7539cf4d2bd63f39fe731b90ee5bc7449997c82c`](https://github.com/torlando-tech/Reticulum/commit/7539cf4d2bd63f39fe731b90ee5bc7449997c82c) is based directly on upstream 1.6.2 and retains only the native hash-search hook, the native key-stamp search hook, AutoInterface lifecycle fixes, receive-assembly allocation reductions, optional low-memory incoming resource receive mode and iOS stamp dispatch. Ratchet-file handling, TCP/backbone connection handling and PHY telemetry use unchanged upstream code.
 - [LXMF 1.3.0, `09cd6be4324345ed07964e9f6e5372308f6d6883`](https://github.com/torlando-tech/LXMF/commit/09cd6be4324345ed07964e9f6e5372308f6d6883) retains opportunistic receiving metadata and mutex-serialized SQLite compatibility. `LXStamper` is the unchanged upstream wrapper around `RNS.Stamps`; there is no LXMF native-generator registration.
 
 Reticulum owns workblock expansion, fractional-cost quantization, proof validation
