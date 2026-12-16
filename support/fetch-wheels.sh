@@ -75,7 +75,7 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 # does not build for iOS). The native key-stamp hook keeps iOS link stamps
 # viable at the cost-18 default of rngit page servers, where the single-core
 # Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-7539cf4d2bd63f39fe731b90ee5bc7449997c82c}"
+RETICULUM_REF="${RETICULUM_REF:-02ca1c6843d3f9b8a49286b419ca48e7bd5cb6f2}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"
