@@ -82,10 +82,12 @@ if [ -n "${RETICULUM_LOCAL:-}" ]; then
 else
     RNS_SPEC="git+https://github.com/torlando-tech/Reticulum.git@${RETICULUM_REF}"
 fi
-# LXMF 1.3.0 plus receiving metadata and mutex-serialized SQLite compatibility.
+# LXMF 1.3.0 plus receiving metadata, mutex-serialized SQLite compatibility,
+# and memory-bounded delivery receive (metadata-only unpack, serialized delivery
+# unpack, mmap concluded delivery resources, streaming signature verification).
 # Point at a local working copy only when explicitly developing the fork:
-#   LXMF_LOCAL=~/repos/LXMF support/fetch-wheels.sh
-LXMF_REF="${LXMF_REF:-09cd6be4324345ed07964e9f6e5372308f6d6883}"
+# LXMF_LOCAL=~/repos/LXMF support/fetch-wheels.sh
+LXMF_REF="${LXMF_REF:-672c390de7fc5e8e7e07c8226c82b5b5c02f779a}"
 if [ -n "${LXMF_LOCAL:-}" ]; then
     echo "==> LXMF_LOCAL set — using local LXMF checkout: $LXMF_LOCAL"
     LXMF_SPEC="$LXMF_LOCAL"

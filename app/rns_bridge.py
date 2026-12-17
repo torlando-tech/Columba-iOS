@@ -2616,6 +2616,9 @@ def start(
             storage_path = os.path.join(config_dir, "lxmf-storage")
             os.makedirs(storage_path, exist_ok=True)
             router = LXMF.LXMRouter(identity=identity, storagepath=storage_path)
+            # Match RNS's low-memory receive mode: NE background hosting uses the
+            # metadata-only LXMF unpack path; foreground hosting keeps full unpack.
+            router.lightweight_delivery = getattr(RNS.Resource, "LOW_MEMORY_MODE", False)
             router.register_delivery_callback(_delivery_callback)
             _state["router"] = router
             # DIAG(router-health): `jobs()` runs on the router's job thread;
