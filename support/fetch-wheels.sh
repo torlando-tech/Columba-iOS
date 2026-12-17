@@ -67,23 +67,27 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 # Otherwise the pinned GitHub commit is used — a local checkout is never picked
 # up implicitly.
 #
-# RNS 1.6.1 plus native hash search, native key-stamp search, AutoInterface
-# lifecycle fixes, reduced receive copies and iOS stamp dispatch (is_ios routes
-# both hash and stamped-key generation to the single-process path; the pooled
-# jobs need _multiprocessing, which CPython does not build for iOS). The native
-# key-stamp hook keeps iOS link stamps viable at the cost-18 default of rngit
-# page servers, where the single-core Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-8c45ee57e1776d5176a1581d2a78a8b4abdb80ed}"
+# RNS 1.6.2 (fork branch columba-ios-minimal-1.6.2) plus native hash search,
+# native key-stamp search, AutoInterface lifecycle fixes, reduced receive
+# copies, optional low-memory incoming resource receive mode and iOS stamp
+# dispatch (is_ios routes both hash and stamped-key generation to the
+# single-process path; the pooled jobs need _multiprocessing, which CPython
+# does not build for iOS). The native key-stamp hook keeps iOS link stamps
+# viable at the cost-18 default of rngit page servers, where the single-core
+# Python loop exceeds LINK_STAMP_TIMEOUT.
+RETICULUM_REF="${RETICULUM_REF:-2541eb79fab9f4bc0a5e36bf1b1e9b65ed01c89b}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"
 else
     RNS_SPEC="git+https://github.com/torlando-tech/Reticulum.git@${RETICULUM_REF}"
 fi
-# LXMF 1.3.0 plus receiving metadata and mutex-serialized SQLite compatibility.
+# LXMF 1.3.0 plus receiving metadata, mutex-serialized SQLite compatibility,
+# and memory-bounded delivery receive (metadata-only unpack, serialized delivery
+# unpack, mmap concluded delivery resources, streaming signature verification).
 # Point at a local working copy only when explicitly developing the fork:
-#   LXMF_LOCAL=~/repos/LXMF support/fetch-wheels.sh
-LXMF_REF="${LXMF_REF:-09cd6be4324345ed07964e9f6e5372308f6d6883}"
+# LXMF_LOCAL=~/repos/LXMF support/fetch-wheels.sh
+LXMF_REF="${LXMF_REF:-672c390de7fc5e8e7e07c8226c82b5b5c02f779a}"
 if [ -n "${LXMF_LOCAL:-}" ]; then
     echo "==> LXMF_LOCAL set — using local LXMF checkout: $LXMF_LOCAL"
     LXMF_SPEC="$LXMF_LOCAL"

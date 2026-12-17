@@ -1923,7 +1923,9 @@ public final class AppServices {
         let announceAllowNodes = await settingsRepository.getAnnounceFilterAllowNodes()
         let announceAllowCalls = await settingsRepository.getAnnounceFilterAllowCalls()
         let announceMaxHops = await settingsRepository.getAnnounceFilterMaxHops()
-        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount, announceFilterEnabled: announceFilterOn, announceAllowNodes: announceAllowNodes, announceAllowCalls: announceAllowCalls, announceMaxHops: announceMaxHops)
+        // Background (NE) hosting enables RNS low-memory incoming resource
+        // receive mode; foreground hosting leaves it off.
+        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount, announceFilterEnabled: announceFilterOn, announceAllowNodes: announceAllowNodes, announceAllowCalls: announceAllowCalls, announceMaxHops: announceMaxHops, lowMemoryResourceReceive: NodeHostingMode.current == .networkExtension)
         let configFile = pyDir.appendingPathComponent("config")
         do {
             try configText.write(to: configFile, atomically: true, encoding: .utf8)
@@ -3072,7 +3074,9 @@ public final class AppServices {
         let announceAllowNodes = await settingsRepository.getAnnounceFilterAllowNodes()
         let announceAllowCalls = await settingsRepository.getAnnounceFilterAllowCalls()
         let announceMaxHops = await settingsRepository.getAnnounceFilterMaxHops()
-        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount, announceFilterEnabled: announceFilterOn, announceAllowNodes: announceAllowNodes, announceAllowCalls: announceAllowCalls, announceMaxHops: announceMaxHops)
+        // Background (NE) hosting enables RNS low-memory incoming resource
+        // receive mode; foreground hosting leaves it off.
+        let configText = PythonConfigWriter.write(interfaces: interfaces, enableTransport: transportEnabled, discoverInterfaces: discoverOn, autoconnectDiscoveredCount: autoCount, announceFilterEnabled: announceFilterOn, announceAllowNodes: announceAllowNodes, announceAllowCalls: announceAllowCalls, announceMaxHops: announceMaxHops, lowMemoryResourceReceive: NodeHostingMode.current == .networkExtension)
         let configFile = pyDir.appendingPathComponent("config")
         do {
             try configText.write(to: configFile, atomically: true, encoding: .utf8)
