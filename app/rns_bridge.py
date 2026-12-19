@@ -21,6 +21,7 @@ from collections import deque
 import gc
 import json
 import math
+import mmap
 import os
 import queue
 import re
@@ -1093,6 +1094,7 @@ def _open_grdb() -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA cache_size=-1024")
         conn.execute("PRAGMA foreign_keys=ON")
         # One-time repair (idempotent): earlier inbound INSERTs (559eccb4)
         # bound an explicit NULL into `is_pinned`. The app's ConversationRecord
@@ -1189,13 +1191,580 @@ def _ingress_retry_path() -> str | None:
         return None
 
 
+# Retained wires at or below this size stay inline as hex in the JSONL
+# artifact; larger wires are written to a file sidecar so retention never
+# materialises a payload-sized bytes/hex copy.
+_INGRESS_RETRY_PACKED_HEX_LIMIT = 65_536
+
+# Above this size the packed wire lives in an App-Group file sidecar and the
+# messages.packed_lxmf column holds a small marker naming that file. Binding or
+# incrementally writing a multi-megabyte blob in SQLite keeps payload-sized
+# dirty pages in memory (and writes the payload multiple times), which kills
+# the NE near its jetsam ceiling; moving LXMF's mmap-backed resource file is a
+# zero-copy metadata operation.
+_GRDB_LARGE_WIRE_THRESHOLD = 65_536
+_GRDB_LARGE_WIRE_CHUNK = 65_536
+_NE_WIRE_MARKER_PREFIX = b"NE-WIRE-V1:"
+_NE_WIRE_DIRECTORY_NAME = "ne-wire"
+
+
+def _packed_blob_view(message: Any) -> tuple[Any, Any, Any]:
+    """Return `(view, owned_mmap, owned_file)` for a message's packed wire.
+
+    A message that already carries `packed` (an ordinary LXMF message, whose
+    mmap lifecycle belongs to LXMF) yields a zero-copy memoryview and no owned
+    handles. A message that only carries `packed_file_path` (reconstructed retry
+    artifacts) yields a read-only mmap + view; the caller closes the returned
+    `owned_mmap`/`owned_file` after releasing the view.
+    """
+    packed = getattr(message, "packed", None)
+    if packed:
+        return memoryview(packed), None, None
+    packed_file_path = getattr(message, "packed_file_path", None)
+    if not packed_file_path:
+        return None, None, None
+    fh = open(packed_file_path, "rb")
+    try:
+        mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+    except Exception:
+        fh.close()
+        raise
+    return memoryview(mapping), mapping, fh
+
+
+def _close_packed_blob_view(view: Any, owned_mmap: Any, owned_file: Any) -> None:
+    """Release a view and close only the mapping/file handles the helper opened."""
+    if view is not None:
+        try:
+            view.release()
+        except Exception:  # noqa: BLE001
+            pass
+    if owned_mmap is not None:
+        try:
+            owned_mmap.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if owned_file is not None:
+        try:
+            owned_file.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _ne_wire_directory() -> str | None:
+    """Directory holding durable inbound wire sidecars both app and NE can read.
+
+    Production GRDB path is `<App-Group container>/Columba/python-<id>/lxmf-swift.db`;
+    sidecars live at `<App-Group container>/Library/ne-wire/`, matching
+    `AppGroupPaths.inboundWireDirectoryURL` / `MessageWireStore` on the Swift side.
+    Tests/legacy layouts without the Columba wrapper keep the sidecars beside
+    the DB directory.
+    """
+    if not _grdb_path:
+        return None
+    db_dir = os.path.dirname(_grdb_path)
+    columba_dir = os.path.dirname(db_dir)
+    if os.path.basename(columba_dir) == "Columba":
+        container = os.path.dirname(columba_dir)
+        directory = os.path.join(container, "Library", _NE_WIRE_DIRECTORY_NAME)
+    else:
+        directory = os.path.join(db_dir, _NE_WIRE_DIRECTORY_NAME)
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        return None
+    return directory
+
+
+def _ne_wire_filename(message_id: bytes) -> str:
+    return f"{message_id.hex()}.lxmf"
+
+
+def _is_ne_wire_filename(name: str) -> bool:
+    if not isinstance(name, str) or not name.endswith(".lxmf"):
+        return False
+    stem = name[:-len(".lxmf")]
+    if len(stem) != 64:
+        return False
+    return all(char in "0123456789abcdefABCDEF" for char in stem)
+
+
+def _ne_wire_filename_from_marker(marker: bytes) -> str | None:
+    if not marker.startswith(_NE_WIRE_MARKER_PREFIX):
+        return None
+    try:
+        name = marker[len(_NE_WIRE_MARKER_PREFIX):].decode("utf-8")
+    except Exception:  # noqa: BLE001
+        return None
+    return name if _is_ne_wire_filename(name) else None
+
+
+def _identity_store_dirs_for_ne_wire() -> list[str] | None:
+    """Per-identity GRDB directories sharing the App-Group ne-wire directory.
+
+    Production stores live under `<container>/Columba/python-<hash>/`. When the
+    path is not wrapped in an App-Group `Columba/` directory (tests/legacy), the
+    current store directory is the only identity. Returns None when the shared
+    identity root cannot be listed, meaning durable wire GC must be skipped.
+    """
+    if not _grdb_path:
+        return []
+    db_dir = os.path.dirname(_grdb_path)
+    columba_dir = os.path.dirname(db_dir)
+    if os.path.basename(columba_dir) != "Columba":
+        return [db_dir]
+    try:
+        dirs: list[str] = []
+        for name in os.listdir(columba_dir):
+            entry = os.path.join(columba_dir, name)
+            if not os.path.isdir(entry):
+                continue
+            if (os.path.isfile(os.path.join(entry, "lxmf-swift.db"))
+                    or os.path.isfile(os.path.join(entry, "ingress-retry.jsonl"))):
+                dirs.append(entry)
+        if db_dir not in dirs:
+            dirs.append(db_dir)
+        return dirs
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
+    """Wire filenames referenced by other identities' stores or retry queues.
+
+    `Library/ne-wire` is shared across identities, so startup cleanup for one
+    identity must not sweep files referenced by another identity's committed
+    message markers or pending retry records. Returns None when any sibling
+    store/queue cannot be inspected, so the sweep can skip durable wire GC.
+    """
+    dirs = _identity_store_dirs_for_ne_wire()
+    if dirs is None:
+        return None
+    current_abs = os.path.abspath(current_db_dir)
+    refs: set[str] = set()
+    prefix_hex = _NE_WIRE_MARKER_PREFIX.hex().upper()
+    for directory in dirs:
+        if os.path.abspath(directory) == current_abs:
+            continue
+        db_path = os.path.join(directory, "lxmf-swift.db")
+        if os.path.isfile(db_path):
+            conn = None
+            try:
+                conn = sqlite3.connect(db_path, timeout=1)
+                conn.execute("PRAGMA query_only=ON")
+                has_messages = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
+                ).fetchone()
+                if has_messages is not None:
+                    rows = conn.execute(
+                        "SELECT packed_lxmf FROM messages "
+                        "WHERE hex(substr(packed_lxmf, 1, ?)) = ?",
+                        (len(_NE_WIRE_MARKER_PREFIX), prefix_hex),
+                    ).fetchall()
+                    for (blob,) in rows:
+                        name = _ne_wire_filename_from_marker(bytes(blob or b""))
+                        if name is not None:
+                            refs.add(name)
+            except Exception:  # noqa: BLE001
+                return None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        queue_path = os.path.join(directory, "ingress-retry.jsonl")
+        if os.path.isfile(queue_path):
+            try:
+                with open(queue_path, "r", encoding="utf-8") as fh:
+                    for raw_line in fh:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        record = json.loads(line)
+                        if not isinstance(record, dict):
+                            return None
+                        wire_file = record.get("wire_file")
+                        if wire_file:
+                            refs.add(os.path.basename(str(wire_file)))
+                        if record.get("packed_file"):
+                            mid = bytes.fromhex(record.get("message_id_hex") or "")
+                            refs.add(_ne_wire_filename(mid))
+            except Exception:  # noqa: BLE001
+                return None
+    return refs
+
+
+def _ne_wire_path(filename: str) -> str | None:
+    directory = _ne_wire_directory()
+    if directory is None:
+        return None
+    filename = os.path.basename(str(filename))
+    if not filename or filename in (".", ".."):
+        return None
+    return os.path.join(directory, filename)
+
+
+def _ne_wire_marker(filename: str) -> bytes:
+    return _NE_WIRE_MARKER_PREFIX + filename.encode("utf-8")
+
+
+def _write_view_to_file(view: Any, path: str) -> None:
+    """Write a mmap-backed memoryview to `path` in bounded chunks, atomically."""
+    temp_path = path + ".tmp-" + os.urandom(8).hex()
+    try:
+        with open(temp_path, "wb", buffering=0) as fh:
+            offset = 0
+            total = len(view)
+            while offset < total:
+                end = min(offset + _GRDB_LARGE_WIRE_CHUNK, total)
+                chunk = view[offset:end]
+                try:
+                    # Raw (buffering=0) write may accept fewer bytes than asked;
+                    # keep writing the remainder so a short write never truncates
+                    # a persisted attachment sidecar.
+                    written = 0
+                    while written < len(chunk):
+                        n = fh.write(chunk[written:])
+                        if not isinstance(n, int) or n <= 0:
+                            raise OSError("short write while persisting inbound wire")
+                        written += n
+                finally:
+                    chunk.release()
+                offset = end
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
+def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
+    """Materialise the durable wire sidecar for a large inbound message.
+
+    The concluded LXMF delivery resource is already an App-Group file mapped by
+    `message.packed`; rename it into `Library/ne-wire/` so persisting the message
+    costs no payload copy, no extra disk write, and no payload-sized memory. If
+    the source is unavailable (e.g. a non-mapped message), stream `view` chunks
+    into a temp file and atomically replace the destination.
+    """
+    filename = _ne_wire_filename(message_id)
+    destination = _ne_wire_path(filename)
+    if destination is None:
+        return None
+    source = getattr(message, "packed_file_path", None)
+    if source:
+        try:
+            source_abs = os.path.abspath(str(source))
+            dest_abs = os.path.abspath(destination)
+            if source_abs != dest_abs and os.path.isfile(source):
+                try:
+                    os.replace(source, destination)
+                except OSError:
+                    _write_view_to_file(view, destination)
+                    try:
+                        os.unlink(source)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    message.packed_file_path = destination
+                except Exception:  # noqa: BLE001
+                    pass
+                return filename
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if os.path.isfile(destination) and os.path.getsize(destination) == len(view):
+            return filename
+    except Exception:  # noqa: BLE001
+        pass
+    _write_view_to_file(view, destination)
+    try:
+        message.packed_file_path = destination
+    except Exception:  # noqa: BLE001
+        pass
+    return filename
+
+
+def _ingress_retry_sidecar_dir() -> str | None:
+    """Directory holding file sidecars for large retained packed wires."""
+    path = _ingress_retry_path()
+    if path is None:
+        return None
+    return os.path.join(os.path.dirname(path), "ingress-retry-packed")
+
+
+def _ingress_retry_sidecar_path(fields: dict) -> str | None:
+    """Resolve a retained artifact's `packed_file` against the sidecar directory."""
+    packed_file = fields.get("packed_file")
+    if not packed_file:
+        return None
+    directory = _ingress_retry_sidecar_dir()
+    if directory is None:
+        return None
+    return os.path.join(directory, os.path.basename(str(packed_file)))
+
+
+def _delete_ingress_retry_sidecar(fields: dict) -> None:
+    path = _ingress_retry_sidecar_path(fields)
+    if path is None:
+        return
+    try:
+        os.unlink(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _wire_file_is_referenced(filename: str) -> bool:
+    """True when any retained ingress artifact points at `filename`."""
+    path = _ingress_retry_path()
+    if path is None or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if record.get("wire_file") == filename:
+                    return True
+    except Exception:  # noqa: BLE001
+        # Cannot prove the wire is unreferenced; preserve it rather than drop a
+        # shared sidecar an earlier retry record still needs.
+        return True
+    return False
+
+
+def _delete_retained_wire(fields: dict) -> None:
+    filename = fields.get("wire_file")
+    if not filename:
+        _delete_ingress_retry_sidecar(fields)
+        return
+    filename = os.path.basename(str(filename))
+    # Durable wire files share `<message_id>.lxmf` across duplicate retries;
+    # never delete one that an earlier retained artifact still references.
+    with _ingress_retry_lock:
+        if _wire_file_is_referenced(filename):
+            return
+        path = _ne_wire_path(filename)
+        if path is None:
+            return
+        try:
+            os.unlink(path)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _cleanup_ingress_retry_store() -> None:
+    """Reconcile the retained ingress queue and its sidecar files on startup.
+
+    Runs from `start()` in NE mode before delivery callbacks are armed. It drops
+    JSONL records whose message row is already committed, recovers legacy
+    `packed_file` records whose sidecar was moved into `ne-wire/` before the
+    queue rewrite completed, removes unreferenced legacy `ingress-retry-packed`
+    files, and removes unreferenced durable `ne-wire/*.lxmf` files plus temp
+    leftovers once the committed message markers prove they are unused.
+    Best-effort; never raises.
+    """
+    global _retrying_ingress
+    if _grdb_path is None or _retrying_ingress:
+        return
+    path = _ingress_retry_path()
+    if path is None:
+        return
+    try:
+        with _ingress_retry_lock:
+            raw_lines: list[str] = []
+            if os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as fh:
+                        raw_lines = [ln.strip() for ln in fh.readlines() if ln.strip()]
+                except Exception as e:  # noqa: BLE001
+                    RNS.log(f"rns_bridge: ingress-retry cleanup read failed: {e}", RNS.LOG_ERROR)
+                    return
+
+            committed_wires: set[str] = set()
+            shared_refs: set[str] = set()
+            shared_scan_ok = False
+            db_ready = False
+            conn = None
+            try:
+                with _grdb_lock:
+                    _open_grdb()
+                    conn = _grdb_conn
+                    if conn is not None:
+                        prefix_hex = _NE_WIRE_MARKER_PREFIX.hex().upper()
+                        rows = conn.execute(
+                            "SELECT packed_lxmf FROM messages "
+                            "WHERE hex(substr(packed_lxmf, 1, ?)) = ?",
+                            (len(_NE_WIRE_MARKER_PREFIX), prefix_hex),
+                        ).fetchall()
+                        for (blob,) in rows:
+                            name = _ne_wire_filename_from_marker(bytes(blob or b""))
+                            if name is not None:
+                                committed_wires.add(name)
+                        db_ready = True
+            except Exception as e:  # noqa: BLE001
+                RNS.log(f"rns_bridge: ingress-retry cleanup db query failed: {e}", RNS.LOG_ERROR)
+
+            pending: list[dict] = []
+            pending_wires: set[str] = set()
+            pending_legacy: set[str] = set()
+            changed = False
+            for line in raw_lines:
+                try:
+                    record = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    changed = True
+                    continue
+                if not isinstance(record, dict):
+                    changed = True
+                    continue
+                if db_ready:
+                    try:
+                        mid = bytes.fromhex(record.get("message_id_hex") or "")
+                        committed = conn.execute(
+                            "SELECT 1 FROM messages WHERE message_id = ? LIMIT 1",
+                            (mid,),
+                        ).fetchone() is not None
+                    except Exception:  # noqa: BLE001
+                        committed = False
+                    if committed:
+                        changed = True
+                        continue
+
+                wire_file = record.get("wire_file")
+                if wire_file:
+                    pending_wires.add(os.path.basename(str(wire_file)))
+                packed_file = record.get("packed_file")
+                if packed_file:
+                    legacy_path = _ingress_retry_sidecar_path(record)
+                    legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
+                    try:
+                        mid = bytes.fromhex(record.get("message_id_hex") or "")
+                        candidate = _ne_wire_filename(mid)
+                        candidate_path = _ne_wire_path(candidate)
+                        if candidate_path and os.path.isfile(candidate_path):
+                            pending_wires.add(candidate)
+                            if not legacy_exists:
+                                expected = int(record.get("packed_size") or 0)
+                                actual = os.path.getsize(candidate_path)
+                                if expected <= 0 or actual == expected:
+                                    record.pop("packed_file", None)
+                                    record["wire_file"] = candidate
+                                    record["packed_size"] = actual
+                                    packed_file = None
+                                    changed = True
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if packed_file:
+                        pending_legacy.add(os.path.basename(str(packed_file)))
+                pending.append(record)
+
+            if changed:
+                temp_path = path + ".tmp-" + os.urandom(8).hex()
+                try:
+                    with open(temp_path, "w", encoding="utf-8") as fh:
+                        for record in pending:
+                            fh.write(json.dumps(record) + "\n")
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(temp_path, path)
+                except Exception as e:  # noqa: BLE001
+                    RNS.log(f"rns_bridge: ingress-retry cleanup rewrite failed: {e}", RNS.LOG_ERROR)
+                    try:
+                        os.unlink(temp_path)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return
+
+            queue_dir = os.path.dirname(path)
+            queue_tmp_prefix = os.path.basename(path) + ".tmp-"
+            if queue_dir and os.path.isdir(queue_dir):
+                try:
+                    for name in os.listdir(queue_dir):
+                        if not name.startswith(queue_tmp_prefix):
+                            continue
+                        full = os.path.join(queue_dir, name)
+                        if os.path.isfile(full):
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception:  # noqa: BLE001
+                    pass
+
+            if db_ready:
+                sibling_refs = _collect_sibling_wire_references(os.path.dirname(_grdb_path))
+                if sibling_refs is not None:
+                    shared_refs = sibling_refs
+                    shared_scan_ok = True
+
+            legacy_dir = _ingress_retry_sidecar_dir()
+            if legacy_dir and os.path.isdir(legacy_dir):
+                try:
+                    for name in os.listdir(legacy_dir):
+                        full = os.path.join(legacy_dir, name)
+                        if os.path.isfile(full) and name not in pending_legacy:
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception:  # noqa: BLE001
+                    pass
+
+            wire_dir = _ne_wire_directory()
+            if wire_dir and os.path.isdir(wire_dir):
+                preserve = pending_wires | committed_wires | shared_refs
+                try:
+                    for name in os.listdir(wire_dir):
+                        full = os.path.join(wire_dir, name)
+                        if not os.path.isfile(full):
+                            continue
+                        if ".tmp-" in name:
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        elif (_is_ne_wire_filename(name) and db_ready
+                              and shared_scan_ok and name not in preserve):
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception as e:  # noqa: BLE001
+        RNS.log(f"rns_bridge: ingress-retry startup cleanup failed: {e}", RNS.LOG_ERROR)
+
+
 def _ingress_retry_fields(message: Any) -> dict | None:
     """Extract the fields `_write_inbound_to_grdb` needs, in JSONL-serializable
-    form. Returns None when the message has no persistable row (no packed wire or
-    no hashes) - nothing to retain. Best-effort; never raises."""
+    form. Returns None when the store/retry path is not configured, or when the
+    message has no persistable row (no packed wire or no hashes) - nothing to
+    retain. Best-effort; never raises.
+
+    Large packed wires are moved to the durable `Library/ne-wire/` sidecar (no
+    bytes/hex copy); smaller wires stay inline as `packed_hex`."""
+    if _grdb_path is None:
+        return None
+    retry_path = _ingress_retry_path()
+    if retry_path is None:
+        return None
+    view = None
+    owned_mmap = None
+    owned_file = None
     try:
-        packed = bytes(getattr(message, "packed", None) or b"")
-        if not packed:
+        view, owned_mmap, owned_file = _packed_blob_view(message)
+        if view is None:
+            return None
+        packed_size = len(view)
+        if packed_size == 0:
             return None
         message_id = bytes(getattr(message, "hash", None) or b"")
         source_hash = bytes(getattr(message, "source_hash", None) or b"")
@@ -1204,8 +1773,7 @@ def _ingress_retry_fields(message: Any) -> dict | None:
             return None
         stamp = getattr(message, "stamp", None)
         stamp_b = bytes(stamp) if stamp is not None else None
-        return {
-            "packed_hex": packed.hex(),
+        fields = {
             "message_id_hex": message_id.hex(),
             "source_hash_hex": source_hash.hex(),
             "destination_hash_hex": destination_hash.hex(),
@@ -1220,16 +1788,29 @@ def _ingress_retry_fields(message: Any) -> dict | None:
             "q": getattr(message, "q", None),
             "skip_conversation": _is_telemetry_only_inbound(message),
         }
+        if packed_size <= _INGRESS_RETRY_PACKED_HEX_LIMIT:
+            fields["packed_hex"] = bytes(view).hex()
+        else:
+            filename = _persist_ne_wire(message, view, message_id)
+            if filename is None:
+                return None
+            fields["wire_file"] = filename
+            fields["packed_size"] = packed_size
+        return fields
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: ingress-retry field capture failed: {e}", RNS.LOG_ERROR)
         return None
+    finally:
+        _close_packed_blob_view(view, owned_mmap, owned_file)
 
 
 def _store_ingress_retry_artifact(fields: dict) -> None:
     """Append one retained inbound artifact to the durable JSONL file. Best-effort;
-    never raises (called from the LXMF delivery callback)."""
+    never raises (called from the LXMF delivery callback). Deletes the retained
+    wire if the JSONL append fails so an orphaned sidecar is not left behind."""
     path = _ingress_retry_path()
     if path is None:
+        _delete_retained_wire(fields)
         return
     try:
         with _ingress_retry_lock:
@@ -1237,15 +1818,29 @@ def _store_ingress_retry_artifact(fields: dict) -> None:
                 fh.write(json.dumps(fields) + "\n")
         RNS.log(f"rns_bridge: inbound retained for ingress retry id={fields['message_id_hex'][:8]}", RNS.LOG_ERROR)
     except Exception as e:  # noqa: BLE001
+        _delete_retained_wire(fields)
         RNS.log(f"rns_bridge: ingress-retry store failed: {e}", RNS.LOG_ERROR)
 
 
 def _reconstruct_ingress_message(fields: dict) -> Any:
     """Rebuild a message-like object from a retained artifact so
     `_write_inbound_to_grdb` can re-project it. A minimal holder exposing the
-    attributes `_write_inbound_to_grdb` reads via `getattr`."""
+    attributes `_write_inbound_to_grdb` reads via `getattr`. Supports either an
+    inline `packed_hex` wire or a file-sidecar `packed_file` wire."""
+    wire_file = fields.get("wire_file")
+    packed_file_path = None
+    packed = None
+    if wire_file:
+        packed_file_path = _ne_wire_path(os.path.basename(str(wire_file)))
+    elif fields.get("packed_file"):
+        packed_file_path = _ingress_retry_sidecar_path(fields)
+    else:
+        packed = bytes.fromhex(fields.get("packed_hex") or "")
     return types.SimpleNamespace(
-        packed=bytes.fromhex(fields["packed_hex"]),
+        packed=packed,
+        packed_file_path=packed_file_path,
+        wire_file=wire_file,
+        packed_size=int(fields.get("packed_size") or len(packed or b"")),
         hash=bytes.fromhex(fields["message_id_hex"]),
         source_hash=bytes.fromhex(fields["source_hash_hex"]),
         destination_hash=bytes.fromhex(fields["destination_hash_hex"]),
@@ -1310,6 +1905,7 @@ def _retry_pending_ingress() -> int:
     try:
         projected = 0
         failures: list[str] = []
+        completed: list[dict] = []
         for line in snapshot:
             try:
                 fields = json.loads(line)
@@ -1317,6 +1913,7 @@ def _retry_pending_ingress() -> int:
                 continue
             if _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields)):
                 projected += 1
+                completed.append(fields)
             else:
                 failures.append(line)
         failure_keys = {_key(ln) for ln in failures}
@@ -1334,9 +1931,27 @@ def _retry_pending_ingress() -> int:
                 if _key(line) in failure_keys or _key(line) in snapshot_keys:
                     continue  # already accounted for (failed or successfully projected)
                 keep.append(line)  # new failure appended during our pass
-            with open(path, "w", encoding="utf-8") as fh:
-                for line in keep:
-                    fh.write(line + "\n")
+            # Rewrite the queue atomically before deleting obsolete legacy
+            # sidecars: a crash mid-rewrite must not leave a queue record whose
+            # sidecar has already been removed, and a failed rewrite keeps the
+            # old queue (and sidecars) intact for the next retry pass.
+            temp_path = path + ".tmp-" + os.urandom(8).hex()
+            try:
+                with open(temp_path, "w", encoding="utf-8") as fh:
+                    for line in keep:
+                        fh.write(line + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(temp_path, path)
+            except Exception as e:  # noqa: BLE001
+                RNS.log(f"rns_bridge: ingress-retry rewrite failed: {e}", RNS.LOG_ERROR)
+                try:
+                    os.unlink(temp_path)
+                except Exception:  # noqa: BLE001
+                    pass
+                return projected
+        for fields in completed:
+            _delete_ingress_retry_sidecar(fields)
         return projected
     finally:
         _retrying_ingress = False
@@ -1371,21 +1986,51 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     `MessageRecord(from:)` + `updateConversationForMessage`. Returns True on
     success. Best-effort; never raises (called from the LXMF delivery callback).
     This is the implementation; the ingress-retry wrapper
-    (`_write_inbound_to_grdb`) adds durable retention on failure."""
+    (`_write_inbound_to_grdb`) adds durable retention on failure.
+
+    Above `_GRDB_LARGE_WIRE_THRESHOLD` the wire is moved to the durable App-Group
+    sidecar and the row stores only a small marker naming it; SQLite blob bind /
+    incremental writes are avoided entirely (they keep payload-sized dirty pages
+    and write the payload multiple times). Small wires stay inline bytes."""
+    view = None
+    owned_mmap = None
+    owned_file = None
     try:
         with _grdb_lock:
             _open_grdb()
             conn = _grdb_conn
             if conn is None:
                 return False
-            packed = bytes(getattr(message, "packed", None) or b"")
-            if not packed:
-                return False  # the app requires a non-empty packed_lxmf
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
             destination_hash = bytes(getattr(message, "destination_hash", None) or b"")
             if not (message_id and source_hash and destination_hash):
                 return False
+            wire_file = getattr(message, "wire_file", None)
+            if wire_file:
+                filename = os.path.basename(str(wire_file))
+                wire_path = _ne_wire_path(filename)
+                if wire_path is None or not os.path.isfile(wire_path):
+                    return False
+                expected_size = int(getattr(message, "packed_size", 0) or 0)
+                try:
+                    actual_size = os.path.getsize(wire_path)
+                except Exception:  # noqa: BLE001
+                    return False
+                if expected_size > 0 and actual_size != expected_size:
+                    return False
+                stored_packed = _ne_wire_marker(filename)
+            else:
+                view, owned_mmap, owned_file = _packed_blob_view(message)
+                if view is None or len(view) == 0:
+                    return False  # the app requires a non-empty packed_lxmf
+                if len(view) > _GRDB_LARGE_WIRE_THRESHOLD:
+                    filename = _persist_ne_wire(message, view, message_id)
+                    if filename is None:
+                        return False
+                    stored_packed = _ne_wire_marker(filename)
+                else:
+                    stored_packed = bytes(view)
             title = bytes(getattr(message, "title", None) or b"")
             content = bytes(getattr(message, "content", None) or b"")
             signature = bytes(getattr(message, "signature", None) or b"")
@@ -1514,7 +2159,8 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                     float(rssi) if rssi is not None else None,
                     float(snr) if snr is not None else None,
                     float(q) if q is not None else None,
-                    None, packed, None, None, None, stored_created_at, now,
+                    None, stored_packed,
+                    None, None, None, stored_created_at, now,
                 ),
             )
             conn.commit()
@@ -1523,6 +2169,8 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: grdb write failed: {e}", RNS.LOG_ERROR)
         return False
+    finally:
+        _close_packed_blob_view(view, owned_mmap, owned_file)
 
 
 def _write_inbound_to_grdb(message: Any) -> bool:
@@ -2527,6 +3175,7 @@ def start(
     identity_bytes: bytes | None = None,
     block_unknown_senders: bool = False,
     host_persistence: str = "in_process",
+    incoming_message_size_limit_kb: int | None = None,
 ) -> dict[str, str]:
     """Initialize Reticulum + LXMRouter. Idempotent — returns local_info if already up.
 
@@ -2581,6 +3230,9 @@ def start(
                 os.path.join(config_dir, "lxmf-swift.db"),
                 block_unknown_senders=block_unknown_senders,
             )
+            # Reconcile retained inbound artifacts and sidecars before the router
+            # can deliver new messages into the same queue/directories.
+            _cleanup_ingress_retry_store()
 
         # Both RNS.Reticulum.__init__ and LXMF.LXMRouter.__init__ call signal.signal()
         # for SIGINT/SIGTERM. That requires Python's main thread; we're on a Swift
@@ -2615,7 +3267,8 @@ def start(
             _t0 = time.perf_counter()
             storage_path = os.path.join(config_dir, "lxmf-storage")
             os.makedirs(storage_path, exist_ok=True)
-            router = LXMF.LXMRouter(identity=identity, storagepath=storage_path)
+            bounded_limit_kb = _bounded_incoming_message_size_limit_kb(incoming_message_size_limit_kb)
+            router = LXMF.LXMRouter(identity=identity, storagepath=storage_path, delivery_limit=bounded_limit_kb)
             # Match RNS's low-memory receive mode: NE background hosting uses the
             # metadata-only LXMF unpack path; foreground hosting keeps full unpack.
             router.lightweight_delivery = getattr(RNS.Resource, "LOW_MEMORY_MODE", False)
@@ -2767,6 +3420,23 @@ def set_propagation_node(dest_hash_hex: str, stamp_cost: int = 0) -> dict[str, A
         return {"ok": True, "reason": "ok"}
 
 
+_INCOMING_SIZE_LIMIT_DEFAULT_KB = 1024
+_INCOMING_SIZE_LIMIT_MIN_KB = 512
+_INCOMING_SIZE_LIMIT_MAX_KB = 131072
+
+
+def _bounded_incoming_message_size_limit_kb(limit_kb: Any) -> int:
+    """Normalize an incoming packed-message limit in KB. None or invalid input
+    yields the 1024 KB default; valid integers clamp to 512..131072 KB."""
+    if limit_kb is None:
+        return _INCOMING_SIZE_LIMIT_DEFAULT_KB
+    try:
+        value = int(limit_kb)
+    except (TypeError, ValueError, OverflowError):
+        return _INCOMING_SIZE_LIMIT_DEFAULT_KB
+    return max(_INCOMING_SIZE_LIMIT_MIN_KB, min(value, _INCOMING_SIZE_LIMIT_MAX_KB))
+
+
 def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
     """Set LXMRouter.delivery_per_transfer_limit in KB.
 
@@ -2780,7 +3450,7 @@ def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
         router = _state["router"]
         if router is None:
             return {"ok": False, "reason": "no-router"}
-        bounded = max(512, min(int(limit_kb), 131072))
+        bounded = _bounded_incoming_message_size_limit_kb(limit_kb)
         try:
             router.delivery_per_transfer_limit = bounded
         except Exception as e:

@@ -138,6 +138,26 @@ final class PythonNodeEngine: @unchecked Sendable {
 
     // MARK: - Node lifecycle
 
+    /// Read the app's configured incoming packed-message limit (KB) from the
+    /// App Group defaults. Accepts Int, NSNumber, or a trimmed numeric String;
+    /// absent or invalid values return nil so Python uses the 1024 KB default.
+    private func incomingMessageSizeLimitKB() -> Int? {
+        guard let defaults = UserDefaults(suiteName: appGroupIdentifier) else { return nil }
+        let raw = defaults.object(forKey: "incoming_message_size_limit_kb")
+        let parsed: Int?
+        switch raw {
+        case let value as Int:
+            parsed = value
+        case let value as NSNumber:
+            parsed = value.intValue
+        case let value as String:
+            parsed = Int(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            parsed = nil
+        }
+        return parsed
+    }
+
     /// Bring the Python RNS node up. Returns the local info JSON
     /// (`{"identity_hash":..., "destination_hash":...}`) on success, or nil
     /// when the app hasn't created a shared identity yet (the caller replies
@@ -215,7 +235,7 @@ final class PythonNodeEngine: @unchecked Sendable {
         // (the app can't drop a row it never sees).
         let blockUnknownSenders = UserDefaults(suiteName: appGroupIdentifier)?
             .bool(forKey: "block_unknown_senders") ?? false
-        let kwargs: [String: Any] = [
+        var kwargs: [String: Any] = [
             "config_dir": configDir,
             "identity_path": identityPath,
             "display_name": displayName,
@@ -223,6 +243,9 @@ final class PythonNodeEngine: @unchecked Sendable {
             "block_unknown_senders": blockUnknownSenders,
             "host_persistence": "ne",
         ]
+        if let incomingLimitKB = incomingMessageSizeLimitKB() {
+            kwargs["incoming_message_size_limit_kb"] = incomingLimitKB
+        }
         attemptedStart = true
         guard let payload = Self.payload(kwargs: kwargs),
               let out = PythonNodeRuntime.shared.callBridge("start", payload: payload) else {

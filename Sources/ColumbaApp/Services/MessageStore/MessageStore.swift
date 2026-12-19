@@ -290,11 +290,21 @@ public actor MessageStore {
 
     /// Delete conversation and all its messages (CASCADE foreign key).
     public func deleteConversation(hash: Data) throws {
+        var messageIds: [Data] = []
         try dbPool.write { db in
+            messageIds = try Data.fetchAll(
+                db,
+                sql: "SELECT message_id FROM messages WHERE conversation_hash = ?",
+                arguments: [hash]
+            )
             try db.execute(
                 sql: "DELETE FROM conversations WHERE destination_hash = ?",
                 arguments: [hash]
             )
+        }
+        // Sidecars are outside SQLite; remove them only after the DB commit.
+        for id in messageIds {
+            MessageWireStore.deleteWire(forMessageId: id)
         }
     }
 
@@ -306,6 +316,7 @@ public actor MessageStore {
                 arguments: [messageId]
             )
         }
+        MessageWireStore.deleteWire(forMessageId: messageId)
     }
 
     /// Ensure a conversation exists for a destination.

@@ -1068,14 +1068,17 @@ extension MessageRepository {
     /// no crypto at all — the backend validated the signature at receive time;
     /// at render time we only need to *extract* fields.
     static func recoverFields(from packedLxmf: Data) -> [UInt8: Any]? {
+        // A large NE row stores an App-Group sidecar marker instead of the wire
+        // blob; resolve it first. Inline rows pass through unchanged.
+        let resolved = MessageWireStore.resolve(packedLxmf)
         // WIRE first (strict). A wire row carries its fields inside the signed
         // payload; extract them without re-validating the signature.
-        if let fields = LxmfWireCodec.fields(fromWire: packedLxmf) {
+        if let fields = LxmfWireCodec.fields(fromWire: resolved) {
             return fields
         }
         // Otherwise treat the bytes as a MessagePack field map (app / Python
         // path), or wire with no fields → nil.
-        return LxmfFieldCodec.unpack(packedLxmf)
+        return LxmfFieldCodec.unpack(resolved)
     }
 
     /// Normalize a row's `packed_lxmf` to the MessagePack **field map** the chat
@@ -1084,18 +1087,22 @@ extension MessageRepository {
     /// empty / no-field bytes) are already in the right shape and pass through
     /// untouched, so only the wire branch does extra work.
     static func normalizedFieldMap(_ packedLxmf: Data) -> Data {
+        // Resolve a large NE sidecar marker to its wire before normalization;
+        // inline wire/field-map rows pass through unchanged.
+        let resolved = MessageWireStore.resolve(packedLxmf)
         // WIRE first, with the SAME strict discriminator as `recoverFields`:
         // we must NOT gate on `LxmfFieldCodec.unpack(...) != nil` here, because
         // that codec ignores trailing bytes and can spuriously decode a bogus
         // map from a wire row whose leading hash byte is a fixmap marker
         // (~1/16) — which would leave the wire bytes un-normalized and the
         // attachments unrendered. Re-pack only genuine wire-with-fields.
-        if let fields = LxmfWireCodec.fields(fromWire: packedLxmf) {
+        if let fields = LxmfWireCodec.fields(fromWire: resolved) {
             return LxmfFieldCodec.pack(fields)
         }
-        // Field map (app / Python path), empty, or wire-without-fields: already
-        // the shape the UI handles — hand it back verbatim.
-        return packedLxmf
+        // A marker whose file is missing must not be mistaken for a field map;
+        // hand back whatever resolution produced. Inline field-map / empty /
+        // wire-without-fields rows already have the shape the UI handles.
+        return MessageWireStore.isMarker(packedLxmf) ? resolved : packedLxmf
     }
 
     /// GRDB `MessageRecord` → RNSAPI `MessageRecord`.

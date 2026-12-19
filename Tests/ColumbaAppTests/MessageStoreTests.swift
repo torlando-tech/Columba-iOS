@@ -326,6 +326,65 @@ final class MessageStoreTests: XCTestCase {
 
     // MARK: - Cross-process: app reads a row the NE Python would write
 
+    func testLargeWireMarkerResolvesToSidecarAndIsDeletedWithMessage() async throws {
+        // A large NE inbound row stores a marker in packed_lxmf pointing at the
+        // durable App-Group sidecar. The app must resolve it for rendering and
+        // remove the sidecar when the message row is deleted.
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("columba-wire-container-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        MessageWireStore.containerURLOverride = container
+        defer {
+            MessageWireStore.containerURLOverride = nil
+            try? FileManager.default.removeItem(at: container)
+        }
+
+        let msgId = Data(repeating: 0x42, count: 32)
+        let fileName = MessageWireStore.wireFileName(forMessageId: msgId)
+        let wireURL = try XCTUnwrap(
+            MessageWireStore.wireURL(forFileName: fileName, containerURL: container),
+            "sidecar URL should be constructible"
+        )
+        let wire = Data(repeating: 0x00, count: 32)
+        try wire.write(to: wireURL, options: .atomic)
+
+        let store = try MessageStore(path: temporaryDatabaseURL().path)
+        let now = Date().timeIntervalSince1970
+        let dest = Data(repeating: 0x0A, count: 16)
+        let src = Data(repeating: 0x0B, count: 16)
+        let row = MessageRow(
+            messageId: msgId,
+            conversationHash: src,
+            destinationHash: dest,
+            sourceHash: src,
+            signature: Data(repeating: 0x33, count: 64),
+            timestamp: now,
+            title: Data(),
+            content: Data(),
+            fields: nil,
+            stamp: nil,
+            state: GRDBState.delivered.rawValue,
+            method: GRDBDeliveryMethod.opportunistic.rawValue,
+            deliveryAttempts: 0,
+            progress: 0.0,
+            incoming: true,
+            rssi: nil, snr: nil, q: nil, ratchetId: nil,
+            receivingInterface: "auto",
+            replyToId: nil, reactionsJson: nil,
+            packedLxmf: MessageWireStore.marker(forMessageId: msgId),
+            createdAt: now, updatedAt: now
+        )
+        try await store.saveMessage(row)
+
+        let record = MessageRepository.mapRecord(row)
+        XCTAssertEqual(record.packedLxmf, wire, "marker must resolve to the sidecar bytes")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: wireURL.path))
+
+        try await store.deleteMessage(id: msgId)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: wireURL.path),
+                       "deleting the message must remove its sidecar")
+    }
+
     func testAppReadsRawNEStyleInboundRow() async throws {
         // Simulate the NE Python's raw `INSERT OR REPLACE INTO messages` (state
         // = DELIVERED 0x08, incoming = 1, fields = NULL, packed_lxmf = the wire
