@@ -2,20 +2,20 @@
 //  AppGroupBLEServer.swift
 //  Shared
 //
-//  App side of the Model B BLE seam. Consumes the NE's `columba_ble_*` commands
-//  off the seam and drives a `BleRadioDriver`; forwards the driver's events back
-//  over the seam as `BLEDriverSeamMessage`s.
+//  Cross-process BLE seam relay retained for seam-wire unit tests. It consumes
+//  `BLEDriverSeamMessage`s off the App-Group seam, drives a `BleRadioDriver`,
+//  and forwards driver events back over the seam. Production mesh BLE runs
+//  in-process in the selected host: `SwiftBLEBridge.shared` owns the radio and
+//  `PythonNodeBLEBridge` wires callbacks into `rns_bridge.invoke_ble_callback`.
 //
 //  This file is DRIVER-AGNOSTIC and compiled into both the app and the NE, so it
 //  must NOT import CoreBluetooth / SwiftBLEBridge (unavailable in a Network
-//  Extension). The concrete radio is `SwiftBLEBridge.shared` (the same singleton
-//  the shipping Python path uses — exactly one CoreBluetooth radio per process),
-//  wrapped by an app-only `BleRadioDriver` in `ModelBBLEService`.
+//  Extension). The concrete radio is `SwiftBLEBridge.shared` (exactly one
+//  CoreBluetooth radio per process), wrapped by a `BleRadioDriver`.
 //
 //  No reticulum-swift: the driver-level abstraction lives in Python
-//  (`IOSBLEDriver`, the Android-parity `BLEDriverInterface`); this server is only
-//  the relay between the seam and the radio. See `BLEDriverSeam.swift` for the
-//  wire and `NEBLECABIBridge.swift` (NE) for the C-ABI side.
+//  (`IOSBLEDriver`, the Android-parity `BLEDriverInterface`). See
+//  `BLEDriverSeam.swift` for the wire codec.
 //
 
 import Foundation

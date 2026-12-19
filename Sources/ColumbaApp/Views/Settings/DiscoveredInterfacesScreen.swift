@@ -166,7 +166,7 @@ struct DiscoveredInterfacesScreen: View {
                 // persisted but never pushed to the live stack. TCP does NOT
                 // get this: saveTCPInterface already spawns its own
                 // applyChanges Task (IMVM:452), so a second would race it.
-                // Model B is safe: applyInterfaceChanges is a no-op there
+                // Background hosting is safe: applyInterfaceChanges is a no-op there
                 // and the radio is already live via applyRNodeLiveChange.
                 let vm = rnodeInterfaceViewModel
                 rnodeInterfaceViewModel?.dismissConfigSheet()

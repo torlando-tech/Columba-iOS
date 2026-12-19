@@ -2,21 +2,22 @@
 //  PacketTunnelProvider.swift
 //  ColumbaNetworkExtension
 //
-//  NEPacketTunnelProvider host for the Model B in-NE Reticulum + LXMF node.
-//  Model B is the SOLE architecture on the build that compiles the NE in
-//  (ENABLE_NETWORK_EXTENSION ⇔ COLUMBA_BACKEND_SWIFT): the extension exists
-//  solely to own and keep alive the in-NE Python RNS node (`PythonNodeEngine` over
-//  the embedded CPython) — the background LXMF delivery path — while the main
-//  app is backgrounded. It carries NO raw-frame forwarding: the node owns its
-//  own TCP relay interface + the AppGroupBridge, and the app→NE send path is
-//  the `ProxyRequest`/`ProxyResponse` IPC handled in `handleAppMessage` below.
+//  NEPacketTunnelProvider host for the in-NE Reticulum + LXMF node.
+//  Background hosting is the app's default runtime mode and the single
+//  `ColumbaApp` target always embeds this extension: it exists solely to own
+//  and keep alive the in-NE Python RNS node (`PythonNodeEngine` over the
+//  embedded CPython) — the background LXMF delivery path — while the main app
+//  is backgrounded. It carries NO raw-frame forwarding: the node owns its own
+//  TCP relay interface + radios, and the app→NE path is the `ProxyRequest`/
+//  `ProxyResponse` IPC handled in `handleAppMessage` below. Foreground-only
+//  hosting runs the same engine in the app process without this extension.
 //  (The abandoned C++ microReticulum node is gone; Python RNS is the sole
-//  runtime in the NE.)
+//  runtime.)
 //
-//  (The earlier "Model A" PoC dumb-pipe — NWConnection TCP/Auto frame forwarding
-//  over a shared HDLC queue, with an NWPathMonitor + a Darwin config-change
-//  observer + exponential reconnect backoff — was removed once Model B became the
-//  only architecture. See git history if that raw-relay code is ever needed.)
+//  (The earlier dumb-pipe PoC — NWConnection TCP/Auto frame forwarding over a
+//  shared HDLC queue, with an NWPathMonitor + a Darwin config-change observer +
+//  exponential reconnect backoff — was removed once the extension became the
+//  in-process node host. See git history if that raw-relay code is ever needed.)
 //
 
 import Foundation
@@ -112,7 +113,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
 
-        // Model B BLE: the mesh CoreBluetooth radio (SwiftBLEBridge) now runs
+        // Background hosting BLE: the mesh CoreBluetooth radio (SwiftBLEBridge) now runs
         // IN-PROCESS in the NE (Phase 2). Wire its event callback into the
         // driver's Python callback slots and force-link the package's
         // `columba_ble_*` C-ABI into this dylib. Idempotent; install before the
@@ -127,7 +128,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         settings.ipv4Settings = NEIPv4Settings(addresses: ["169.254.1.1"], subnetMasks: ["255.255.255.255"])
         settings.mtu = 1500
 
-        // Model B: listen for the NE's inbound-banner ping so the user gets a
+        // Background hosting: listen for the NE's inbound-banner ping so the user gets a
         // banner even while the app is suspended / terminated (the tunnel keeps
         // this process alive). Independent of tunnel-settings bring-up.
         hostObservers.start()
@@ -196,7 +197,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        // ── Track A5b (Model B app→NE send path, LEGACY) ───────────────────────
+        // ── Proxy IPC dispatch (background-hosting app→NE path) ─────────────────
         // The app talks to the NE node via `ProxyRequest` envelopes, marked by a
         // leading magic byte (`ProxyIPC.magic` = 0xF5, version 0x01). Decode +
         // reply with an encoded `ProxyResponse`. Any non-ProxyRequest message is
@@ -245,7 +246,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         return owner
     }
 
-    // MARK: - Track A5b — Model B app→NE IPC dispatch
+    // MARK: - Proxy IPC dispatch
 
     /// Decode a `ProxyRequest` envelope and dispatch it to the in-NE Python RNS
     /// engine, replying through `completionHandler` with an encoded
@@ -296,7 +297,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func wake() {
         ExtensionDiagLog.log("wake")
-        // Model B: the in-NE node owns the relay and its `TCPInterface`
+        // Background hosting: the in-NE node owns the relay and its `TCPInterface`
         // self-reconnects, so there's nothing to re-apply on wake.
     }
 }

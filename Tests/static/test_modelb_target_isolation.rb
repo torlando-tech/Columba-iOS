@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# Historical filename retained for callers; the contract is now one shipping app.
+# Historical filename retained for callers; the contract is now one ColumbaApp target with dual hosting.
 require 'minitest/autorun'
 require 'xcodeproj'
 require 'tmpdir'

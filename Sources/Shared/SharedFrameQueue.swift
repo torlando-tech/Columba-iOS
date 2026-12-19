@@ -8,11 +8,11 @@
 //  Frame format: [4-byte length (big-endian)][1-byte interface tag][N-byte frame data]
 //  Interface tags: 0x01 = TCP, 0x02 = Auto, 0x10 = BLE mesh radio, 0x11 = RNode radio
 //
-//  Two named directional queues live in the App Group container (Model B IPC bridge):
+//  Two named directional queues live in the App Group container (proxied IPC bridge):
 //
 //    • `e2a` (NE→app): frames the Network Extension produces. Historically this
 //      carried inbound TCP/Auto frames for the app to inject into its transport
-//      (#57); under Model B it also carries NE-originated frames that the app
+//      (#57); under background hosting it also carries NE-originated frames that the app
 //      must transmit on a radio (tagged with the target radio selector). Backed
 //      by the original `frame_queue` file name for back-compat — `init` defaults
 //      to that name so existing call sites (`PacketTunnelProvider`,
@@ -71,7 +71,7 @@ public enum SharedDefaultsConstants {
     public static let interfacesKey = "com.columba.interfaces"
 
     /// Shared UserDefaults key holding the JSON-encoded `RNodeSeamConfig` for the
-    /// Model B RNode interface (device name + radio params), or absent when no RNode
+    /// background-hosting RNode interface (device name + radio params), or absent when no RNode
     /// is enabled. Written by the app (which owns the full `RNodeConfig`), read by the
     /// NE (which is RNSAPI-free and hands the params to the Python node's
     /// RNS `RadioConfig`).
@@ -84,7 +84,7 @@ public enum SharedDefaultsConstants {
 
     /// Shared UserDefaults key holding the JSON-encoded `PropagationSeamConfig` (the
     /// selected propagation node hash + stamp cost + sync interval/enabled), or absent
-    /// when none is selected. Written by the app (`PropagationNodeManager`, Model B
+    /// when none is selected. Written by the app (`PropagationNodeManager`, background hosting
     /// only), read by the NE which wires it onto its in-NE `LXMRouter`.
     public static let propagationConfigKey = "com.columba.propagationConfig"
 
@@ -136,7 +136,7 @@ public enum FrameInterfaceTag: UInt8 {
     case bleMesh = 0x10
     /// RNode radio (LoRa over BLE/serial RNode hardware).
     case rnode = 0x11
-    /// A codec'd `BLEDriverSeamMessage` on the Model B BLE driver seam (the
+    /// A codec'd `BLEDriverSeamMessage` on the BLE driver seam (the
     /// dedicated `bleSeam*` queues carry only these, so the tag is uniform).
     case bleControl = 0x20
     /// A JSON `KeyStampSeamFrame` on the `keyStamp*` queues. Requests, cancels,
@@ -148,14 +148,14 @@ public enum FrameInterfaceTag: UInt8 {
 ///
 /// `default_` (= `frame_queue`) preserves the original single-queue file name so
 /// existing NE→app call sites keep working without migration (#57). `a2e` is the
-/// new app→NE radio-ingest queue introduced for the Model B IPC bridge.
+/// new app→NE radio-ingest queue introduced for the proxied IPC bridge.
 public enum SharedFrameQueueName {
     /// NE→app direction. Original file name — keep for back-compat.
     public static let e2a = "frame_queue"
     /// app→NE direction (radio-received frames forwarded into the NE's RNS).
     public static let a2e = "frame_queue_a2e"
 
-    // Model B BLE driver seam (dedicated queues, separate from the radio-frame
+    // BLE driver seam (dedicated queues, separate from the radio-frame
     // a2e/e2a above so the BLE control/data stream never intermixes with — or
     // double-drains against — the radio-frame path).
     /// NE→app: `BLEDriver` commands + `sendFragment` (app drains).

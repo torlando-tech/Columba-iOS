@@ -253,14 +253,14 @@ class RnsBridgePersistenceTest(unittest.TestCase):
 
 
 class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
-    """P1 #1 (ne-python-architecture-review): the shipping backend must not
+    """P1 #1 (ne-python-architecture-review): the foreground backend must not
     enter NE-only durable mode.
 
     `start()` currently calls `_set_inbox_path` unconditionally, which flips
-    `_durable_mode = True`. The shipping (in-process) backend runs Python in the
-    app process with a process-local config dir and no `ModelBInboundReplay`, so
+    `_durable_mode = True`. The foreground (in-process) host runs Python in the
+    app process with a process-local config dir and no `NodeInboundReplay`, so
     forcing durable mode there can lose inbound or bypass field/UI processing.
-    Persistence must be an explicit opt-in (the NE passes it; shipping does not).
+    Persistence must be an explicit opt-in (the NE passes it; foreground does not).
 
     These tests drive the real `start()` through its persistence-wiring section:
     the stubbed `RNS.Reticulum` raises a sentinel, which `start`'s `finally`

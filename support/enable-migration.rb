@@ -3,8 +3,8 @@
 
 warn <<~MESSAGE
   support/enable-migration.rb is retired because project-wide feature mutation
-  is incompatible with compile-time runtime isolation.
-  Configure the explicit ColumbaModelBApp target through the Columba-ModelB
-  scheme and reconcile target ownership with support/isolate-modelb-targets.rb.
+  is incompatible with the unified hosting source graph.
+  Use the single ColumbaApp target and Columba scheme; reconcile with:
+    ruby support/configure-unified-hosting.rb
 MESSAGE
 exit 1

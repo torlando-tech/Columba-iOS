@@ -240,7 +240,7 @@ public actor SettingsRepository {
     }
 
     /// Get the saved relay's proof-of-work stamp cost, or nil if none saved.
-    /// Persisted so the Model B App-Group seam carries the correct cost across a
+    /// Persisted so the background-hosting App-Group seam carries the correct cost across a
     /// cold start, before the PN's fresh announce re-resolves it.
     public func getManualRelayStampCost() -> Int? {
         defaults.object(forKey: Keys.manualRelayStampCost) as? Int

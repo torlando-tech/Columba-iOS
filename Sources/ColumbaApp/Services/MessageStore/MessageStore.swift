@@ -45,7 +45,7 @@ public actor MessageStore {
     /// - Parameter path: Database file path
     /// - Throws: DatabaseError if initialization fails
     public init(path: String, readonly: Bool = false) throws {
-        // App <-> Network-Extension share this database across processes (Model B).
+        // App <-> Network-Extension share this database across processes (background hosting).
         // The writer (the NE) must survive iOS's 0xDEAD10CC "file busy while suspended"
         // kill; the app opens read-only with `readonly: true`. (GRDB DatabaseSharing.)
         var config = Configuration()
@@ -198,7 +198,7 @@ public actor MessageStore {
 
         // Only the writer runs migrations: GRDB's migrator issues an internal
         // `write {}` to atomically check/apply schema versions, which returns
-        // SQLITE_READONLY (throws) on a read-only pool. Under Model B the writer (the
+        // SQLITE_READONLY (throws) on a read-only pool. In background hosting the writer (the
         // NE) owns the schema; the read-only app reader just opens the already-migrated
         // store, so migrating from it would throw at init before any read could happen.
         if !readonly {

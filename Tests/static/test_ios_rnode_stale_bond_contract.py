@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static contract: iOS RNode stale-bond recovery wiring (Android PR #1100 parity).
 
-The shipping Python-runtime RNode interface cannot be imported on a Linux CI box
+The Python-runtime RNode interface cannot be imported on a Linux CI box
 (RNS is not installed), so the stale-bond recovery wiring is verified by source
 inspection: the Swift transport must classify the CoreBluetooth stale-bond error
 and expose a machine-readable failure code, the driver must surface it to Python,

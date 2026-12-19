@@ -63,7 +63,7 @@ public final class PropagationNodeManager {
     public var selectedNodeName: String?
 
     /// Proof-of-work stamp cost the selected relay requires for uploads. Tracked
-    /// here (not just computed locally) so the Model B App-Group seam can carry the
+    /// here (not just computed locally) so the background-hosting App-Group seam can carry the
     /// correct cost to the NE; persisted across cold starts via SettingsRepository.
     public private(set) var selectedNodeStampCost: Int = 0
 
@@ -228,7 +228,7 @@ public final class PropagationNodeManager {
     }
 
     /// Select a validated propagation node and commit it only after the live
-    /// shipping backend accepts the configuration.
+    /// backend accepts the configuration.
     @discardableResult
     public func selectNode(hash: Data) async -> Bool {
         guard let entry = await appServices?.pathTable?.lookup(destinationHash: hash),
@@ -270,7 +270,7 @@ public final class PropagationNodeManager {
 
     /// Clear the selected relay node and disable automatic reselection.
     ///
-    /// Keep the visible and persisted selection unchanged unless the shipping
+    /// Keep the visible and persisted selection unchanged unless the live
     /// backend confirms that its live router was cleared. This prevents the UI
     /// from saying "None" while Python continues using a stale relay.
     @discardableResult
@@ -369,7 +369,7 @@ public final class PropagationNodeManager {
         }
     }
 
-    /// Interrupt an active shipping Python propagation sync. This is used by
+    /// Interrupt an active in-process Python propagation sync. This is used by
     /// BGAppRefreshTask expiration so Python does not continue polling after the
     /// system revokes the refresh execution window.
     public func cancelActiveSync(operationID: UUID) async {

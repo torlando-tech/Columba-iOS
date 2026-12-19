@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contracts for shipping iOS↔Android BLEInterface lifecycle and framing."""
+"""Contracts for iOS↔Android BLEInterface lifecycle and framing."""
 
 from pathlib import Path
 import re

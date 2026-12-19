@@ -168,7 +168,7 @@ public struct StatusSnapshot: Decodable, Sendable {
         public let online: Bool
         public let rxBytes: Int
         public let txBytes: Int
-        // Model B enrichment (nil on the Model A local-transport path): lets the
+        // Proxy enrichment (nil on the foreground local-transport path): lets the
         // Network Status view reconstruct each row from the NE's interfaces.
         public let typeRaw: String?
         public let isBLEPeer: Bool?
@@ -315,8 +315,8 @@ public protocol RnsCore: AnyObject, Sendable {
     /// before `start`.
     func registeredDestinationHashes() async -> [String]
 
-    /// Native Model B BLE peers (the mesh CoreBluetooth radio runs in the NE,
-    /// which owns the peers). The dedicated BLE connections screen polls this.
+    /// Native BLE peers (background hosting: the mesh CoreBluetooth radio runs in
+    /// the NE, which owns the peers). The dedicated BLE connections screen polls this.
     /// Backends without a native BLE interface return `[]` (default below) — only
     /// `ProxyRnsBackend` overrides it to query the NE over the proxy IPC.
     func bleConnections() async -> [BLEConnectionInfo]
@@ -330,8 +330,8 @@ public protocol RnsCore: AnyObject, Sendable {
     /// without a live transport return nil (default below).
     func nextHopInterface(destHashHex: String) async -> String?
 
-    /// Disconnect a Model B BLE peer by its identity hash (the NE owns the
-    /// radio, so the link is dropped NE-side). Returns true when a connected
+    /// Disconnect a BLE peer by its identity hash (in background hosting the NE
+    /// owns the radio, so the link is dropped NE-side). Returns true when a connected
     /// peer with that identity existed. Backends without a native BLE interface
     /// return false (default below); only `ProxyRnsBackend` overrides it.
     @discardableResult

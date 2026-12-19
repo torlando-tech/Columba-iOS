@@ -1,6 +1,6 @@
 //
 //  PythonRNodeBLEBridge.swift
-//  ColumbaApp (shipping Python runtime only)
+//  ColumbaApp (embedded Python runtime)
 //
 //  Native CoreBluetooth/NUS byte-stream owner for IOSRNodeInterface.py. The
 //  Python side owns RNS, KISS framing and radio configuration; this bridge owns
@@ -81,7 +81,7 @@ private enum PythonRNodeNativeBLEError: LocalizedError {
     }
 }
 
-/// Columba-owned CoreBluetooth/NUS transport for the shipping Python backend.
+/// Columba-owned CoreBluetooth/NUS transport for the embedded Python backend.
 /// This deliberately has no dependency on ReticulumSwift: Python owns RNS,
 /// while this adapter owns only the native BLE byte stream used by ctypes.
 private final class PythonRNodeCoreBluetoothTransport: NSObject,

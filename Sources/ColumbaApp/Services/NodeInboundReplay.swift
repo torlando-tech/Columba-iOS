@@ -107,7 +107,7 @@ public final class NodeInboundReplay {
         self.repository = repository
         self.handler = handler
         self.scope = identityScope.isEmpty ? "default" : identityScope
-        // Model B: the NE posts the inbound notification on receipt, so the app's
+        // Background hosting: the NE posts the inbound notification on receipt, so the app's
         // replay must not double-notify — it only does field side-channel work.
         handler.suppressUserNotifications = true
     }

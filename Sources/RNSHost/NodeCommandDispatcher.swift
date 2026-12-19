@@ -127,7 +127,7 @@ enum NodeCommandDispatcher {
             return .ok(try? JSONEncoder().encode(announces))
 
         case .drainEvents:
-            // The Model B event bridge: read a bounded page of the queue (inbound, delivery,
+            // The durable NE event bridge: read a bounded page of the queue (inbound, delivery,
             // state, link, announce) and map every event onto ProxyEvent so the
             // app's proxy poller can re-emit each as a BackendEvent. (The legacy
             // .heardAnnounces op above only maps announces and discards the rest;
@@ -192,7 +192,7 @@ enum NodeCommandDispatcher {
             return .ok(try? JSONEncoder().encode(snapshots))
 
         case .bleDisconnect(let identityHashHex):
-            // The NE owns the radio in Model B, so the app resolves identity to
+            // In background hosting the NE owns the radio, so the app resolves identity to
             // a link and asks the in-extension radio to drop it. Return true
             // only when a connected peer with that identity existed.
             if let address = SwiftBLEBridge.shared.getPeerAddress(identityHashHex: identityHashHex) {

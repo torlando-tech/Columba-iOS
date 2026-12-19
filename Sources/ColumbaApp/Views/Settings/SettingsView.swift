@@ -84,10 +84,10 @@ struct SettingsView: View {
                         // Network
                         networkCard(vm)
 
-                        // Reticulum Network — the Model B in-NE RNS runtime.
-                        // Manually start/stop it; defaults to enabled on app
-                        // launch. Compiled entirely out of the shipping Python
-                        // product.
+                        // Reticulum Network — the background-hosting in-NE RNS runtime.
+                        // Manually start/stop it; defaults to enabled on app launch.
+                        // Foreground-only hosting uses the in-app engine and hides
+                        // this card.
                         reticulumNetworkCard()
 
                         // Delivery & Retrieval
@@ -662,8 +662,9 @@ struct SettingsView: View {
 
     // MARK: - Background Transport Card
     //
-    // Model B owns the Network Extension and its tunnel lifecycle. The entire
-    // card and its NetworkExtension types are absent from the shipping Python app.
+    // Background hosting owns the Network Extension and its tunnel lifecycle.
+    // The card is shown only when `appServices.tunnelManager` is wired;
+    // foreground-only hosting runs without a Network Extension.
 
     @ViewBuilder
     private func reticulumNetworkCard() -> some View {

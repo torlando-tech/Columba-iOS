@@ -131,7 +131,7 @@ public final class IncomingMessageHandler: LXMRouterDelegate {
     public var locationSharingManager: LocationSharingManager?
 
     /// When true, `handleInbound` skips posting user-facing notifications. Set in
-    /// Model B, where the Network Extension already posts the inbound notification
+    /// background hosting, where the Network Extension already posts the inbound notification
     /// on receipt — the app then only *replays* persisted messages for field
     /// side-channel processing (reactions / telemetry / …), so a second app-side
     /// notification would double-banner.
@@ -224,8 +224,8 @@ public final class IncomingMessageHandler: LXMRouterDelegate {
     ///   - router: The router that received the message
     ///   - message: The validated incoming message
     public func router(_ router: LXMRouter, didReceiveMessage message: LXMessage) {
-        // Live (non-Model-B) inbound: the in-process LXMRouter delegate fires once
-        // per message. Model B has NO live delegate (the NE owns delivery), so
+        // Foreground in-process inbound: the LXMRouter delegate fires once per message.
+        // Background hosting has NO live delegate (the NE owns delivery), so
         // `NodeInboundReplay` calls `handleInbound(_:)` directly over messages the
         // NE persisted to the shared store — identical side-channel processing.
         handleInbound(message)
@@ -234,13 +234,14 @@ public final class IncomingMessageHandler: LXMRouterDelegate {
     /// Run inbound side-channel processing for one ALREADY-PERSISTED message:
     /// reactions (0x40 / legacy 0x10), replies (0x30), peer icon (0x04), cease
     /// (0xFD), telemetry → map pin (0x02), plus the user notification. Does NOT
-    /// persist the base message — the LXMRouter (Model A) or the NE (Model B)
-    /// already did. In Model B the replay driver sets `suppressUserNotifications`
-    /// so this doesn't double-notify (the NE posted the notification on receipt).
+    /// persist the base message — the LXMRouter (foreground) or the NE (background
+    /// hosting) already did. In background hosting the replay driver sets
+    /// `suppressUserNotifications` so this doesn't double-notify (the NE posted the
+    /// notification on receipt).
     /// - Returns: the `Task` running the side-channel work, so callers that need
-    ///   to know when processing has actually COMPLETED (e.g. the Model B replay,
-    ///   which must not checkpoint a message as processed until its fields are
-    ///   handled) can `await` its `.value`. The live delegate ignores it.
+    ///   to know when processing has actually COMPLETED (e.g. the background-hosting
+    ///   replay, which must not checkpoint a message as processed until its fields
+    ///   are handled) can `await` its `.value`. The live foreground delegate ignores it.
     @discardableResult
     public func handleInbound(_ message: LXMessage) -> Task<Bool, Never> {
         let sourceHashHex = message.sourceHash.prefix(4).map { String(format: "%02x", $0) }.joined()
@@ -250,10 +251,10 @@ public final class IncomingMessageHandler: LXMRouterDelegate {
         let sourceHash = message.sourceHash
 
         // Save to database asynchronously, then notify. Returns whether every
-        // REQUIRED field-processing DB write succeeded — the Model B replay
+        // REQUIRED field-processing DB write succeeded — the background-hosting replay
         // checkpoints a message only on `true`, retrying on `false` (a transient
         // write failure) so a reaction / reply / icon update is never silently
-        // lost. The live Model A delegate ignores the result.
+        // lost. The live foreground delegate ignores the result.
         return Task {
             var requiredOK = true
             // Reaction — canonical FIELD_REACTION (0x40) = {0x00: targetHashBytes,
@@ -473,12 +474,12 @@ public final class IncomingMessageHandler: LXMRouterDelegate {
             // Refresh the message-list UIs (chat + conversation) so a newly-saved
             // VISIBLE message shows. Skip telemetry-only and cease messages: they
             // never appear in the list (they're filtered), so a reload is pointless
-            // AND harmful — under Model B the replay runs this per inbound including
+            // AND harmful — in background hosting the replay runs this per inbound including
             // ~60s location beats, and `MessagingViewModel` reloads (resetting to
             // page 1) on each, wiping the older messages a scrolled-up user is
             // viewing. The map pin updates via the @Observable `peerLocations`, not
             // this notification, so telemetry/cease need no refresh. (This also
-            // avoids the app re-posting the Darwin ping the Model B replay observes,
+            // avoids the app re-posting the Darwin ping the background-hosting replay observes,
             // which would re-trigger a redundant drain.)
             if !isTelemetryOnly && !isCeaseMessage {
                 NotificationCenter.default.post(

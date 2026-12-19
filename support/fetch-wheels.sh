@@ -155,7 +155,7 @@ validate_wheels() {
             exit 1
         }
     done
-    # Keep the shipping BLE entry point explicit: an empty/mispackaged VCS
+    # Keep the BLE entry point explicit: an empty/mispackaged VCS
     # wheel must fail before either platform payload is published.
     [ -s "$dst/ble_reticulum/BLEInterface.py" ] || {
         echo "error: ble-reticulum package payload missing from $dst" >&2

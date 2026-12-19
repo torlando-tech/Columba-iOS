@@ -205,7 +205,7 @@ final class NetworkStatusViewModel {
 
     /// Map a camelCase `InterfaceType` rawValue (case names inherited from the
     /// retired reticulum-swift enum) to
-    /// the display label the Model A path uses, so the UI reads identically either way.
+    /// the display label the foreground path uses, so the UI reads identically either way.
     private static func displayType(forRaw raw: String?) -> String {
         switch raw {
         case "tcp": return "TCPClient"

@@ -62,7 +62,7 @@ public protocol RnsLxmf: AnyObject, Sendable {
     ) async throws -> SendOutcome
 
     /// Send with an optional backend-owned fallback for a later asynchronous
-    /// delivery failure. The shipping Python backend supports propagated
+    /// delivery failure. The embedded Python backend supports propagated
     /// fallback while retaining the original message hash and complete fields.
     @discardableResult
     func sendLxmfMessage(

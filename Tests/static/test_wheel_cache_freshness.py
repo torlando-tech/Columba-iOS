@@ -1,4 +1,4 @@
-"""Exercise wheel reuse and repair through the shipping build hooks."""
+"""Exercise wheel reuse and repair through the app build hooks."""
 import json
 import os
 from pathlib import Path

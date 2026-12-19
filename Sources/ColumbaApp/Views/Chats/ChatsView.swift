@@ -175,7 +175,7 @@ struct ChatsView: View {
             Text("This will permanently delete the conversation and all its messages.")
         }
         // Show the sync status sheet only for user-initiated syncs — the refresh button
-        // sets `isSyncSheetPresented`. Background / periodic syncs (including Model B's
+        // sets `isSyncSheetPresented`. Background / periodic syncs (including background hosting's
         // NE-driven periodic sync) update `syncState` silently without popping the sheet.
         // Once presented, the sheet observes `syncState` for live progress and stays up
         // through the terminal phase so the user sees the result, then dismisses manually.

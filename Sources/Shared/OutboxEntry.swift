@@ -28,7 +28,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// App-computed message hash hex for dedup / reconciliation, when one is
     /// available - otherwise `nil`.
     ///
-    /// In the Model B proxy path this is **always nil today**, and that is correct,
+    /// In the background-hosting proxy path this is **always nil today**, and that is correct,
     /// not a TODO stub. The canonical LXMF message hash is
     /// `SHA256(destHash + sourceHash + msgpack([timestamp, title, content, fields]))`
     /// (see LXMF-swift `LXMessage.pack`), where `timestamp` is assigned at PACK

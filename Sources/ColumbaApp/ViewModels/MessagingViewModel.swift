@@ -1005,7 +1005,7 @@ public final class MessagingViewModel {
             fields[LXMessage.FIELD_APP_DATA] = ["reply_to": replyToId] as [String: Any]
         }
 
-        // Create outbound LXMF message with the same method used by the shipping backend.
+        // Create outbound LXMF message with the same method used by the embedded Python backend.
         let lxMessage = LXMessage(
             destinationHash: conversationHash,
             sourceIdentity: identity,

@@ -55,10 +55,10 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
     public var successMessage: String?
 
     /// Critical state the user MUST see - not a success confirmation, so it is
-    /// NOT gated by `requiresExplicitApply` and shows in every flavor. Used for
+    /// NOT gated by `requiresExplicitApply` and shows in every hosting mode. Used for
     /// "Saved - applies on the next app relaunch": the change persisted but is
     /// not live, so the user needs the relaunch instruction no matter which
-    /// build they're on. Auto-dismissing, longer than a success toast.
+    /// hosting mode they're on. Auto-dismissing, longer than a success toast.
     public var noticeMessage: String?
 
     /// Generation counter for `showNotice`: each call bumps it, and a
@@ -68,8 +68,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
     private var noticeGeneration: Int = 0
 
     /// Local Network permission + carrier health for the Auto Discovery
-    /// interface (Python backend only; the Model B node owns its sockets in
-    /// the NE and has no such state). nil = not applicable or not yet
+    /// interface (foreground in-process backend only; the NE node in background
+    /// hosting owns its sockets and has no such state). nil = not applicable or not yet
     /// evaluated. Drives the compact warning banner on Manage Interfaces.
 
     /// Whether there are pending changes to apply
@@ -188,21 +188,21 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
     /// badge once per notification instead of polling the NE on the 1s timer.
     private var networkStateChangedObserver: NSObjectProtocol?
 
-    /// Latest NE-derived BLE badge values (Model B only), populated by the
+    /// Latest NE-derived BLE badge values (background hosting only), populated by the
     /// event-driven `refreshNEBackedStatus()` and consumed by the status
-    /// loop / `interfaceStatus` write. Under Model B the BLE radio + interface
+    /// loop / `interfaceStatus` write. In background hosting the BLE radio + interface
     /// live across the NE seam, so these are the only source of truth for the
     /// badge; the 1s loop must NOT round-trip the NE to derive them.
     @MainActor private var modelBBLEPeerCount: Int = 0
     @MainActor private var modelBBLEState: InterfaceState = .disconnected
 
-    /// Latest NE-derived PER-RELAY status (Model B only), keyed by interface entity id,
+    /// Latest NE-derived PER-RELAY status (background hosting only), keyed by interface entity id,
     /// populated by the event-driven `refreshNEBackedStatus()` and read back by the 1s
     /// status loop. Each `ne-tcp-relay-<id>` interface maps to its own badge so one dead
     /// relay shows "Unreachable" while a reachable one shows "Connected" — the coarse
     /// any-relay-online bool can't express that. NE-push driven (no per-second round-trip).
     @MainActor private var modelBRelayStatuses: [String: InterfaceStatus] = [:]
-    /// NE-authoritative RNode badge (Model B), cached by `refreshNEBackedStatus`. Only drives
+    /// NE-authoritative RNode badge (background hosting), cached by `refreshNEBackedStatus`. Only drives
     /// the badge when `AppServices.rnodeBadgeFromNE` is on (gated — RISK 1); otherwise the
     /// app-side BLE link owns the RNode badge.
     @MainActor private var modelBRNodeStatus: InterfaceStatus?
@@ -264,8 +264,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
         isLoading = false
     }
 
-    /// Toggle interface enabled state. On Model B the change is live the moment
-    /// it's saved; on Python it's staged until the user taps "Apply"
+    /// Toggle interface enabled state. In background hosting the change is live the moment
+    /// it's saved; in foreground hosting it's staged until the user taps "Apply"
     /// (see `requiresExplicitApply` / `applyChanges()`).
     public func toggleInterface(_ interface: InterfaceEntity, enabled: Bool) {
         if interface.type == .rnode, enabled {
@@ -283,8 +283,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
         scheduleAutoApply()
     }
 
-    /// Delete an interface. On Model B it's removed live; on Python the running
-    /// stack keeps the old interface alive until "Apply" is tapped.
+    /// Delete an interface. In background hosting it's removed live; in foreground
+    /// hosting the running stack keeps the old interface alive until "Apply" is tapped.
     public func deleteInterface(_ interface: InterfaceEntity) {
         repository.deleteInterface(id: interface.id)
         hasPendingChanges = true
@@ -489,8 +489,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
             markStaged(id, enabled: enabled)
         }
         dismissConfigSheet()
-        // Model B: apply immediately (RNS 1.5.5 hot attach/detach). Python: the
-        // change is staged until the user taps "Apply".
+        // Background hosting: apply immediately (RNS 1.5.5 hot attach/detach).
+        // Foreground hosting: the change is staged until the user taps "Apply".
         scheduleAutoApply()
     }
 
@@ -538,8 +538,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
         }
     }
 
-    /// Model B currently owns one app-group seam. Shipping Python instead uses
-    /// independent native sessions and checks physical-device identity below.
+    /// Background hosting currently owns one app-group seam. Foreground in-process
+    /// hosting instead uses independent native sessions and checks physical-device identity below.
     private func otherEnabledRNodeExists(excluding id: String? = nil) -> Bool {
         interfaces.contains { $0.type == .rnode && $0.enabled && $0.id != id }
     }
@@ -610,8 +610,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
             // not a failure either: clear pending so the user isn't nudged to
             // retry an edit that already persisted. The relaunch instruction is
             // CRITICAL state (the change is not live), so it goes through
-            // showNotice - which shows in every flavor - not the
-            // Model-B-suppressed success channel.
+            // showNotice - which shows in every hosting mode - not the
+            // background-hosting-suppressed success channel.
             hasPendingChanges = false
             stagedEntityIDs.removeAll()
             showNotice("Saved - applies on the next app relaunch")
@@ -650,7 +650,7 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
                 // Read TCP interface states off main thread
                 var tcpUpdates: [(String, InterfaceStatus, String?)] = []
 
-                    // Model B: the app owns no local TCP interface - the NE owns each
+                    // Background hosting: the app owns no local TCP interface - the NE owns each
                     // relay socket. An interface whose config is STAGED (in
                     // stagedEntityIDs) is not yet in the running NE node (the node
                     // only re-reads config on the Apply-triggered restart), so its
@@ -681,7 +681,7 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
                 var bleState: InterfaceState?
                 var blePeerCount: Int?
 
-                    // Model B: Python RNS's `BLEInterface` runs in the NE, not
+                    // Background hosting: Python RNS's `BLEInterface` runs in the NE, not
                     // the app's Compat `bleIf`. This used to round-trip the NE every
                     // 1s (`appSvc.getBLEConnectionInfos()`) — part of the ~10/s app↔NE
                     // IPC flood we're eliminating. The badge is now EVENT-DRIVEN: the
@@ -832,8 +832,8 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
     /// instead of polling the NE on the 1s status loop.
     ///
     /// Only the NE-backed BLE badge moves here; APP-LOCAL interface state (MPC,
-    /// Auto, RNode, Model-A local TCP/BLE) stays on `startStatusObserver`'s timer
-    /// because it has no Darwin/push signal. Under Model A this is effectively a
+    /// Auto, RNode, foreground local TCP/BLE) stays on `startStatusObserver`'s timer
+    /// because it has no Darwin/push signal. Under foreground hosting this is effectively a
     /// no-op refresh (the badge comes from the local `bleIf` actor in the loop).
     private func startNetworkStateObserver() {
         // One initial refresh so the badge is correct before the first push.
@@ -858,7 +858,7 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
     /// exactly once and publish them to `interfaceStatus`. This is the ONLY place that
     /// round-trips the NE for these; it runs on NE push, never on a timer.
     ///
-    /// Under Model A the NE doesn't own these interfaces, so there's nothing to pull over
+    /// Under foreground hosting the NE doesn't own these interfaces, so there's nothing to pull over
     /// the seam — the local actors read in `startStatusObserver` remain the source of
     /// truth and this returns early.
     @MainActor
@@ -867,7 +867,7 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
         // --- BLE badge (single NE round-trip; replaces the per-second poll). ---
         let count = await appServices.getBLEConnectionInfos().count
         let state: InterfaceState = count > 0 ? .connected : .disconnected
-        // Cache for the status loop's BLE-badge write (Model B branch reads these back).
+        // Cache for the status loop's BLE-badge write (background-hosting branch reads these back).
         modelBBLEPeerCount = count
         modelBBLEState = state
         // Publish immediately too, so the badge updates on the push rather than waiting
@@ -1119,14 +1119,13 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
     }
 
     private func showSuccess(_ message: String) {
-        // Model B: no success banners at all. Every interface action applies
-        // the instant it's saved (no Apply button) and the UI itself confirms
-        // it - the toggle flips, the interface badge shows connected/disconnected,
-        // so a transient green "X enabled" / "Interface added" / "Interface
-        // changes applied" banner is redundant noise. The Python flavor keeps
-        // them: there an explicit Apply button is tapped and the user is waiting
-        // for a confirmation. Error banners are NOT gated here - a failed save
-        // is worth surfacing in both flavors.
+        // Background hosting: no success banners at all. Every interface action applies
+        // the instant it's saved and the UI itself confirms it - the toggle flips,
+        // the interface badge shows connected/disconnected, so a transient green
+        // "X enabled" / "Interface added" / "Interface changes applied" banner is
+        // redundant noise. Foreground hosting keeps them: there an explicit Apply
+        // button is tapped and the user is waiting for a confirmation. Error banners
+        // are NOT gated here - a failed save is worth surfacing in both hosting modes.
         guard requiresExplicitApply else { return }
         successMessage = message
         // Auto-dismiss after 3 seconds
@@ -1140,7 +1139,7 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
 
     /// Show a critical-notice banner. Unlike showSuccess this is NOT gated by
     /// `requiresExplicitApply` - the relaunch instruction is state the user
-    /// must see in every flavor (their change is saved but not live).
+    /// must see in every hosting mode (their change is saved but not live).
     private func showNotice(_ message: String) {
         // Bump a generation token so a dismissal timer started by an EARLIER
         // identical notice can't clear a LATER one: if two edits within 8s

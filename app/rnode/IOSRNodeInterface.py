@@ -309,7 +309,7 @@ class IOSRNodeInterface(Interface):
         self.enable_framebuffer = c.as_bool("enable_framebuffer") if "enable_framebuffer" in c else False
         self.framebuffer_enabled = False
 
-        # The shipping iOS bridge is BLE-only. Refuse stale Android/desktop
+        # The iOS bridge is BLE-only. Refuse stale Android/desktop
         # modes truthfully instead of leaving a registered-but-dead interface.
         if self.connection_mode != self.MODE_BLE:
             RNS.log(

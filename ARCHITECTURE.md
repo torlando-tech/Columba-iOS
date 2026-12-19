@@ -54,6 +54,6 @@ The Swift propagation manager scopes cancellation to the active sync's operation
 
 ## Project maintenance and validation
 
-Run `ruby support/configure-unified-hosting.rb` to reconcile the shared source graph. The old configure/embed/isolation entry points delegate to it and cannot recreate alternate app flavors. `support/verify-flavor-artifact.py unified <app>` checks both host payloads, the embedded extension, native ABI exports, framework linkage, and signing entitlements. Its legacy modes remain for inspecting historical artifacts.
+Run `ruby support/configure-unified-hosting.rb` to reconcile the shared source graph. The old configure/embed/isolation entry points delegate to it and cannot recreate alternate app targets. `support/verify-flavor-artifact.py unified <app>` checks both host payloads, the embedded extension, native ABI exports, framework linkage, and signing entitlements. Its legacy modes remain for inspecting historical artifacts.
 
 The CI app lane builds/tests the `Columba` scheme and verifies Debug and post-processed Release artifacts. UI tests run in a separate lane. `Tests/host-contracts` executes the production Foundation-only ownership, storage, and command seam on Linux or Darwin; hosted Swift tests cover both adapters, facade behavior, and drain races.

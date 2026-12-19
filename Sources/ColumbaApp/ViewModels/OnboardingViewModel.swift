@@ -142,7 +142,7 @@ final class OnboardingViewModel {
         // Creating the CBCentralManager is what fires the iOS Bluetooth prompt.
         // Surfacing it here (inside onboarding) keeps the consent step with the
         // moment the user first wants nearby-device connectivity. Whether the
-        // Model B BLE host actually starts is decided by the interface list (an
+        // background-hosting BLE host actually starts is decided by the interface list (an
         // enabled `.ble` interface, created via Manage Interfaces), not by this call.
         bluetoothProbe = BluetoothPermissionProbe { [weak self] auth in
             Task { @MainActor in self?.bluetoothAuthorization = auth }
@@ -356,8 +356,8 @@ final class OnboardingViewModel {
                     config: .autoInterface(AutoInterfaceConfig())
                 )
             case .nearby:
-                // Kept in the enum for stored-config compatibility, but shipping has no
-                // Python MultipeerConnectivity transport and must not persist a new one.
+                // Kept in the enum for stored-config compatibility, but the current app
+                // has no Python MultipeerConnectivity transport and must not persist a new one.
                 candidate = nil
             case .ble:
                 candidate = InterfaceEntity(

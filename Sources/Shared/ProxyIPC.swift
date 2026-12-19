@@ -2,9 +2,9 @@
 //  ProxyIPC.swift
 //  Shared (compiled into BOTH ColumbaApp and ColumbaNetworkExtension)
 //
-//  Track A5b — the app↔NE IPC envelope for the Model B send path.
+//  Track A5b — the app↔NE IPC envelope for the proxied send path.
 //
-//  In Model B the Network Extension owns the canonical `lxmf.delivery`
+//  In background hosting the Network Extension owns the canonical `lxmf.delivery`
 //  destination + node (the in-NE Python RNS engine, `PythonNodeEngine`); the app
 //  becomes a thin client that marshals node-owning operations (start / stop /
 //  announce / status / persist / lxmf-send / …) to the NE over
@@ -41,7 +41,7 @@ import Foundation
 
 // MARK: - Envelope framing
 
-/// Wire-framing constants + helpers for the app↔NE Model B IPC. Foundation-only
+/// Wire-framing constants + helpers for the app↔NE IPC. Foundation-only
 /// so it links into both targets. A request on the wire is:
 ///
 ///     [0xF5 magic][0x01 version][ JSON(ProxyRequest) … ]
@@ -52,7 +52,7 @@ import Foundation
 /// its own `ProxyResponse` tag).
 public enum ProxyIPC {
 
-    /// Leading byte that marks a message as a Model B `ProxyRequest` envelope
+    /// Leading byte that marks a message as a `ProxyRequest` envelope
     /// rather than a raw PoC interface frame. Chosen well outside the
     /// `FrameInterfaceTag` value space (tcp = 0x01, auto = 0x02) so
     /// `handleAppMessage` can branch on the first byte with zero ambiguity.
@@ -78,7 +78,7 @@ public enum ProxyIPC {
         return data
     }
 
-    /// True if `data` carries the Model B envelope magic prefix (i.e. it's a
+    /// True if `data` carries the proxy envelope magic prefix (i.e. it's a
     /// `ProxyRequest`, not a PoC frame). Cheap first-byte check used by
     /// `handleAppMessage` before attempting a decode.
     public static func isProxyRequest(_ data: Data) -> Bool {
@@ -120,7 +120,7 @@ public enum ProxyIPC {
 
 // MARK: - Request
 
-/// A node-owning operation the app marshals to the NE under Model B. The set is
+/// A node-owning operation the app marshals to the NE. The set is
 /// intentionally the A5b skeleton — the key lifecycle / announce / status /
 /// persist / registered-hashes ops plus the primary `lxmfSend`. Richer ops
 /// (reactions, telemetry, propagation sync, telephony links, nomadnet, transport
@@ -172,12 +172,12 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
 
     /// Heard-announce snapshot: the NE's PathTable entries for known aspects
     /// (lxmf.delivery / lxmf.propagation / lxst.telephony / nomadnetwork.node).
-    /// The NE owns the transport in Model B, so the app can't hear announces
+    /// The NE owns the transport in background hosting, so the app can't hear announces
     /// itself — it polls this and re-emits `.announce` BackendEvents, exactly
-    /// what `SwiftRNSBackend`'s PathTable poller does locally in Model A.
+    /// what `SwiftRNSBackend`'s PathTable poller does locally in foreground hosting.
     /// Response payload: JSON `[ProxyHeardAnnounce]`.
     ///
-    /// NOTE: superseded by `.drainEvents` for the live Model B event path. The
+    /// NOTE: superseded by `.drainEvents` for the live background-hosting event path. The
     /// NE's `drain_events()` drains the FULL event queue (inbound messages,
     /// delivery proofs, state, link, announces); `.heardAnnounces` maps only
     /// announce events and would discard the rest the moment it popped them.
@@ -197,10 +197,10 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
 
     /// Drain the NE's full event queue (every `rns_bridge._put` kind: inbound,
     /// delivery, state, link_state, link_packet, link_identified, announce).
-    /// This is the Model B event bridge: the NE owns RNS in-process, so the app
-    /// can't observe delivery directly — it polls this and re-emits each event
-    /// as a `BackendEvent`, exactly what the in-process `PythonRNSBackend`'s
-    /// event drain does locally in Model A. Response payload: JSON `[ProxyEvent]`.
+    /// This is the durable NE event bridge: the NE owns RNS in-process in background
+    /// hosting, so the app can't observe delivery directly — it polls this and re-emits
+    /// each event as a `BackendEvent`, exactly what the in-process foreground path's
+    /// event drain does locally. Response payload: JSON `[ProxyEvent]`.
     case drainEvents
 
     /// Send an LXMF message (mirrors `RnsLxmf.sendLxmfMessage`). The structured
@@ -213,24 +213,24 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     ///
     /// `sendId` is the app-assigned stable submission id (architecture review
     /// P1 #6): the NE dedups on it so a lost live reply + outbox replay cannot
-    /// double-send. Optional and `encodeIfPresent` so an absent id (a non-Model-B
+    /// double-send. Optional and `encodeIfPresent` so an absent id (a non-proxy
     /// caller) is a no-op on the wire.
     case lxmfSend(destHashHex: String, content: String, method: String, fieldsData: Data, sendId: String? = nil, failureFallbackMethod: String? = nil)
 
-    /// Native Model B BLE peer snapshot. The NE's Python RNS owns the BLE
-    /// interface in Model B (the app can't enumerate BLE peers itself), so
+    /// Native BLE peer snapshot. The NE's Python RNS owns the BLE
+    /// interface in background hosting (the app can't enumerate BLE peers itself), so
     /// the BLE connections screen polls this. Response payload: JSON
     /// `[BLEPeerSnapshot]`.
     case bleConnections
 
-    /// Disconnect a specific Model B BLE peer by its identity hash. The NE
-    /// owns the radio in Model B, so the app resolves identity→address and
+    /// Disconnect a specific BLE peer by its identity hash. The NE
+    /// owns the radio in background hosting, so the app resolves identity→address and
     /// drops the link NE-side. Response payload: JSON `Bool` (true when a peer
     /// with that identity was connected and is now dropped).
     case bleDisconnect(identityHashHex: String)
 
     /// Fetch a NomadNet page over a one-shot RNS Link (mirrors
-    /// `RnsNomadnet.fetchNomadNetPage`). Model B runs the fetch NE-side via the
+    /// `RnsNomadnet.fetchNomadNetPage`). Background hosting runs the fetch NE-side via the
     /// Python node's `nomadnet_fetch_op` (the NE owns transport/identity/pathTable);
     /// the app is the proxy. `timeoutSeconds` bounds each per-step wait NE-side;
     /// the app applies a slightly larger IPC deadline on top so a never-arriving
@@ -242,7 +242,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     // The NE Python RNS owns the live RNS.Link (it already has `open_link` /
     // `link_send` / `link_identify` / `link_teardown` + the inbound-link +
     // packet + identify callbacks that feed the `link_*` events). The app's
-    // LXSTSwift `Telephone` drives a Model B `NetworkTransport` that marshals
+    // LXSTSwift `Telephone` drives the proxied `NetworkTransport` that marshals
     // these four ops across the seam; inbound frames ride the event drain.
     //
     /// Open an outbound RNS.Link to a destination (default aspect
@@ -492,7 +492,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     }
 }
 
-/// Wire DTO for one native Model B BLE peer (the NE's Python BLE peer info
+/// Wire DTO for one native BLE peer (the NE's Python BLE peer info
 /// mapped to a `Codable` shape). The app maps
 /// these onto its `BLEConnectionInfo` UI model in `ProxyRnsBackend.bleConnections()`.
 public struct BLEPeerSnapshot: Codable, Sendable, Equatable {
@@ -637,7 +637,7 @@ public struct ProxyNomadNetOutcome: Codable, Sendable, Equatable {
 /// — Foundation-only so it crosses the seam. The NE builds these from its
 /// transport's PathTable (`heardAnnounces` response); `ProxyRnsBackend` polls and
 /// re-emits each as a `.announce` event, so the app's existing announce handling
-/// (`AppServices` `for await event in backend.events`) works unchanged in Model B.
+/// (`AppServices` `for await event in backend.events`) works unchanged in background hosting.
 public struct ProxyHeardAnnounce: Codable, Sendable, Equatable {
     public let destHashHex: String
     public let appDataHex: String
@@ -667,7 +667,7 @@ public struct ProxyHeardAnnounce: Codable, Sendable, Equatable {
 /// maps each kind back onto a `BackendEvent` and yields it on `eventStream`, so
 /// the app's existing `for await event in backend.events` consumer
 /// (`handlePythonEvent` → `persistInboundFromPython` / delivery proofs / link)
-/// works unchanged in Model B.
+/// works unchanged in background hosting.
 ///
 /// Every field is optional because each `kind` only populates a subset (the
 /// Python `_put` payload is per-kind). `kind` + `t` are always present.
@@ -714,10 +714,10 @@ public struct ProxyEvent: Codable, Sendable, Equatable {
     /// enough - the delivery hash derives from the full public-key blob).
     public let publicKeyHex: String?
     /// Durable-inbox cursor `seq` (architecture review Spec #5). Present on every
-    /// event drained in Model B durable mode (the NE's `drain_inbox` returns each
+    /// event drained in background-hosting durable mode (the NE's `drain_inbox` returns each
     /// unacked row with its `seq`); the app acks the highest `seq` in a batch via
     /// `.ackInbox` so unacked rows survive a lost reply / app death. Absent on the
-    /// in-process (Model A) path and on non-durable events.
+    /// in-process foreground path and on non-durable events.
     public let seq: Int?
     /// Router health probe (diagnostic build, kind "health"): outbound
     /// messages still in the LXMF router's pending queue + seconds since the

@@ -16,7 +16,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
     private static let lxmfAspect = "delivery"
 
     /// Resolves the proxy backend's telephony facet at CALL time, not at
-    /// construction. Under Model B the backend is created by `startPythonBackend`
+    /// construction. In background hosting the backend is created by `startPythonBackend`
     /// AFTER the CallManager is built, and `restartPythonBackend` reassigns
     /// it - so capturing the `RnsTelephony` ref at init time would grab `nil`
     /// (or go stale on restart). The provider is `@MainActor` (it reads
@@ -58,7 +58,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
     /// Columba-specific: fired when an inbound link establishes, BEFORE the
     /// caller identifies - lets CallManager `prepareForIncomingCall` (allocate
     /// the CallKit UUID) ahead of the post-identify ringing trigger. Not part
-    /// of the `NetworkTransport` protocol (same as Model A's transport).
+    /// of the `NetworkTransport` protocol (same as the foreground transport's).
     private var incomingCallStartedHandler: (@Sendable () async -> Void)?
 
     /// Darwin-notification observer tokens.
@@ -75,7 +75,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
     /// Install the link-event notification observers. Call once after
     /// construction, before placing/receiving calls. Idempotent. (The NE
     /// registers the `lxst.telephony` destination itself at node start, so there
-    /// is no app-side destination registration to mirror - unlike Model A.)
+    /// is no app-side destination registration to mirror - unlike foreground hosting.)
     public func start() async {
         installLinkEventObservers()
         logger.info("[MBNT] started (link-event observers installed)")
@@ -89,7 +89,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
     // MARK: - NetworkTransport (outbound)
 
     /// Stage the canonical target before `Telephone.call` invokes the neutral
-    /// `NetworkTransport` seam (mirrors Model A's `PythonNetworkTransport`).
+    /// `NetworkTransport` seam (mirrors the foreground `PythonNetworkTransport`).
     func prepareOutboundCall(_ target: TelephonyCallTarget) {
         outboundIdentityHints[target.destinationHash] = target.publicKeys
     }
@@ -119,8 +119,8 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
 
         // Delegate the reachability probe + link open to the NE. The NE's
         // `open_link` performs a bounded path request (up to ~10s) and returns
-        // the NE-assigned link id. (Model A resolves the path first; under Model
-        // B the NE is authoritative on routing, so we skip the app-side path
+        // the NE-assigned link id. (Foreground hosting resolves the path first; in
+        // background hosting the NE is authoritative on routing, so we skip the app-side path
         // table probe and let the link establishment be the reachability signal.)
         let publicKeysHex = publicKeys.toHex()
         let destHex = telephonyHash.toHex()
@@ -170,7 +170,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
         guard let linkId = activeLinkId else { return }
         // Clear the active link BEFORE tearing down so our own `link_state=closed`
         // event (fired by the NE's teardown) is not re-delivered as a spurious
-        // remote-close (mirrors Model A's setCloseCallback(nil) before teardown).
+        // remote-close (mirrors the foreground path's setCloseCallback(nil) before teardown).
         activeLinkId = nil
         isInboundLink = false
         guard let telephony = await self.telephony() else { return }
@@ -250,7 +250,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
             // at-least-once: if a drain reply is lost the same established row is
             // re-delivered on the next drain, and treating that as a competing
             // inbound call would BUSY + teardown OUR OWN live link. (This is the
-            // "link === activeLink" early return Model A does.) A genuinely
+            // "link === activeLink" early return the foreground transport does.) A genuinely
             // competing inbound call is a DIFFERENT linkId, so it falls through.
             guard activeLinkId != linkId else { return }
             guard inbound else {
@@ -325,7 +325,7 @@ public actor NodeNetworkTransport: ColumbaLXSTTransport {
 
     private func handleIncomingLinkEstablished(linkId: Int) async {
         // Already on a call → signal BUSY on the NEW link and tear it down,
-        // without disturbing the active one. Mirrors Model A's
+        // without disturbing the active one. Mirrors the foreground
         // PythonNetworkTransport.handleIncomingLinkEstablished (and Python LXST's
         // Telephony.__incoming_link_established). The busy decision lives at the
         // incoming-link layer because `activeLinkId` is the in-progress call.

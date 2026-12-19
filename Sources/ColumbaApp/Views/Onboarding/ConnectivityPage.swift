@@ -3,7 +3,7 @@
 //  ConnectivityPage.swift
 //  ColumbaApp
 //
-//  Onboarding page 2: shipping builds choose interfaces; Model B chooses its relay.
+//  Onboarding page 2: foreground hosting chooses interfaces; background hosting chooses its relay.
 //
 
 import SwiftUI
@@ -54,7 +54,7 @@ struct ConnectivityPage: View {
                         .padding(.bottom, 24)
 
                     VStack(spacing: 12) {
-                        // MultipeerConnectivity has no shipping Python transport yet.
+                        // MultipeerConnectivity has no Python transport yet.
                         // Keep the enum/config case for compatibility, but do not offer
                         // a choice that cannot create a working interface.
                         ForEach(OnboardingInterfaceType.allCases.filter { $0 != .nearby }, id: \.self) { type in
@@ -100,7 +100,7 @@ struct ConnectivityPage: View {
         }
     }
 
-    // MARK: - Shipping Interface Selection
+    // MARK: - Foreground Interface Selection
 
     private func interfaceCard(_ type: OnboardingInterfaceType) -> some View {
         let isSelected = selectedInterfaces.contains(type)

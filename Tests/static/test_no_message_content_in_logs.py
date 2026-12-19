@@ -37,7 +37,7 @@ MESSAGE_BUBBLE = ROOT / "Sources/ColumbaApp/Views/Messaging/MessageBubble.swift"
 SEAM_WIRE = ROOT / "Sources/Shared/RNodeSeam.swift"
 RNODE_SEAM = ROOT / "Sources/Shared/RNodeSeam.swift"
 
-# Every .swift file compiled into a shipping target (Sources/ is the
+# Every .swift file compiled into an app/extension target (Sources/ is the
 # Xcode-project source root; Tests/, app/ (Python), support/ are excluded).
 SWIFT_SOURCES = sorted((ROOT / "Sources").rglob("*.swift"))
 

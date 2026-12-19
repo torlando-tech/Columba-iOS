@@ -11,7 +11,7 @@ import RNSAPI
 
 /// Failures in the node command interface or its injected transport.
 public enum BackendError: Error, LocalizedError, Equatable {
-    /// The called method has no app-side meaning under Model B: it operates on
+    /// The called method has no app-side meaning in background hosting: it operates on
     /// node-owned state that lives entirely in the NE and isn't proxied (yet).
     /// `feature` names the method for diagnostics.
     case unsupportedInProxy(feature: String)
@@ -78,7 +78,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     private var startGeneration = 0
     private let stateLock = NSLock()
 
-    /// The neutral event stream. Under Model B the NE owns RNS in-process and
+    /// The neutral event stream. In background hosting the NE owns RNS in-process and
     /// durably appends every event to a shared App-Group inbox, posting a Darwin
     /// `newMessage` ping on each. `startEventDrain` subscribes to that ping (and
     /// does one initial catch-up drain) and re-emits every drained event on this
@@ -191,7 +191,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // The NE loads the shared identity + computes the App-Group store path
         // itself (A5a); only the display name needs to cross the seam.
         //
-        // Model B is the only architecture now, so on a cold start or a jetsam
+        // Background hosting is the default, so on a cold start or a jetsam
         // relaunch the NE node may still be initializing (shared-identity load →
         // transport → LXMRouter/GRDB open) when the app first reaches here. Rather
         // than fail the whole backend, retry the `.start` handshake until the node
@@ -263,7 +263,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         stateLock.unlock()
     }
 
-    /// Event-driven drain of the NE's durable event inbox (Model B) — NO poll.
+    /// Event-driven drain of the NE's durable event inbox (background hosting) — NO poll.
     ///
     /// The NE (which owns RNS in-process) durably appends every event to a shared
     /// App-Group inbox and posts the system-wide Darwin `network.columba.newMessage`
@@ -538,10 +538,10 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     }
 
     public func bleConnections() async -> [BLEConnectionInfo] {
-        // Native Model B BLE peers live in the NE's Python RNS BLE interface.
+        // Native BLE peers live in the NE's Python RNS BLE interface.
         // Round-trip the snapshot DTO and map it onto the UI `BLEConnectionInfo`
         // (deriving displayName / connectionType / signalQuality the same way the
-        // Model A path does in `AppServices.getBLEConnectionInfos`).
+        // foreground path does in `AppServices.getBLEConnectionInfos`).
         guard let response = try? await roundTrip(.bleConnections, op: "bleConnections"),
               case .ok(let payload) = response, let payload,
               let snapshots = try? JSONDecoder().decode([BLEPeerSnapshot].self, from: payload) else {
@@ -570,7 +570,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         }
     }
 
-    /// Disconnect a Model B BLE peer by identity hash. The NE owns the radio,
+    /// Disconnect a BLE peer by identity hash. In background hosting the NE owns the radio,
     /// so the link is dropped NE-side. Degrades to false when the round-trip
     /// fails or no connected peer with that identity exists.
     @discardableResult
@@ -845,7 +845,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     }
 
     // Collector-host mode is honest-unsupported on the Swift stack too — no-op
-    // returning false here (Model B: runs NE-side / not proxied yet).
+    // returning false here (background hosting: runs NE-side / not proxied yet).
     public func setTelemetryCollectorMode(enabled: Bool) async -> Bool { false }
     public func storeOwnTelemetry(packed: Data) async -> Bool { false }
     public func setTelemetryAllowedRequesters(_ allowedHashesHex: Set<String>) async -> Bool { false }
@@ -858,7 +858,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         timeout: TimeInterval,
         formFields: [String: String]?
     ) async throws -> NomadNetFetchResult {
-        // Model B: the NE owns transport/identity/pathTable, so the fetch runs
+        // Background hosting: the NE owns transport/identity/pathTable, so the fetch runs
         // NE-side via the Python node's `nomadnet_fetch_op` and the result is
         // marshaled back over the seam. The NE self-bounds every step (path 15s,
         // link/request/response timeouts) so it always replies; we add an IPC
@@ -908,7 +908,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     // The NE Python RNS owns the live RNS.Link (it has `open_link` / `link_send`
     // / `link_identify` / `link_teardown` + the inbound packet / identify / close
     // callbacks that feed the `link_*` drain events). These four ops marshal the
-    // request side across the seam; the Model B `NetworkTransport` in the app
+    // request side across the seam; the proxied `NetworkTransport` in the app
     // drives LXSTSwift's `Telephone` over them. Inbound audio frames ride the
     // `drainEvents` queue (the `link_packet` events) and are surfaced to the
     // transport via the `ColumbaPythonLink*` notifications that
@@ -974,13 +974,13 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     // MARK: - RnsTransportAdmin
     //
-    // Interfaces are owned by the NE's transport under Model B (the NE binds the
-    // radios); live add/remove from the app isn't proxied yet. (Model B: runs
+    // Interfaces are owned by the NE's transport in background hosting (the NE binds the
+    // radios); live add/remove from the app isn't proxied yet. (Background hosting: runs
     // NE-side / not proxied yet.)
 
     @discardableResult
     public func addInterface(name: String) async throws -> (ok: Bool, reason: String) {
-        // Model B now hot-attaches over the NE instead of throwing
+        // Background hosting now hot-attaches over the NE instead of throwing
         // unsupportedInProxy: the NE's `rns_bridge.add_interface` re-reads the
         // freshly-written shared config and `attach_interface`s the section onto
         // the live `Transport` (RNS 1.5.5). A bounded deadline keeps a wedged NE
@@ -992,7 +992,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     @discardableResult
     public func removeInterface(name: String) async throws -> (ok: Bool, reason: String) {
-        // Model B now hot-detaches over the NE instead of throwing
+        // Background hosting now hot-detaches over the NE instead of throwing
         // unsupportedInProxy: the NE's `rns_bridge.remove_interface` calls
         // `detach_interface` on the live `Transport` (RNS 1.5.5, which tears
         // spawned children down too). Bounded deadline as with addInterface.
@@ -1002,9 +1002,9 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     // MARK: - Capabilities
 
-    /// Same backend-id as the embedded Python stack — under Model B the NE runs
+    /// Same backend-id as the embedded Python stack — in background hosting the NE runs
     /// Python RNS / LXMF, so the version strings come from the node.
-    /// `hotReloadInterfaces` is now ON: Model B hot-attaches / hot-detaches
+    /// `hotReloadInterfaces` is now ON: background hosting hot-attaches / hot-detaches
     /// interfaces over the NE (RNS 1.5.5 live interface management), so interface
     /// changes apply immediately without a restart. Telemetry collector-host mode
     /// is still unsupported (not proxied in A5b).

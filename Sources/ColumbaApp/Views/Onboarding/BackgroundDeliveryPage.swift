@@ -3,7 +3,7 @@
 //  BackgroundDeliveryPage.swift
 //  ColumbaApp
 //
-//  Onboarding step 5 (Model B): enable background delivery by bringing up the
+//  Onboarding step 5 (background hosting): enable background delivery by bringing up the
 //  on-device VPN / Network Extension that owns the Reticulum/LXMF node.
 //
 //  This is a real step IN the flow (before the Complete page): the app creates +

@@ -569,7 +569,7 @@ final class PythonNodeEngine: @unchecked Sendable {
         outboxReplay.commitSent(legacyKeys: sentLegacyKeys)
     }
 
-    /// One-shot NomadNet page fetch over an RNS Link (Model B IPC path).
+    /// One-shot NomadNet page fetch over an RNS Link (proxied IPC path).
     ///
     /// Marshals into `rns_bridge.nomadnet_fetch_op`, which runs the synchronous
     /// fetch and base64-encodes the `data` bytes (the `callBridge` reply is a

@@ -2,9 +2,9 @@
 //  OutboxQueue.swift
 //  Columba Shared (compiled into BOTH ColumbaApp and ColumbaNetworkExtension)
 //
-//  Track A5c — the durable App-Group outbox for the Model B send path.
+//  Track A5c — the durable App-Group outbox for the proxied send path.
 //
-//  Under Model B the app composes outbound LXMF messages but does NOT own a
+//  In background hosting the app composes outbound LXMF messages but does NOT own a
 //  local node — it marshals each send to the NE over `ProxyIPC`
 //  (`ProxyRnsBackend.sendLxmfMessage`). When the NE is stopped / unreachable that
 //  round-trip fails, and without persistence the message would be silently

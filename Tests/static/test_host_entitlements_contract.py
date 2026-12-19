@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux-runnable contract checks for host entitlement flavor isolation."""
+"""Linux-runnable contract checks for host entitlement configuration."""
 
 from pathlib import Path
 import plistlib

@@ -269,7 +269,7 @@ struct ColumbaApp: App {
                     return
                 }
                 if url.host == "test-start-tunnel" {
-                    // lxma://test-start-tunnel — headless Model B tunnel bring-up.
+                    // lxma://test-start-tunnel — headless background-hosting tunnel bring-up.
                     // Bypasses the BackgroundDeliveryGate so the in-NE Python RNS
                     // process can be booted + exercised without a manual tap.
                     DiagLog.log("[TEST-START-TUNNEL] requested via URL")
@@ -599,8 +599,8 @@ final class ColumbaApplicationRuntime {
             await identityManager.migrateFromSingleIdentityIfNeeded(settingsRepository: settingsRepository)
 
             // 2. Get active identity (created during onboarding, or auto-create
-            // one when onboarding is compile-guarded off — needed so the
-            // Python-RNS smoke test can run without UI taps).
+            // one when onboarding has not created an identity yet — needed so
+            // the Python-RNS smoke test can run without UI taps).
             DiagLog.log("[STARTUP] Step 2: get active identity")
             let active: LocalIdentity
             if let existing = await identityManager.getActiveIdentity() {
@@ -707,7 +707,7 @@ final class ColumbaApplicationRuntime {
             }
             appServices.startPythonEventDrain()
 
-            // Model B: the NE owns LXMF delivery, so the live `LXMRouter` delegate
+            // Background hosting: the NE owns LXMF delivery, so the live `LXMRouter` delegate
             // above never fires. Drive the SAME `handler`'s field side-channel
             // processing (reactions / replies / telemetry → map pin / icon / cease)
             // by replaying NE-persisted inbound messages from the shared store on
@@ -729,15 +729,15 @@ final class ColumbaApplicationRuntime {
                 switch iface.type {
                 case .tcpClient:
 
-                        // Model B: the NE's embedded-Python node owns ALL transports
+                        // Background hosting: the NE's embedded-Python node owns ALL transports
                         // (TCP relay, AutoInterface, BLE, RNode); the app holds no
                         // live RNS runtime. It must NOT open a competing/duplicate
                         // socket here - doing so spawns a second socket to the relay
                         // and surfaces as a stray "enabled but disconnected" interface
                         // in the UI. (The app-side `connectTCPInterface` /
                         // `startAutoInterface` paths are RNSAPI no-op stubs under
-                        // Model B; the real interfaces come up in the NE from the
-                        // shared RNS config the app writes.)
+                        // background hosting; the real interfaces come up in the NE from
+                        // the shared RNS config the app writes.)
                         DiagLog.log("[STARTUP] Model B: skipping app-side TCP interface (NE owns TCP)")
 
                 case .tcpServer:
@@ -937,7 +937,7 @@ struct RootView: View {
                 // Voice / CallKit removed in the Python RNS migration (Phase 0).
                 // Will return in v2 once canonical Python LXST is ported to iOS audio.
             } else {
-                // Not yet initialized. Under Model B, init suspends before the proxy
+                // Not yet initialized. In background hosting, init suspends before the proxy
                 // backend starts until the NE/VPN tunnel is up; on first launch that
                 // means showing the background-delivery gate instead of an indefinite
                 // "Connecting to network…" spinner on a tunnel that doesn't exist yet.
