@@ -1305,7 +1305,15 @@ def _write_view_to_file(view: Any, path: str) -> None:
                 end = min(offset + _GRDB_LARGE_WIRE_CHUNK, total)
                 chunk = view[offset:end]
                 try:
-                    fh.write(chunk)
+                    # Raw (buffering=0) write may accept fewer bytes than asked;
+                    # keep writing the remainder so a short write never truncates
+                    # a persisted attachment sidecar.
+                    written = 0
+                    while written < len(chunk):
+                        n = fh.write(chunk[written:])
+                        if not isinstance(n, int) or n <= 0:
+                            raise OSError("short write while persisting inbound wire")
+                        written += n
                 finally:
                     chunk.release()
                 offset = end
@@ -1396,18 +1404,45 @@ def _delete_ingress_retry_sidecar(fields: dict) -> None:
         pass
 
 
+def _wire_file_is_referenced(filename: str) -> bool:
+    """True when any retained ingress artifact points at `filename`."""
+    path = _ingress_retry_path()
+    if path is None or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if record.get("wire_file") == filename:
+                    return True
+    except Exception:  # noqa: BLE001
+        # Cannot prove the wire is unreferenced; preserve it rather than drop a
+        # shared sidecar an earlier retry record still needs.
+        return True
+    return False
+
+
 def _delete_retained_wire(fields: dict) -> None:
     filename = fields.get("wire_file")
     if not filename:
         _delete_ingress_retry_sidecar(fields)
         return
-    path = _ne_wire_path(os.path.basename(str(filename)))
-    if path is None:
-        return
-    try:
-        os.unlink(path)
-    except Exception:  # noqa: BLE001
-        pass
+    filename = os.path.basename(str(filename))
+    # Durable wire files share `<message_id>.lxmf` across duplicate retries;
+    # never delete one that an earlier retained artifact still references.
+    with _ingress_retry_lock:
+        if _wire_file_is_referenced(filename):
+            return
+        path = _ne_wire_path(filename)
+        if path is None:
+            return
+        try:
+            os.unlink(path)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _ingress_retry_fields(message: Any) -> dict | None:
@@ -1659,6 +1694,13 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 filename = os.path.basename(str(wire_file))
                 wire_path = _ne_wire_path(filename)
                 if wire_path is None or not os.path.isfile(wire_path):
+                    return False
+                expected_size = int(getattr(message, "packed_size", 0) or 0)
+                try:
+                    actual_size = os.path.getsize(wire_path)
+                except Exception:  # noqa: BLE001
+                    return False
+                if expected_size > 0 and actual_size != expected_size:
                     return False
                 stored_packed = _ne_wire_marker(filename)
             else:

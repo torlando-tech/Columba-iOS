@@ -413,6 +413,10 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
     (INSERT OR REPLACE by message_id), so a retried message is not double-inserted.
     """
 
+    _PACKED_SIZE = 10 * 1024 * 1024
+    _PATTERN = bytes(((i % 251) + 1) for i in range(64 * 1024))
+    _PATTERN_REPEATS = _PACKED_SIZE // len(_PATTERN)
+
     _FN_NAMES = [
         "_write_inbound_to_grdb",
         "_write_inbound_to_grdb_impl",
@@ -434,6 +438,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         "_persist_ne_wire",
         "_ingress_retry_sidecar_path",
         "_delete_ingress_retry_sidecar",
+        "_wire_file_is_referenced",
         "_delete_retained_wire",
         "_ingress_retry_fields",
         "_store_ingress_retry_artifact",
@@ -590,7 +595,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self._make_grdb(store)
         ns["_grdb_path"] = str(store)
 
-        packed_path = self._sparse_packed_file(directory)
+        packed_path = self._patterned_packed_file(directory)
         with open(packed_path, "rb") as fh:
             mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -618,7 +623,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 wire_name = message.hash.hex() + ".lxmf"
                 wire_path = ns["_ne_wire_path"](wire_name)
                 assert wire_path is not None
-                self.assertEqual(10 * 1024 * 1024, os.path.getsize(wire_path))
+                self._assert_wire_pattern(wire_path)
                 self.assertFalse(os.path.exists(packed_path),
                                  "the concluded resource file must be moved, not copied")
                 self.assertEqual(
@@ -668,7 +673,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
 
         ns["sqlite3"] = types.SimpleNamespace(connect=connect)
 
-        packed_path = self._sparse_packed_file(directory)
+        packed_path = self._patterned_packed_file(directory)
         with open(packed_path, "rb") as fh:
             mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -684,7 +689,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         wire_name = message.hash.hex() + ".lxmf"
         wire_path = ns["_ne_wire_path"](wire_name)
         assert wire_path is not None
-        self.assertEqual(10 * 1024 * 1024, os.path.getsize(wire_path))
+        self._assert_wire_pattern(wire_path)
         self.assertEqual(
             ns["_NE_WIRE_MARKER_PREFIX"] + wire_name.encode(),
             self._grdb_packed_bytes(store),
@@ -698,7 +703,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         # Store file absent -> the GRDB write fails and the artifact is retained.
         ns["_grdb_path"] = str(store)
 
-        packed_path = self._sparse_packed_file(directory)
+        packed_path = self._patterned_packed_file(directory)
         with open(packed_path, "rb") as fh:
             mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -727,7 +732,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 self.assertNotIn("packed_hex", payload)
                 wire_path = ns["_ne_wire_path"](payload["wire_file"])
                 assert wire_path is not None
-                self.assertEqual(10 * 1024 * 1024, os.path.getsize(wire_path))
+                self._assert_wire_pattern(wire_path)
                 self.assertFalse(os.path.exists(packed_path))
 
                 self._make_grdb(store)
@@ -735,12 +740,166 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 self.assertEqual(0, len(self._artifact_lines(ns)))
                 self.assertTrue(os.path.exists(wire_path),
                                 "the durable wire must survive for the app to read")
+                self._assert_wire_pattern(wire_path)
                 self.assertEqual(1, self._grdb_message_count(store))
                 self.assertEqual(
                     ns["_NE_WIRE_MARKER_PREFIX"] + payload["wire_file"].encode(),
                     self._grdb_packed_bytes(store),
                     "retried row must store the marker, not the payload",
                 )
+            finally:
+                mapping.close()
+
+    def test_large_in_memory_wire_is_streamed_to_sidecar(self):
+        # A non-mapped large wire takes the chunked-copy fallback; verify the
+        # copied sidecar matches nonzero source data across all chunks.
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        packed = self._PATTERN * self._PATTERN_REPEATS
+        message = self._msg()
+        message.packed = packed
+        message.packed_file_path = None
+
+        tracemalloc.start()
+        baseline = tracemalloc.get_traced_memory()[0]
+        try:
+            ok = ns["_write_inbound_to_grdb_impl"](message)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertTrue(ok)
+        self.assertLess(
+            peak - baseline,
+            2 * 1024 * 1024,
+            "chunked sidecar copy must not duplicate the 10 MB wire in Python memory",
+        )
+        wire_name = message.hash.hex() + ".lxmf"
+        wire_path = ns["_ne_wire_path"](wire_name)
+        assert wire_path is not None
+        self._assert_wire_pattern(wire_path)
+        self.assertEqual(
+            ns["_NE_WIRE_MARKER_PREFIX"] + wire_name.encode(),
+            self._grdb_packed_bytes(store),
+        )
+
+    def test_write_view_to_file_handles_short_writes(self):
+        ns = self._build()
+        directory = self._dir()
+        ns["_grdb_path"] = str(directory / "lxmf-swift.db")
+        destination = directory / "wire-short.lxmf"
+        payload = self._PATTERN * 4  # 256 KiB spans multiple write chunks
+        view = memoryview(payload)
+        real_open = open
+
+        class ShortFile:
+            def __init__(self, fh):
+                self._fh = fh
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._fh.close()
+
+            def write(self, data):
+                n = min(len(data), 4096)
+                wrote = self._fh.write(data[:n])
+                return wrote if wrote is not None else 0
+
+            def flush(self):
+                self._fh.flush()
+
+            def fileno(self):
+                return self._fh.fileno()
+
+        def short_open(path, mode="r", buffering=-1, *args, **kwargs):
+            return ShortFile(real_open(path, mode, buffering=buffering))
+
+        ns["open"] = short_open
+        try:
+            ns["_write_view_to_file"](view, str(destination))
+        finally:
+            view.release()
+        self.assertEqual(payload, destination.read_bytes(),
+                         "short writes must be retried until every chunk byte is stored")
+
+    def test_delete_retained_wire_preserves_referenced_shared_sidecar(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        ns["_grdb_path"] = str(store)  # store absent -> retain artifact
+
+        packed_path = self._patterned_packed_file(directory)
+        with open(packed_path, "rb") as fh:
+            mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                message = self._msg()
+                message.packed = mapping
+                message.packed_file_path = str(packed_path)
+                fields = ns["_ingress_retry_fields"](message)
+                self.assertIsNotNone(fields)
+                wire_file = fields["wire_file"]
+                wire_path = ns["_ne_wire_path"](wire_file)
+                assert wire_path is not None
+                ns["_store_ingress_retry_artifact"](fields)
+                self.assertEqual(1, len(self._artifact_lines(ns)))
+
+                # A duplicate retry shares `<message_id>.lxmf`; cleanup after an
+                # append failure must not delete a sidecar an earlier record needs.
+                ns["_delete_retained_wire"](dict(fields))
+                self.assertTrue(os.path.exists(wire_path))
+                self.assertEqual(1, len(self._artifact_lines(ns)))
+
+                # Unreferenced orphan wire files are still removable.
+                orphan_name = "deadbeef" * 8 + ".lxmf"
+                orphan_path = ns["_ne_wire_path"](orphan_name)
+                assert orphan_path is not None
+                with open(orphan_path, "wb") as orphan_fh:
+                    orphan_fh.write(b"orphan")
+                ns["_delete_retained_wire"]({"wire_file": orphan_name})
+                self.assertFalse(os.path.exists(orphan_path))
+
+                # The retained record still projects once the store is reachable.
+                self._make_grdb(store)
+                self.assertEqual(1, ns["_retry_pending_ingress"]())
+                self._assert_wire_pattern(wire_path)
+                self.assertEqual(
+                    ns["_NE_WIRE_MARKER_PREFIX"] + wire_file.encode(),
+                    self._grdb_packed_bytes(store),
+                )
+            finally:
+                mapping.close()
+
+    def test_retry_rejects_truncated_sidecar(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        ns["_grdb_path"] = str(store)
+
+        packed_path = self._patterned_packed_file(directory)
+        with open(packed_path, "rb") as fh:
+            mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                message = self._msg()
+                message.packed = mapping
+                message.packed_file_path = str(packed_path)
+                fields = ns["_ingress_retry_fields"](message)
+                self.assertIsNotNone(fields)
+                ns["_store_ingress_retry_artifact"](fields)
+                wire_path = ns["_ne_wire_path"](fields["wire_file"])
+                assert wire_path is not None
+
+                self._make_grdb(store)
+                with open(wire_path, "wb") as truncated:
+                    truncated.write(b"x" * (128 * 1024))
+                self.assertEqual(0, ns["_retry_pending_ingress"]())
+                self.assertEqual(1, len(self._artifact_lines(ns)),
+                                 "a wrong-size wire must not drop the retained record")
+                self.assertEqual(0, self._grdb_message_count(store))
             finally:
                 mapping.close()
 
@@ -790,11 +949,19 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def _sparse_packed_file(self, directory):
+    def _patterned_packed_file(self, directory):
         path = directory / "packed.bin"
         with open(path, "wb") as fh:
-            fh.truncate(10 * 1024 * 1024)
+            for _ in range(self._PATTERN_REPEATS):
+                fh.write(self._PATTERN)
         return path
+
+    def _assert_wire_pattern(self, wire_path):
+        self.assertEqual(self._PACKED_SIZE, os.path.getsize(wire_path))
+        with open(wire_path, "rb") as fh:
+            for _ in range(self._PATTERN_REPEATS):
+                self.assertEqual(self._PATTERN, fh.read(len(self._PATTERN)))
+            self.assertEqual(b"", fh.read(1))
 
     def _grdb_packed_length(self, path):
         conn = sqlite3.connect(str(path))
