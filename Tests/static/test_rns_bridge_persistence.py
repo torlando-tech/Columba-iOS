@@ -279,6 +279,11 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         "_ne_diag_path", "_diag_append", "_table_census", "_census_line",
         "_MEMORY_LIMITS", "_MEMORY_LIMITS_DISABLED_ENV",
         "_CENSUS_EVERY_SECONDS", "_CENSUS_STARTED", "_DIAG_PATH",
+        "_cleanup_ingress_retry_store", "_ingress_retry_path",
+        "_ingress_retry_sidecar_dir", "_ne_wire_directory",
+        "_ne_wire_filename", "_ne_wire_path",
+        "_is_ne_wire_filename", "_ne_wire_filename_from_marker",
+        "_NE_WIRE_MARKER_PREFIX", "_NE_WIRE_DIRECTORY_NAME",
     ]
 
     class _StopAfterPersistence(Exception):
@@ -320,6 +325,10 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "_grdb_conn": None,
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
+            "_ingress_retry_lock": threading.Lock(),
+            "_retrying_ingress": False,
+            "_NE_WIRE_MARKER_PREFIX": b"NE-WIRE-V1:",
+            "_NE_WIRE_DIRECTORY_NAME": "ne-wire",
             "_coalesced_events_ping": lambda: None,
             "_post_link_events_ping": lambda: None,
             "_local_info": lambda: {},
@@ -357,6 +366,52 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         self.assertIsNone(
             ns["_grdb_path"],
             "default start must not point the GRDB store at a file",
+        )
+
+    def test_start_ne_mode_reconciles_ingress_retry_queue(self):
+        ns = self._build()
+        cfg = self._temp_config_dir()
+        db = cfg / "lxmf-swift.db"
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute(
+                "CREATE TABLE messages (message_id BLOB PRIMARY KEY, packed_lxmf BLOB)"
+            )
+            conn.execute(
+                "CREATE TABLE conversations (is_pinned INTEGER NOT NULL DEFAULT 0)"
+            )
+            mid = b"\xaa" * 32
+            conn.execute(
+                "INSERT OR REPLACE INTO messages (message_id, packed_lxmf) VALUES (?, ?)",
+                (mid, b"inline-wire"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        queue = cfg / "ingress-retry.jsonl"
+        queue.write_text(
+            json.dumps({"message_id_hex": mid.hex(), "packed_hex": "01"}) + "\n",
+            encoding="utf-8",
+        )
+        legacy_dir = cfg / "ingress-retry-packed"
+        legacy_dir.mkdir()
+        orphan = legacy_dir / "orphan.bin"
+        orphan.write_bytes(b"leftover")
+
+        with self.assertRaises(self._StopAfterPersistence):
+            ns["start"](
+                config_dir=str(cfg),
+                identity_path=str(cfg / "identity"),
+                display_name="host",
+                host_persistence="ne",
+            )
+        self.assertEqual(
+            "", queue.read_text(encoding="utf-8"),
+            "startup must clear an already-committed ingress-retry record",
+        )
+        self.assertFalse(
+            orphan.exists(),
+            "startup must remove unreferenced legacy ingress sidecars",
         )
 
     def test_start_ne_mode_enables_durable(self):
@@ -440,6 +495,9 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         "_delete_ingress_retry_sidecar",
         "_wire_file_is_referenced",
         "_delete_retained_wire",
+        "_is_ne_wire_filename",
+        "_ne_wire_filename_from_marker",
+        "_cleanup_ingress_retry_store",
         "_ingress_retry_fields",
         "_store_ingress_retry_artifact",
         "_reconstruct_ingress_message",
@@ -902,6 +960,174 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 self.assertEqual(0, self._grdb_message_count(store))
             finally:
                 mapping.close()
+
+    def _write_queue_records(self, ns, records):
+        path = ns["_ingress_retry_path"]()
+        assert path is not None
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            for record in records:
+                fh.write(json.dumps(record) + "\n")
+
+    def _insert_message_row(self, store, mid, packed):
+        conn = sqlite3.connect(str(store))
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO messages (message_id, packed_lxmf) VALUES (?, ?)",
+                (mid, packed),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _write_wire(self, ns, mid, payload=b"wire-data"):
+        name = ns["_ne_wire_filename"](mid)
+        path = ns["_ne_wire_path"](name)
+        assert path is not None
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(payload)
+        return name, Path(path)
+
+    def test_startup_cleanup_reconciles_queue_and_sidecars(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        committed_id = b"\x11" * 32
+        pending_id = b"\x22" * 32
+        legacy_pending_id = b"\x33" * 32
+        db_only_id = b"\x44" * 32
+        orphan_id = b"\x55" * 32
+
+        committed_name, committed_path = self._write_wire(ns, committed_id)
+        self._insert_message_row(store, committed_id, ns["_ne_wire_marker"](committed_name))
+        db_only_name, db_only_path = self._write_wire(ns, db_only_id)
+        self._insert_message_row(store, db_only_id, ns["_ne_wire_marker"](db_only_name))
+        pending_name, pending_path = self._write_wire(ns, pending_id)
+        orphan_name, orphan_path = self._write_wire(ns, orphan_id, b"orphan")
+        temp_path = str(pending_path) + ".tmp-deadbeef"
+        Path(temp_path).write_bytes(b"partial")
+        queue_temp = Path(ns["_ingress_retry_path"]() + ".tmp-deadbeef")
+        queue_temp.write_bytes(b"partial-queue")
+
+        legacy_dir = Path(ns["_ingress_retry_sidecar_dir"]())
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        committed_legacy = legacy_dir / "committed-legacy.bin"
+        pending_legacy = legacy_dir / "pending-legacy.bin"
+        orphan_legacy = legacy_dir / "orphan-legacy.bin"
+        committed_legacy.write_bytes(b"old-committed")
+        pending_legacy.write_bytes(b"old-pending")
+        orphan_legacy.write_bytes(b"old-orphan")
+
+        self._write_queue_records(ns, [
+            {
+                "message_id_hex": committed_id.hex(),
+                "packed_file": committed_legacy.name,
+                "packed_size": len(b"old-committed"),
+            },
+            {
+                "message_id_hex": pending_id.hex(),
+                "wire_file": pending_name,
+                "packed_size": len(b"wire-data"),
+            },
+            {
+                "message_id_hex": legacy_pending_id.hex(),
+                "packed_file": pending_legacy.name,
+                "packed_size": len(b"old-pending"),
+            },
+        ])
+
+        ns["_cleanup_ingress_retry_store"]()
+        records = [json.loads(line) for line in self._artifact_lines(ns)]
+        self.assertEqual(
+            [pending_id.hex(), legacy_pending_id.hex()],
+            [record["message_id_hex"] for record in records],
+            "only pending records must remain in the queue",
+        )
+        self.assertTrue(committed_path.exists(), "DB marker wire must be preserved")
+        self.assertTrue(db_only_path.exists(), "DB marker-only wire must be preserved")
+        self.assertTrue(pending_path.exists(), "pending wire must be preserved")
+        self.assertEqual(pending_name, records[0]["wire_file"])
+        self.assertTrue(pending_legacy.exists(), "pending legacy sidecar must remain")
+        self.assertFalse(committed_legacy.exists(), "cleared committed record legacy sidecar must go")
+        self.assertFalse(orphan_legacy.exists(), "unreferenced legacy sidecar must go")
+        self.assertFalse(orphan_path.exists(), "unreferenced durable wire orphan must go")
+        self.assertFalse(Path(temp_path).exists(), "stale wire temp file must go")
+        self.assertFalse(queue_temp.exists(), "stale queue temp file must go")
+        self.assertFalse(
+            os.path.exists(str(Path(ns["_ne_wire_path"](orphan_name)))),
+            "orphan helper path should be gone",
+        )
+
+    def test_startup_cleanup_recovers_moved_legacy_wire_record(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        legacy_id = b"\x66" * 32
+        payload = b"moved-wire"
+        candidate, candidate_path = self._write_wire(ns, legacy_id, payload)
+        legacy_dir = Path(ns["_ingress_retry_sidecar_dir"]())
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        self._write_queue_records(ns, [{
+            "message_id_hex": legacy_id.hex(),
+            "source_hash_hex": (b"\x01" * 16).hex(),
+            "destination_hash_hex": (b"\x02" * 16).hex(),
+            "title_hex": "",
+            "content_hex": b"hello".hex(),
+            "signature_hex": (b"\x03" * 64).hex(),
+            "packed_file": "already-moved.bin",
+            "packed_size": len(payload),
+        }])
+
+        ns["_cleanup_ingress_retry_store"]()
+        records = [json.loads(line) for line in self._artifact_lines(ns)]
+        self.assertEqual(1, len(records))
+        self.assertEqual(candidate, records[0]["wire_file"])
+        self.assertNotIn("packed_file", records[0], "moved legacy record must be rewritten")
+        self.assertTrue(candidate_path.exists())
+
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        conn = sqlite3.connect(str(store))
+        try:
+            row = conn.execute(
+                "SELECT packed_lxmf FROM messages WHERE message_id = ?",
+                (legacy_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(ns["_ne_wire_marker"](candidate), row[0])
+        self.assertTrue(candidate_path.exists(), "durable wire survives projection")
+
+    def test_startup_cleanup_defers_wire_gc_without_committed_store(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        ns["_grdb_path"] = str(store)  # app has not created the store yet
+        pending_id = b"\x77" * 32
+        pending_name, pending_path = self._write_wire(ns, pending_id)
+        orphan_id = b"\x88" * 32
+        orphan_name, orphan_path = self._write_wire(ns, orphan_id, b"orphan")
+        temp_path = str(pending_path) + ".tmp-deadbeef"
+        Path(temp_path).write_bytes(b"partial")
+        self._write_queue_records(ns, [{
+            "message_id_hex": pending_id.hex(),
+            "wire_file": pending_name,
+            "packed_size": len(b"wire-data"),
+        }])
+
+        ns["_cleanup_ingress_retry_store"]()
+        self.assertTrue(pending_path.exists())
+        self.assertTrue(orphan_path.exists(),
+                        "without committed markers, durable wire GC must be conservative")
+        self.assertFalse(Path(temp_path).exists(), "temp leftovers are always safe to remove")
+        records = [json.loads(line) for line in self._artifact_lines(ns)]
+        self.assertEqual([pending_id.hex()], [record["message_id_hex"] for record in records])
 
     def _store_artifact_directly(self, ns, message):
         fields = ns["_ingress_retry_fields"](message)

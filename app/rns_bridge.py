@@ -1280,6 +1280,25 @@ def _ne_wire_filename(message_id: bytes) -> str:
     return f"{message_id.hex()}.lxmf"
 
 
+def _is_ne_wire_filename(name: str) -> bool:
+    if not isinstance(name, str) or not name.endswith(".lxmf"):
+        return False
+    stem = name[:-len(".lxmf")]
+    if len(stem) != 64:
+        return False
+    return all(char in "0123456789abcdefABCDEF" for char in stem)
+
+
+def _ne_wire_filename_from_marker(marker: bytes) -> str | None:
+    if not marker.startswith(_NE_WIRE_MARKER_PREFIX):
+        return None
+    try:
+        name = marker[len(_NE_WIRE_MARKER_PREFIX):].decode("utf-8")
+    except Exception:  # noqa: BLE001
+        return None
+    return name if _is_ne_wire_filename(name) else None
+
+
 def _ne_wire_path(filename: str) -> str | None:
     directory = _ne_wire_directory()
     if directory is None:
@@ -1445,6 +1464,180 @@ def _delete_retained_wire(fields: dict) -> None:
             pass
 
 
+def _cleanup_ingress_retry_store() -> None:
+    """Reconcile the retained ingress queue and its sidecar files on startup.
+
+    Runs from `start()` in NE mode before delivery callbacks are armed. It drops
+    JSONL records whose message row is already committed, recovers legacy
+    `packed_file` records whose sidecar was moved into `ne-wire/` before the
+    queue rewrite completed, removes unreferenced legacy `ingress-retry-packed`
+    files, and removes unreferenced durable `ne-wire/*.lxmf` files plus temp
+    leftovers once the committed message markers prove they are unused.
+    Best-effort; never raises.
+    """
+    global _retrying_ingress
+    if _grdb_path is None or _retrying_ingress:
+        return
+    path = _ingress_retry_path()
+    if path is None:
+        return
+    try:
+        with _ingress_retry_lock:
+            raw_lines: list[str] = []
+            if os.path.isfile(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as fh:
+                        raw_lines = [ln.strip() for ln in fh.readlines() if ln.strip()]
+                except Exception as e:  # noqa: BLE001
+                    RNS.log(f"rns_bridge: ingress-retry cleanup read failed: {e}", RNS.LOG_ERROR)
+                    return
+
+            committed_wires: set[str] = set()
+            db_ready = False
+            conn = None
+            try:
+                with _grdb_lock:
+                    _open_grdb()
+                    conn = _grdb_conn
+                    if conn is not None:
+                        prefix_hex = _NE_WIRE_MARKER_PREFIX.hex().upper()
+                        rows = conn.execute(
+                            "SELECT packed_lxmf FROM messages "
+                            "WHERE hex(substr(packed_lxmf, 1, ?)) = ?",
+                            (len(_NE_WIRE_MARKER_PREFIX), prefix_hex),
+                        ).fetchall()
+                        for (blob,) in rows:
+                            name = _ne_wire_filename_from_marker(bytes(blob or b""))
+                            if name is not None:
+                                committed_wires.add(name)
+                        db_ready = True
+            except Exception as e:  # noqa: BLE001
+                RNS.log(f"rns_bridge: ingress-retry cleanup db query failed: {e}", RNS.LOG_ERROR)
+
+            pending: list[dict] = []
+            pending_wires: set[str] = set()
+            pending_legacy: set[str] = set()
+            changed = False
+            for line in raw_lines:
+                try:
+                    record = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    changed = True
+                    continue
+                if not isinstance(record, dict):
+                    changed = True
+                    continue
+                if db_ready:
+                    try:
+                        mid = bytes.fromhex(record.get("message_id_hex") or "")
+                        committed = conn.execute(
+                            "SELECT 1 FROM messages WHERE message_id = ? LIMIT 1",
+                            (mid,),
+                        ).fetchone() is not None
+                    except Exception:  # noqa: BLE001
+                        committed = False
+                    if committed:
+                        changed = True
+                        continue
+
+                wire_file = record.get("wire_file")
+                if wire_file:
+                    pending_wires.add(os.path.basename(str(wire_file)))
+                packed_file = record.get("packed_file")
+                if packed_file:
+                    legacy_path = _ingress_retry_sidecar_path(record)
+                    legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
+                    if not legacy_exists:
+                        try:
+                            mid = bytes.fromhex(record.get("message_id_hex") or "")
+                            candidate = _ne_wire_filename(mid)
+                            candidate_path = _ne_wire_path(candidate)
+                            expected = int(record.get("packed_size") or 0)
+                            if candidate_path and os.path.isfile(candidate_path):
+                                actual = os.path.getsize(candidate_path)
+                                if expected <= 0 or actual == expected:
+                                    record.pop("packed_file", None)
+                                    record["wire_file"] = candidate
+                                    record["packed_size"] = actual
+                                    pending_wires.add(candidate)
+                                    packed_file = None
+                                    changed = True
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if packed_file:
+                        pending_legacy.add(os.path.basename(str(packed_file)))
+                pending.append(record)
+
+            if changed:
+                temp_path = path + ".tmp-" + os.urandom(8).hex()
+                try:
+                    with open(temp_path, "w", encoding="utf-8") as fh:
+                        for record in pending:
+                            fh.write(json.dumps(record) + "\n")
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(temp_path, path)
+                except Exception as e:  # noqa: BLE001
+                    RNS.log(f"rns_bridge: ingress-retry cleanup rewrite failed: {e}", RNS.LOG_ERROR)
+                    try:
+                        os.unlink(temp_path)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return
+
+            queue_dir = os.path.dirname(path)
+            queue_tmp_prefix = os.path.basename(path) + ".tmp-"
+            if queue_dir and os.path.isdir(queue_dir):
+                try:
+                    for name in os.listdir(queue_dir):
+                        if not name.startswith(queue_tmp_prefix):
+                            continue
+                        full = os.path.join(queue_dir, name)
+                        if os.path.isfile(full):
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception:  # noqa: BLE001
+                    pass
+
+            legacy_dir = _ingress_retry_sidecar_dir()
+            if legacy_dir and os.path.isdir(legacy_dir):
+                try:
+                    for name in os.listdir(legacy_dir):
+                        full = os.path.join(legacy_dir, name)
+                        if os.path.isfile(full) and name not in pending_legacy:
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception:  # noqa: BLE001
+                    pass
+
+            wire_dir = _ne_wire_directory()
+            if wire_dir and os.path.isdir(wire_dir):
+                preserve = pending_wires | committed_wires
+                try:
+                    for name in os.listdir(wire_dir):
+                        full = os.path.join(wire_dir, name)
+                        if not os.path.isfile(full):
+                            continue
+                        if ".tmp-" in name:
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        elif _is_ne_wire_filename(name) and db_ready and name not in preserve:
+                            try:
+                                os.unlink(full)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception as e:  # noqa: BLE001
+        RNS.log(f"rns_bridge: ingress-retry startup cleanup failed: {e}", RNS.LOG_ERROR)
+
+
 def _ingress_retry_fields(message: Any) -> dict | None:
     """Extract the fields `_write_inbound_to_grdb` needs, in JSONL-serializable
     form. Returns None when the store/retry path is not configured, or when the
@@ -1607,6 +1800,7 @@ def _retry_pending_ingress() -> int:
     try:
         projected = 0
         failures: list[str] = []
+        completed: list[dict] = []
         for line in snapshot:
             try:
                 fields = json.loads(line)
@@ -1614,7 +1808,7 @@ def _retry_pending_ingress() -> int:
                 continue
             if _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields)):
                 projected += 1
-                _delete_ingress_retry_sidecar(fields)
+                completed.append(fields)
             else:
                 failures.append(line)
         failure_keys = {_key(ln) for ln in failures}
@@ -1632,9 +1826,27 @@ def _retry_pending_ingress() -> int:
                 if _key(line) in failure_keys or _key(line) in snapshot_keys:
                     continue  # already accounted for (failed or successfully projected)
                 keep.append(line)  # new failure appended during our pass
-            with open(path, "w", encoding="utf-8") as fh:
-                for line in keep:
-                    fh.write(line + "\n")
+            # Rewrite the queue atomically before deleting obsolete legacy
+            # sidecars: a crash mid-rewrite must not leave a queue record whose
+            # sidecar has already been removed, and a failed rewrite keeps the
+            # old queue (and sidecars) intact for the next retry pass.
+            temp_path = path + ".tmp-" + os.urandom(8).hex()
+            try:
+                with open(temp_path, "w", encoding="utf-8") as fh:
+                    for line in keep:
+                        fh.write(line + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(temp_path, path)
+            except Exception as e:  # noqa: BLE001
+                RNS.log(f"rns_bridge: ingress-retry rewrite failed: {e}", RNS.LOG_ERROR)
+                try:
+                    os.unlink(temp_path)
+                except Exception:  # noqa: BLE001
+                    pass
+                return projected
+        for fields in completed:
+            _delete_ingress_retry_sidecar(fields)
         return projected
     finally:
         _retrying_ingress = False
@@ -2913,6 +3125,9 @@ def start(
                 os.path.join(config_dir, "lxmf-swift.db"),
                 block_unknown_senders=block_unknown_senders,
             )
+            # Reconcile retained inbound artifacts and sidecars before the router
+            # can deliver new messages into the same queue/directories.
+            _cleanup_ingress_retry_store()
 
         # Both RNS.Reticulum.__init__ and LXMF.LXMRouter.__init__ call signal.signal()
         # for SIGINT/SIGTERM. That requires Python's main thread; we're on a Swift
