@@ -416,12 +416,15 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
     _FN_NAMES = [
         "_write_inbound_to_grdb",
         "_write_inbound_to_grdb_impl",
+        "_write_packed_blob_incrementally",
         "_open_grdb",
         "_is_telemetry_only_inbound",
         "_ingress_retry_path",
         "_packed_blob_view",
         "_close_packed_blob_view",
         "_ingress_retry_sidecar_dir",
+        "_GRDB_INCREMENTAL_BLOB_THRESHOLD",
+        "_GRDB_INCREMENTAL_BLOB_CHUNK",
         "_ingress_retry_sidecar_path",
         "_delete_ingress_retry_sidecar",
         "_ingress_retry_fields",
@@ -607,6 +610,65 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 )
             finally:
                 mapping.close()
+
+    def test_large_mmap_write_uses_incremental_blob(self):
+        """A large packed wire must not be bound whole to SQLite.
+
+        Python's sqlite3 binding copies a memoryview blob into SQLite's C heap;
+        tracemalloc cannot see that copy, so the 10 MB write used to add ~10 MB
+        of process RSS while the NE was near its jetsam ceiling. The incremental
+        blob path inserts a zeroblob placeholder and streams chunks via blobopen.
+        """
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        real_connect = sqlite3.connect
+        large_binds = []
+        blob_opens = []
+
+        class RecordingConnection:
+            def __init__(self, real):
+                self._real = real
+
+            def execute(self, sql, params=()):
+                for value in params:
+                    if isinstance(value, (bytes, bytearray, memoryview)) and len(value) > ns["_GRDB_INCREMENTAL_BLOB_THRESHOLD"]:
+                        large_binds.append(len(value))
+                return self._real.execute(sql, params)
+
+            def blobopen(self, *args, **kwargs):
+                blob_opens.append(args)
+                return self._real.blobopen(*args, **kwargs)
+
+            def commit(self):
+                return self._real.commit()
+
+        def connect(path, **kwargs):
+            return RecordingConnection(real_connect(path, **kwargs))
+
+        ns["sqlite3"] = types.SimpleNamespace(connect=connect)
+
+        packed_path = self._sparse_packed_file(directory)
+        with open(packed_path, "rb") as fh:
+            mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                message = self._msg()
+                message.packed = mapping
+                message.packed_file_path = str(packed_path)
+                self.assertTrue(ns["_write_inbound_to_grdb_impl"](message))
+            finally:
+                mapping.close()
+
+        self.assertEqual([], large_binds, "SQLite must not bind the whole payload blob")
+        self.assertEqual(1, len(blob_opens), "large write must use incremental blob I/O")
+        self.assertEqual(
+            10 * 1024 * 1024,
+            self._grdb_packed_length(store),
+            "SQLite must store the full 10 MB packed_lxmf blob",
+        )
 
     def test_large_retry_artifact_uses_sidecar(self):
         ns = self._build()

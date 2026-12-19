@@ -1196,6 +1196,12 @@ def _ingress_retry_path() -> str | None:
 # materialises a payload-sized bytes/hex copy.
 _INGRESS_RETRY_PACKED_HEX_LIMIT = 65_536
 
+# SQLite's Python binding copies a bound blob into SQLite's C heap, which is
+# invisible to tracemalloc. Above this size, write the packed wire through the
+# incremental blob API in bounded chunks instead of binding the whole payload.
+_GRDB_INCREMENTAL_BLOB_THRESHOLD = 65_536
+_GRDB_INCREMENTAL_BLOB_CHUNK = 65_536
+
 
 def _packed_blob_view(message: Any) -> tuple[Any, Any, Any]:
     """Return `(view, owned_mmap, owned_file)` for a message's packed wire.
@@ -1238,6 +1244,28 @@ def _close_packed_blob_view(view: Any, owned_mmap: Any, owned_file: Any) -> None
             owned_file.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def _write_packed_blob_incrementally(conn: Any, rowid: int, view: Any) -> None:
+    """Write `view` into an existing zeroblob(len(view)) packed_lxmf cell.
+
+    `blob.write` consumes each mmap-backed memoryview slice directly, so
+    neither Python nor SQLite allocates a payload-sized copy.
+    """
+    blob = conn.blobopen("messages", "packed_lxmf", rowid, readonly=False)
+    try:
+        offset = 0
+        total = len(view)
+        while offset < total:
+            end = min(offset + _GRDB_INCREMENTAL_BLOB_CHUNK, total)
+            chunk = view[offset:end]
+            try:
+                blob.write(chunk)
+            finally:
+                chunk.release()
+            offset = end
+    finally:
+        blob.close()
 
 
 def _ingress_retry_sidecar_dir() -> str | None:
@@ -1505,7 +1533,10 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
 
     The packed wire is bound to SQLite as a memoryview (mmap-backed when the
     message only carries `packed_file_path`) so a large wire is never copied
-    into Python bytes."""
+    into Python bytes. Above `_GRDB_INCREMENTAL_BLOB_THRESHOLD`, SQLite's blob
+    bind copy (C heap, invisible to tracemalloc) is avoided by inserting a
+    zeroblob placeholder and streaming the wire through `blobopen` in bounded
+    chunks."""
     view = None
     owned_mmap = None
     owned_file = None
@@ -1519,6 +1550,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             if view is None or len(view) == 0:
                 return False  # the app requires a non-empty packed_lxmf
             packed = view
+            packed_length = len(packed)
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
             destination_hash = bytes(getattr(message, "destination_hash", None) or b"")
@@ -1637,6 +1669,11 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             #    MessageRecord(from:) column-for-column. `fields` column is left
             #    NULL (the app stores the wire in packed_lxmf and ignores the
             #    separate fields column for wire rows).
+            incremental_blob = (
+                packed_length > _GRDB_INCREMENTAL_BLOB_THRESHOLD
+                and hasattr(conn, "blobopen")
+            )
+            packed_slot = "zeroblob(?)" if incremental_blob else "?"
             conn.execute(
                 "INSERT OR REPLACE INTO messages "
                 "(message_id, conversation_hash, destination_hash, source_hash, "
@@ -1644,7 +1681,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 " method, delivery_attempts, progress, incoming, rssi, snr, q, "
                 " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
                 " reactions_json, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                f"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{packed_slot},?,?,?,?,?)",
                 (
                     message_id, conversation_hash, destination_hash, source_hash,
                     signature, timestamp, title, content, None, stamp_b,
@@ -1652,9 +1689,18 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                     float(rssi) if rssi is not None else None,
                     float(snr) if snr is not None else None,
                     float(q) if q is not None else None,
-                    None, packed, None, None, None, stored_created_at, now,
+                    None, packed_length if incremental_blob else packed,
+                    None, None, None, stored_created_at, now,
                 ),
             )
+            if incremental_blob:
+                row = conn.execute(
+                    "SELECT rowid FROM messages WHERE message_id = ? LIMIT 1",
+                    (message_id,),
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError("messages row missing after insert")
+                _write_packed_blob_incrementally(conn, int(row[0]), packed)
             conn.commit()
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
