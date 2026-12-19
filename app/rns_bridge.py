@@ -1196,11 +1196,16 @@ def _ingress_retry_path() -> str | None:
 # materialises a payload-sized bytes/hex copy.
 _INGRESS_RETRY_PACKED_HEX_LIMIT = 65_536
 
-# SQLite's Python binding copies a bound blob into SQLite's C heap, which is
-# invisible to tracemalloc. Above this size, write the packed wire through the
-# incremental blob API in bounded chunks instead of binding the whole payload.
-_GRDB_INCREMENTAL_BLOB_THRESHOLD = 65_536
-_GRDB_INCREMENTAL_BLOB_CHUNK = 65_536
+# Above this size the packed wire lives in an App-Group file sidecar and the
+# messages.packed_lxmf column holds a small marker naming that file. Binding or
+# incrementally writing a multi-megabyte blob in SQLite keeps payload-sized
+# dirty pages in memory (and writes the payload multiple times), which kills
+# the NE near its jetsam ceiling; moving LXMF's mmap-backed resource file is a
+# zero-copy metadata operation.
+_GRDB_LARGE_WIRE_THRESHOLD = 65_536
+_GRDB_LARGE_WIRE_CHUNK = 65_536
+_NE_WIRE_MARKER_PREFIX = b"NE-WIRE-V1:"
+_NE_WIRE_DIRECTORY_NAME = "ne-wire"
 
 
 def _packed_blob_view(message: Any) -> tuple[Any, Any, Any]:
@@ -1246,26 +1251,120 @@ def _close_packed_blob_view(view: Any, owned_mmap: Any, owned_file: Any) -> None
             pass
 
 
-def _write_packed_blob_incrementally(conn: Any, rowid: int, view: Any) -> None:
-    """Write `view` into an existing zeroblob(len(view)) packed_lxmf cell.
+def _ne_wire_directory() -> str | None:
+    """Directory holding durable inbound wire sidecars both app and NE can read.
 
-    `blob.write` consumes each mmap-backed memoryview slice directly, so
-    neither Python nor SQLite allocates a payload-sized copy.
+    Production GRDB path is `<App-Group container>/Columba/python-<id>/lxmf-swift.db`;
+    sidecars live at `<App-Group container>/Library/ne-wire/`, matching
+    `AppGroupPaths.inboundWireDirectoryURL` / `MessageWireStore` on the Swift side.
+    Tests/legacy layouts without the Columba wrapper keep the sidecars beside
+    the DB directory.
     """
-    blob = conn.blobopen("messages", "packed_lxmf", rowid, readonly=False)
+    if not _grdb_path:
+        return None
+    db_dir = os.path.dirname(_grdb_path)
+    columba_dir = os.path.dirname(db_dir)
+    if os.path.basename(columba_dir) == "Columba":
+        container = os.path.dirname(columba_dir)
+        directory = os.path.join(container, "Library", _NE_WIRE_DIRECTORY_NAME)
+    else:
+        directory = os.path.join(db_dir, _NE_WIRE_DIRECTORY_NAME)
     try:
-        offset = 0
-        total = len(view)
-        while offset < total:
-            end = min(offset + _GRDB_INCREMENTAL_BLOB_CHUNK, total)
-            chunk = view[offset:end]
-            try:
-                blob.write(chunk)
-            finally:
-                chunk.release()
-            offset = end
-    finally:
-        blob.close()
+        os.makedirs(directory, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        return None
+    return directory
+
+
+def _ne_wire_filename(message_id: bytes) -> str:
+    return f"{message_id.hex()}.lxmf"
+
+
+def _ne_wire_path(filename: str) -> str | None:
+    directory = _ne_wire_directory()
+    if directory is None:
+        return None
+    filename = os.path.basename(str(filename))
+    if not filename or filename in (".", ".."):
+        return None
+    return os.path.join(directory, filename)
+
+
+def _ne_wire_marker(filename: str) -> bytes:
+    return _NE_WIRE_MARKER_PREFIX + filename.encode("utf-8")
+
+
+def _write_view_to_file(view: Any, path: str) -> None:
+    """Write a mmap-backed memoryview to `path` in bounded chunks, atomically."""
+    temp_path = path + ".tmp-" + os.urandom(8).hex()
+    try:
+        with open(temp_path, "wb", buffering=0) as fh:
+            offset = 0
+            total = len(view)
+            while offset < total:
+                end = min(offset + _GRDB_LARGE_WIRE_CHUNK, total)
+                chunk = view[offset:end]
+                try:
+                    fh.write(chunk)
+                finally:
+                    chunk.release()
+                offset = end
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
+def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
+    """Materialise the durable wire sidecar for a large inbound message.
+
+    The concluded LXMF delivery resource is already an App-Group file mapped by
+    `message.packed`; rename it into `Library/ne-wire/` so persisting the message
+    costs no payload copy, no extra disk write, and no payload-sized memory. If
+    the source is unavailable (e.g. a non-mapped message), stream `view` chunks
+    into a temp file and atomically replace the destination.
+    """
+    filename = _ne_wire_filename(message_id)
+    destination = _ne_wire_path(filename)
+    if destination is None:
+        return None
+    source = getattr(message, "packed_file_path", None)
+    if source:
+        try:
+            source_abs = os.path.abspath(str(source))
+            dest_abs = os.path.abspath(destination)
+            if source_abs != dest_abs and os.path.isfile(source):
+                try:
+                    os.replace(source, destination)
+                except OSError:
+                    _write_view_to_file(view, destination)
+                    try:
+                        os.unlink(source)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    message.packed_file_path = destination
+                except Exception:  # noqa: BLE001
+                    pass
+                return filename
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if os.path.isfile(destination) and os.path.getsize(destination) == len(view):
+            return filename
+    except Exception:  # noqa: BLE001
+        pass
+    _write_view_to_file(view, destination)
+    try:
+        message.packed_file_path = destination
+    except Exception:  # noqa: BLE001
+        pass
+    return filename
 
 
 def _ingress_retry_sidecar_dir() -> str | None:
@@ -1297,15 +1396,28 @@ def _delete_ingress_retry_sidecar(fields: dict) -> None:
         pass
 
 
+def _delete_retained_wire(fields: dict) -> None:
+    filename = fields.get("wire_file")
+    if not filename:
+        _delete_ingress_retry_sidecar(fields)
+        return
+    path = _ne_wire_path(os.path.basename(str(filename)))
+    if path is None:
+        return
+    try:
+        os.unlink(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ingress_retry_fields(message: Any) -> dict | None:
     """Extract the fields `_write_inbound_to_grdb` needs, in JSONL-serializable
     form. Returns None when the store/retry path is not configured, or when the
     message has no persistable row (no packed wire or no hashes) - nothing to
     retain. Best-effort; never raises.
 
-    Large packed wires are written to an `ingress-retry-packed` file sidecar
-    through a memoryview (never materialised as bytes or hex); smaller wires
-    stay inline as `packed_hex`."""
+    Large packed wires are moved to the durable `Library/ne-wire/` sidecar (no
+    bytes/hex copy); smaller wires stay inline as `packed_hex`."""
     if _grdb_path is None:
         return None
     retry_path = _ingress_retry_path()
@@ -1314,7 +1426,6 @@ def _ingress_retry_fields(message: Any) -> dict | None:
     view = None
     owned_mmap = None
     owned_file = None
-    sidecar_path = None
     try:
         view, owned_mmap, owned_file = _packed_blob_view(message)
         if view is None:
@@ -1347,24 +1458,14 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         if packed_size <= _INGRESS_RETRY_PACKED_HEX_LIMIT:
             fields["packed_hex"] = bytes(view).hex()
         else:
-            directory = _ingress_retry_sidecar_dir()
-            if directory is None:
+            filename = _persist_ne_wire(message, view, message_id)
+            if filename is None:
                 return None
-            os.makedirs(directory, exist_ok=True)
-            filename = f"{message_id.hex()}-{os.urandom(16).hex()}.bin"
-            sidecar_path = os.path.join(directory, filename)
-            with open(sidecar_path, "wb", buffering=0) as fh:
-                fh.write(view)
-            fields["packed_file"] = filename
+            fields["wire_file"] = filename
             fields["packed_size"] = packed_size
         return fields
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: ingress-retry field capture failed: {e}", RNS.LOG_ERROR)
-        if sidecar_path is not None:
-            try:
-                os.unlink(sidecar_path)
-            except Exception:  # noqa: BLE001
-                pass
         return None
     finally:
         _close_packed_blob_view(view, owned_mmap, owned_file)
@@ -1372,11 +1473,11 @@ def _ingress_retry_fields(message: Any) -> dict | None:
 
 def _store_ingress_retry_artifact(fields: dict) -> None:
     """Append one retained inbound artifact to the durable JSONL file. Best-effort;
-    never raises (called from the LXMF delivery callback). Deletes the wire
-    sidecar if the JSONL append fails so an orphaned sidecar is not left behind."""
+    never raises (called from the LXMF delivery callback). Deletes the retained
+    wire if the JSONL append fails so an orphaned sidecar is not left behind."""
     path = _ingress_retry_path()
     if path is None:
-        _delete_ingress_retry_sidecar(fields)
+        _delete_retained_wire(fields)
         return
     try:
         with _ingress_retry_lock:
@@ -1384,7 +1485,7 @@ def _store_ingress_retry_artifact(fields: dict) -> None:
                 fh.write(json.dumps(fields) + "\n")
         RNS.log(f"rns_bridge: inbound retained for ingress retry id={fields['message_id_hex'][:8]}", RNS.LOG_ERROR)
     except Exception as e:  # noqa: BLE001
-        _delete_ingress_retry_sidecar(fields)
+        _delete_retained_wire(fields)
         RNS.log(f"rns_bridge: ingress-retry store failed: {e}", RNS.LOG_ERROR)
 
 
@@ -1393,15 +1494,19 @@ def _reconstruct_ingress_message(fields: dict) -> Any:
     `_write_inbound_to_grdb` can re-project it. A minimal holder exposing the
     attributes `_write_inbound_to_grdb` reads via `getattr`. Supports either an
     inline `packed_hex` wire or a file-sidecar `packed_file` wire."""
+    wire_file = fields.get("wire_file")
     packed_file_path = None
     packed = None
-    if fields.get("packed_file"):
+    if wire_file:
+        packed_file_path = _ne_wire_path(os.path.basename(str(wire_file)))
+    elif fields.get("packed_file"):
         packed_file_path = _ingress_retry_sidecar_path(fields)
     else:
         packed = bytes.fromhex(fields.get("packed_hex") or "")
     return types.SimpleNamespace(
         packed=packed,
         packed_file_path=packed_file_path,
+        wire_file=wire_file,
         packed_size=int(fields.get("packed_size") or len(packed or b"")),
         hash=bytes.fromhex(fields["message_id_hex"]),
         source_hash=bytes.fromhex(fields["source_hash_hex"]),
@@ -1531,12 +1636,10 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     This is the implementation; the ingress-retry wrapper
     (`_write_inbound_to_grdb`) adds durable retention on failure.
 
-    The packed wire is bound to SQLite as a memoryview (mmap-backed when the
-    message only carries `packed_file_path`) so a large wire is never copied
-    into Python bytes. Above `_GRDB_INCREMENTAL_BLOB_THRESHOLD`, SQLite's blob
-    bind copy (C heap, invisible to tracemalloc) is avoided by inserting a
-    zeroblob placeholder and streaming the wire through `blobopen` in bounded
-    chunks."""
+    Above `_GRDB_LARGE_WIRE_THRESHOLD` the wire is moved to the durable App-Group
+    sidecar and the row stores only a small marker naming it; SQLite blob bind /
+    incremental writes are avoided entirely (they keep payload-sized dirty pages
+    and write the payload multiple times). Small wires stay inline bytes."""
     view = None
     owned_mmap = None
     owned_file = None
@@ -1546,16 +1649,29 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             conn = _grdb_conn
             if conn is None:
                 return False
-            view, owned_mmap, owned_file = _packed_blob_view(message)
-            if view is None or len(view) == 0:
-                return False  # the app requires a non-empty packed_lxmf
-            packed = view
-            packed_length = len(packed)
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
             destination_hash = bytes(getattr(message, "destination_hash", None) or b"")
             if not (message_id and source_hash and destination_hash):
                 return False
+            wire_file = getattr(message, "wire_file", None)
+            if wire_file:
+                filename = os.path.basename(str(wire_file))
+                wire_path = _ne_wire_path(filename)
+                if wire_path is None or not os.path.isfile(wire_path):
+                    return False
+                stored_packed = _ne_wire_marker(filename)
+            else:
+                view, owned_mmap, owned_file = _packed_blob_view(message)
+                if view is None or len(view) == 0:
+                    return False  # the app requires a non-empty packed_lxmf
+                if len(view) > _GRDB_LARGE_WIRE_THRESHOLD:
+                    filename = _persist_ne_wire(message, view, message_id)
+                    if filename is None:
+                        return False
+                    stored_packed = _ne_wire_marker(filename)
+                else:
+                    stored_packed = bytes(view)
             title = bytes(getattr(message, "title", None) or b"")
             content = bytes(getattr(message, "content", None) or b"")
             signature = bytes(getattr(message, "signature", None) or b"")
@@ -1669,11 +1785,6 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             #    MessageRecord(from:) column-for-column. `fields` column is left
             #    NULL (the app stores the wire in packed_lxmf and ignores the
             #    separate fields column for wire rows).
-            incremental_blob = (
-                packed_length > _GRDB_INCREMENTAL_BLOB_THRESHOLD
-                and hasattr(conn, "blobopen")
-            )
-            packed_slot = "zeroblob(?)" if incremental_blob else "?"
             conn.execute(
                 "INSERT OR REPLACE INTO messages "
                 "(message_id, conversation_hash, destination_hash, source_hash, "
@@ -1681,7 +1792,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 " method, delivery_attempts, progress, incoming, rssi, snr, q, "
                 " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
                 " reactions_json, created_at, updated_at) "
-                f"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{packed_slot},?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     message_id, conversation_hash, destination_hash, source_hash,
                     signature, timestamp, title, content, None, stamp_b,
@@ -1689,18 +1800,10 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                     float(rssi) if rssi is not None else None,
                     float(snr) if snr is not None else None,
                     float(q) if q is not None else None,
-                    None, packed_length if incremental_blob else packed,
+                    None, stored_packed,
                     None, None, None, stored_created_at, now,
                 ),
             )
-            if incremental_blob:
-                row = conn.execute(
-                    "SELECT rowid FROM messages WHERE message_id = ? LIMIT 1",
-                    (message_id,),
-                ).fetchone()
-                if row is None:
-                    raise RuntimeError("messages row missing after insert")
-                _write_packed_blob_incrementally(conn, int(row[0]), packed)
             conn.commit()
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True

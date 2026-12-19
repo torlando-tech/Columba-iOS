@@ -416,17 +416,25 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
     _FN_NAMES = [
         "_write_inbound_to_grdb",
         "_write_inbound_to_grdb_impl",
-        "_write_packed_blob_incrementally",
         "_open_grdb",
         "_is_telemetry_only_inbound",
         "_ingress_retry_path",
         "_packed_blob_view",
         "_close_packed_blob_view",
         "_ingress_retry_sidecar_dir",
-        "_GRDB_INCREMENTAL_BLOB_THRESHOLD",
-        "_GRDB_INCREMENTAL_BLOB_CHUNK",
+        "_GRDB_LARGE_WIRE_THRESHOLD",
+        "_GRDB_LARGE_WIRE_CHUNK",
+        "_NE_WIRE_MARKER_PREFIX",
+        "_NE_WIRE_DIRECTORY_NAME",
+        "_ne_wire_directory",
+        "_ne_wire_filename",
+        "_ne_wire_path",
+        "_ne_wire_marker",
+        "_write_view_to_file",
+        "_persist_ne_wire",
         "_ingress_retry_sidecar_path",
         "_delete_ingress_retry_sidecar",
+        "_delete_retained_wire",
         "_ingress_retry_fields",
         "_store_ingress_retry_artifact",
         "_reconstruct_ingress_message",
@@ -589,6 +597,10 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 message = self._msg()
                 message.packed = mapping
                 message.packed_file_path = str(packed_path)
+                expected_marker = (
+                    ns["_NE_WIRE_MARKER_PREFIX"]
+                    + (message.hash.hex() + ".lxmf").encode()
+                )
 
                 tracemalloc.start()
                 baseline = tracemalloc.get_traced_memory()[0]
@@ -603,21 +615,26 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                     2 * 1024 * 1024,
                     "persisting a 10 MB mmap-backed wire must not copy it through Python bytes",
                 )
+                wire_name = message.hash.hex() + ".lxmf"
+                wire_path = ns["_ne_wire_path"](wire_name)
+                assert wire_path is not None
+                self.assertEqual(10 * 1024 * 1024, os.path.getsize(wire_path))
+                self.assertFalse(os.path.exists(packed_path),
+                                 "the concluded resource file must be moved, not copied")
                 self.assertEqual(
-                    10 * 1024 * 1024,
-                    self._grdb_packed_length(store),
-                    "SQLite must store the full 10 MB packed_lxmf blob",
+                    expected_marker,
+                    self._grdb_packed_bytes(store),
+                    "the row must store the sidecar marker, not the payload blob",
                 )
             finally:
                 mapping.close()
 
-    def test_large_mmap_write_uses_incremental_blob(self):
-        """A large packed wire must not be bound whole to SQLite.
+    def test_large_mmap_write_never_binds_blob_or_uses_blobopen(self):
+        """A large packed wire must never be bound to SQLite or blob-written.
 
-        Python's sqlite3 binding copies a memoryview blob into SQLite's C heap;
-        tracemalloc cannot see that copy, so the 10 MB write used to add ~10 MB
-        of process RSS while the NE was near its jetsam ceiling. The incremental
-        blob path inserts a zeroblob placeholder and streams chunks via blobopen.
+        SQLite blob bind copies into its C heap; incremental blob writes keep
+        payload-sized dirty pages in memory and write the payload multiple times.
+        The wire is moved to the durable file sidecar and the row stores a marker.
         """
         ns = self._build()
         directory = self._dir()
@@ -635,7 +652,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
 
             def execute(self, sql, params=()):
                 for value in params:
-                    if isinstance(value, (bytes, bytearray, memoryview)) and len(value) > ns["_GRDB_INCREMENTAL_BLOB_THRESHOLD"]:
+                    if isinstance(value, (bytes, bytearray, memoryview)) and len(value) > ns["_GRDB_LARGE_WIRE_THRESHOLD"]:
                         large_binds.append(len(value))
                 return self._real.execute(sql, params)
 
@@ -662,15 +679,19 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             finally:
                 mapping.close()
 
-        self.assertEqual([], large_binds, "SQLite must not bind the whole payload blob")
-        self.assertEqual(1, len(blob_opens), "large write must use incremental blob I/O")
+        self.assertEqual([], large_binds, "SQLite must not bind a payload-sized blob")
+        self.assertEqual([], blob_opens, "large write must not use incremental blob I/O")
+        wire_name = message.hash.hex() + ".lxmf"
+        wire_path = ns["_ne_wire_path"](wire_name)
+        assert wire_path is not None
+        self.assertEqual(10 * 1024 * 1024, os.path.getsize(wire_path))
         self.assertEqual(
-            10 * 1024 * 1024,
-            self._grdb_packed_length(store),
-            "SQLite must store the full 10 MB packed_lxmf blob",
+            ns["_NE_WIRE_MARKER_PREFIX"] + wire_name.encode(),
+            self._grdb_packed_bytes(store),
+            "SQLite must store the sidecar marker, not the 10 MB payload",
         )
 
-    def test_large_retry_artifact_uses_sidecar(self):
+    def test_large_retry_artifact_reuses_durable_wire(self):
         ns = self._build()
         directory = self._dir()
         store = directory / "lxmf-swift.db"
@@ -701,19 +722,25 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
                 lines = self._artifact_lines(ns)
                 self.assertEqual(1, len(lines))
                 payload = json.loads(lines[0])
-                self.assertIn("packed_file", payload)
+                self.assertIn("wire_file", payload)
+                self.assertNotIn("packed_file", payload)
                 self.assertNotIn("packed_hex", payload)
-                sidecar = ns["_ingress_retry_sidecar_path"](payload)
-                self.assertIsNotNone(sidecar)
-                assert sidecar is not None
-                self.assertEqual(10 * 1024 * 1024, os.path.getsize(sidecar))
+                wire_path = ns["_ne_wire_path"](payload["wire_file"])
+                assert wire_path is not None
+                self.assertEqual(10 * 1024 * 1024, os.path.getsize(wire_path))
+                self.assertFalse(os.path.exists(packed_path))
 
                 self._make_grdb(store)
                 self.assertEqual(1, ns["_retry_pending_ingress"]())
                 self.assertEqual(0, len(self._artifact_lines(ns)))
-                self.assertFalse(os.path.exists(sidecar))
+                self.assertTrue(os.path.exists(wire_path),
+                                "the durable wire must survive for the app to read")
                 self.assertEqual(1, self._grdb_message_count(store))
-                self.assertEqual(10 * 1024 * 1024, self._grdb_packed_length(store))
+                self.assertEqual(
+                    ns["_NE_WIRE_MARKER_PREFIX"] + payload["wire_file"].encode(),
+                    self._grdb_packed_bytes(store),
+                    "retried row must store the marker, not the payload",
+                )
             finally:
                 mapping.close()
 
@@ -773,6 +800,14 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         conn = sqlite3.connect(str(path))
         try:
             row = conn.execute("SELECT length(packed_lxmf) FROM messages").fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def _grdb_packed_bytes(self, path):
+        conn = sqlite3.connect(str(path))
+        try:
+            row = conn.execute("SELECT packed_lxmf FROM messages").fetchone()
             return row[0] if row else None
         finally:
             conn.close()
