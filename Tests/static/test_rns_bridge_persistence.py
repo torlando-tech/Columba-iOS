@@ -283,6 +283,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         "_ingress_retry_sidecar_dir", "_ne_wire_directory",
         "_ne_wire_filename", "_ne_wire_path",
         "_is_ne_wire_filename", "_ne_wire_filename_from_marker",
+        "_identity_store_dirs_for_ne_wire", "_collect_sibling_wire_references",
         "_NE_WIRE_MARKER_PREFIX", "_NE_WIRE_DIRECTORY_NAME",
     ]
 
@@ -497,6 +498,8 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         "_delete_retained_wire",
         "_is_ne_wire_filename",
         "_ne_wire_filename_from_marker",
+        "_identity_store_dirs_for_ne_wire",
+        "_collect_sibling_wire_references",
         "_cleanup_ingress_retry_store",
         "_ingress_retry_fields",
         "_store_ingress_retry_artifact",
@@ -1128,6 +1131,59 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self.assertFalse(Path(temp_path).exists(), "temp leftovers are always safe to remove")
         records = [json.loads(line) for line in self._artifact_lines(ns)]
         self.assertEqual([pending_id.hex()], [record["message_id_hex"] for record in records])
+
+    def test_startup_cleanup_preserves_other_identity_wire_files(self):
+        ns = self._build()
+        app_group = self._dir()
+        identity_a = app_group / "Columba" / "python-a"
+        identity_b = app_group / "Columba" / "python-b"
+        identity_a.mkdir(parents=True)
+        identity_b.mkdir(parents=True)
+        a_store = identity_a / "lxmf-swift.db"
+        b_store = identity_b / "lxmf-swift.db"
+        self._make_grdb(a_store)
+        self._make_grdb(b_store)
+        ns["_grdb_path"] = str(b_store)
+
+        a_mid = b"\x91" * 32
+        a_queue_mid = b"\x92" * 32
+        b_orphan_mid = b"\x93" * 32
+        a_name, a_path = self._write_wire(ns, a_mid, b"identity-a-wire")
+        self._insert_message_row(a_store, a_mid, ns["_ne_wire_marker"](a_name))
+        a_queue_name, a_queue_path = self._write_wire(ns, a_queue_mid, b"identity-a-queue")
+        (identity_a / "ingress-retry.jsonl").write_text(
+            json.dumps({
+                "message_id_hex": a_queue_mid.hex(),
+                "wire_file": a_queue_name,
+                "packed_size": len(b"identity-a-queue"),
+            }) + "\n",
+            encoding="utf-8",
+        )
+        orphan_name, orphan_path = self._write_wire(ns, b_orphan_mid, b"orphan")
+
+        ns["_cleanup_ingress_retry_store"]()
+        self.assertTrue(a_path.exists(), "identity A's committed attachment must survive B startup")
+        self.assertTrue(a_queue_path.exists(), "identity A's pending retry wire must survive B startup")
+        self.assertFalse(orphan_path.exists(), "unreferenced shared wire orphan must go")
+
+    def test_startup_cleanup_skips_wire_gc_when_other_identity_store_unreadable(self):
+        ns = self._build()
+        app_group = self._dir()
+        identity_a = app_group / "Columba" / "python-a"
+        identity_b = app_group / "Columba" / "python-b"
+        identity_a.mkdir(parents=True)
+        identity_b.mkdir(parents=True)
+        (identity_a / "lxmf-swift.db").write_bytes(b"not-a-sqlite-database")
+        b_store = identity_b / "lxmf-swift.db"
+        self._make_grdb(b_store)
+        ns["_grdb_path"] = str(b_store)
+        orphan_name, orphan_path = self._write_wire(ns, b"\x94" * 32, b"orphan")
+
+        ns["_cleanup_ingress_retry_store"]()
+        self.assertTrue(
+            orphan_path.exists(),
+            "unreadable sibling identity must force conservative shared wire GC",
+        )
 
     def _store_artifact_directly(self, ns, message):
         fields = ns["_ingress_retry_fields"](message)

@@ -1299,6 +1299,102 @@ def _ne_wire_filename_from_marker(marker: bytes) -> str | None:
     return name if _is_ne_wire_filename(name) else None
 
 
+def _identity_store_dirs_for_ne_wire() -> list[str] | None:
+    """Per-identity GRDB directories sharing the App-Group ne-wire directory.
+
+    Production stores live under `<container>/Columba/python-<hash>/`. When the
+    path is not wrapped in an App-Group `Columba/` directory (tests/legacy), the
+    current store directory is the only identity. Returns None when the shared
+    identity root cannot be listed, meaning durable wire GC must be skipped.
+    """
+    if not _grdb_path:
+        return []
+    db_dir = os.path.dirname(_grdb_path)
+    columba_dir = os.path.dirname(db_dir)
+    if os.path.basename(columba_dir) != "Columba":
+        return [db_dir]
+    try:
+        dirs: list[str] = []
+        for name in os.listdir(columba_dir):
+            entry = os.path.join(columba_dir, name)
+            if not os.path.isdir(entry):
+                continue
+            if (os.path.isfile(os.path.join(entry, "lxmf-swift.db"))
+                    or os.path.isfile(os.path.join(entry, "ingress-retry.jsonl"))):
+                dirs.append(entry)
+        if db_dir not in dirs:
+            dirs.append(db_dir)
+        return dirs
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
+    """Wire filenames referenced by other identities' stores or retry queues.
+
+    `Library/ne-wire` is shared across identities, so startup cleanup for one
+    identity must not sweep files referenced by another identity's committed
+    message markers or pending retry records. Returns None when any sibling
+    store/queue cannot be inspected, so the sweep can skip durable wire GC.
+    """
+    dirs = _identity_store_dirs_for_ne_wire()
+    if dirs is None:
+        return None
+    current_abs = os.path.abspath(current_db_dir)
+    refs: set[str] = set()
+    prefix_hex = _NE_WIRE_MARKER_PREFIX.hex().upper()
+    for directory in dirs:
+        if os.path.abspath(directory) == current_abs:
+            continue
+        db_path = os.path.join(directory, "lxmf-swift.db")
+        if os.path.isfile(db_path):
+            conn = None
+            try:
+                conn = sqlite3.connect(db_path, timeout=1)
+                conn.execute("PRAGMA query_only=ON")
+                has_messages = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
+                ).fetchone()
+                if has_messages is not None:
+                    rows = conn.execute(
+                        "SELECT packed_lxmf FROM messages "
+                        "WHERE hex(substr(packed_lxmf, 1, ?)) = ?",
+                        (len(_NE_WIRE_MARKER_PREFIX), prefix_hex),
+                    ).fetchall()
+                    for (blob,) in rows:
+                        name = _ne_wire_filename_from_marker(bytes(blob or b""))
+                        if name is not None:
+                            refs.add(name)
+            except Exception:  # noqa: BLE001
+                return None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        queue_path = os.path.join(directory, "ingress-retry.jsonl")
+        if os.path.isfile(queue_path):
+            try:
+                with open(queue_path, "r", encoding="utf-8") as fh:
+                    for raw_line in fh:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        record = json.loads(line)
+                        if not isinstance(record, dict):
+                            return None
+                        wire_file = record.get("wire_file")
+                        if wire_file:
+                            refs.add(os.path.basename(str(wire_file)))
+                        if record.get("packed_file"):
+                            mid = bytes.fromhex(record.get("message_id_hex") or "")
+                            refs.add(_ne_wire_filename(mid))
+            except Exception:  # noqa: BLE001
+                return None
+    return refs
+
+
 def _ne_wire_path(filename: str) -> str | None:
     directory = _ne_wire_directory()
     if directory is None:
@@ -1493,6 +1589,8 @@ def _cleanup_ingress_retry_store() -> None:
                     return
 
             committed_wires: set[str] = set()
+            shared_refs: set[str] = set()
+            shared_scan_ok = False
             db_ready = False
             conn = None
             try:
@@ -1547,23 +1645,23 @@ def _cleanup_ingress_retry_store() -> None:
                 if packed_file:
                     legacy_path = _ingress_retry_sidecar_path(record)
                     legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
-                    if not legacy_exists:
-                        try:
-                            mid = bytes.fromhex(record.get("message_id_hex") or "")
-                            candidate = _ne_wire_filename(mid)
-                            candidate_path = _ne_wire_path(candidate)
-                            expected = int(record.get("packed_size") or 0)
-                            if candidate_path and os.path.isfile(candidate_path):
+                    try:
+                        mid = bytes.fromhex(record.get("message_id_hex") or "")
+                        candidate = _ne_wire_filename(mid)
+                        candidate_path = _ne_wire_path(candidate)
+                        if candidate_path and os.path.isfile(candidate_path):
+                            pending_wires.add(candidate)
+                            if not legacy_exists:
+                                expected = int(record.get("packed_size") or 0)
                                 actual = os.path.getsize(candidate_path)
                                 if expected <= 0 or actual == expected:
                                     record.pop("packed_file", None)
                                     record["wire_file"] = candidate
                                     record["packed_size"] = actual
-                                    pending_wires.add(candidate)
                                     packed_file = None
                                     changed = True
-                        except Exception:  # noqa: BLE001
-                            pass
+                    except Exception:  # noqa: BLE001
+                        pass
                     if packed_file:
                         pending_legacy.add(os.path.basename(str(packed_file)))
                 pending.append(record)
@@ -1601,6 +1699,12 @@ def _cleanup_ingress_retry_store() -> None:
                 except Exception:  # noqa: BLE001
                     pass
 
+            if db_ready:
+                sibling_refs = _collect_sibling_wire_references(os.path.dirname(_grdb_path))
+                if sibling_refs is not None:
+                    shared_refs = sibling_refs
+                    shared_scan_ok = True
+
             legacy_dir = _ingress_retry_sidecar_dir()
             if legacy_dir and os.path.isdir(legacy_dir):
                 try:
@@ -1616,7 +1720,7 @@ def _cleanup_ingress_retry_store() -> None:
 
             wire_dir = _ne_wire_directory()
             if wire_dir and os.path.isdir(wire_dir):
-                preserve = pending_wires | committed_wires
+                preserve = pending_wires | committed_wires | shared_refs
                 try:
                     for name in os.listdir(wire_dir):
                         full = os.path.join(wire_dir, name)
@@ -1627,7 +1731,8 @@ def _cleanup_ingress_retry_store() -> None:
                                 os.unlink(full)
                             except Exception:  # noqa: BLE001
                                 pass
-                        elif _is_ne_wire_filename(name) and db_ready and name not in preserve:
+                        elif (_is_ne_wire_filename(name) and db_ready
+                              and shared_scan_ok and name not in preserve):
                             try:
                                 os.unlink(full)
                             except Exception:  # noqa: BLE001
