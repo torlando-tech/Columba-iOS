@@ -69,13 +69,14 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 #
 # RNS 1.6.2 (fork branch columba-ios-minimal-1.6.2) plus native hash search,
 # native key-stamp search, AutoInterface lifecycle fixes, reduced receive
-# copies, optional low-memory incoming resource receive mode and iOS stamp
-# dispatch (is_ios routes both hash and stamped-key generation to the
+# copies, streaming Ed25519 verification for large payloads (packaged as
+# RNS.Internals), optional low-memory incoming resource receive mode and iOS
+# stamp dispatch (is_ios routes both hash and stamped-key generation to the
 # single-process path; the pooled jobs need _multiprocessing, which CPython
 # does not build for iOS). The native key-stamp hook keeps iOS link stamps
 # viable at the cost-18 default of rngit page servers, where the single-core
 # Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-2541eb79fab9f4bc0a5e36bf1b1e9b65ed01c89b}"
+RETICULUM_REF="${RETICULUM_REF:-2ab432faad2d098459b8631c7348852d85c57ece}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"

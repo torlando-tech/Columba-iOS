@@ -146,6 +146,9 @@ actor MigrationExporter {
 
                         let sourceHashHex = record.sourceHash.map { String(format: "%02x", $0) }.joined()
 
+                        // Large NE rows store a file-sidecar marker in
+                        // packed_lxmf; migrate the actual wire bytes, not the marker.
+                        let packedWire = MessageWireStore.resolve(record.packedLxmf)
                         bundle.messages.append(MessageExport(
                             id: msgIdHex,
                             conversationHash: convHashHex,
@@ -156,7 +159,7 @@ actor MigrationExporter {
                             method: record.method,
                             content: record.content.base64EncodedString(),
                             sourceHash: sourceHashHex,
-                            packedLxmf: record.packedLxmf.base64EncodedString()
+                            packedLxmf: packedWire.base64EncodedString()
                         ))
                     }
                 }

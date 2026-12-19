@@ -300,5 +300,40 @@ class ReportedRuntimeBugContracts(unittest.TestCase):
         self.assertIn('Text("Custom (\\(vm.incomingMessageSizeLimitKB) KB)")', settings)
 
 
+    def test_incoming_message_size_limit_is_applied_at_ne_start(self) -> None:
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        helper = re.search(
+            r"private func incomingMessageSizeLimitKB\(\) -> Int\? \{.*?\n    \}",
+            engine,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(helper)
+        assert helper is not None
+        helper_source = helper.group(0)
+        self.assertIn("UserDefaults(suiteName: appGroupIdentifier)", helper_source)
+        self.assertIn('"incoming_message_size_limit_kb"', helper_source)
+        start = re.search(r"func start\(displayName:.*?\n    \}", engine, re.DOTALL)
+        self.assertIsNotNone(start)
+        assert start is not None
+        start_source = start.group(0)
+        self.assertIn("var kwargs: [String: Any] = [", start_source)
+        self.assertIn('kwargs["incoming_message_size_limit_kb"] = incomingLimitKB', start_source)
+
+        bridge = BRIDGE_PY.read_text()
+        bridge_start = re.search(r"def start\(.*?\n(?=\ndef )", bridge, re.DOTALL)
+        self.assertIsNotNone(bridge_start)
+        assert bridge_start is not None
+        bridge_start_source = bridge_start.group(0)
+        self.assertIn("incoming_message_size_limit_kb: int | None = None", bridge_start_source)
+        self.assertIn(
+            "bounded_limit_kb = _bounded_incoming_message_size_limit_kb(incoming_message_size_limit_kb)",
+            bridge_start_source,
+        )
+        self.assertIn(
+            "router = LXMF.LXMRouter(identity=identity, storagepath=storage_path, delivery_limit=bounded_limit_kb)",
+            bridge_start_source,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

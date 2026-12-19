@@ -140,4 +140,112 @@ public enum AppGroupPaths {
     public static func rnsConfigDirectoryURL(identityHashHex: String) -> URL? {
         perIdentityDirectoryURL(identityHashHex: identityHashHex)
     }
+
+    /// Directory holding durable inbound LXMF wire sidecars for large messages.
+    ///
+    /// Cross-process contract with `app/rns_bridge.py` (`_ne_wire_directory`):
+    /// a large inbound wire is stored at
+    /// `<App-Group container>/Library/ne-wire/<message-id-hex>.lxmf`, and the
+    /// GRDB `messages.packed_lxmf` row holds `NE-WIRE-V1:<filename>`.
+    /// Returns `nil` when the App-Group container is unavailable.
+    public static func inboundWireDirectoryURL(containerURL: URL? = nil) -> URL? {
+        guard let container = containerURL ?? AppGroupPaths.containerURL() else { return nil }
+        let dir = container
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("ne-wire", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+}
+
+/// Resolve the durable file-sidecar marker that the NE Python bridge stores in
+/// `messages.packed_lxmf` for large inbound wires. Small wires stay inline and
+/// pass through unchanged. Foundation-only so both the app and NE targets can
+/// compile it; the NE itself writes the files from Python.
+public enum MessageWireStore {
+    public static let markerPrefix = "NE-WIRE-V1:"
+    private static let markerPrefixData = Data(markerPrefix.utf8)
+    private static let wireExtension = ".lxmf"
+
+    #if DEBUG
+    /// Test seam: point sidecar resolution at a throwaway App-Group-like root.
+    public static var containerURLOverride: URL?
+    #endif
+
+    public static func wireFileName(forMessageId messageId: Data) -> String {
+        messageId.map { String(format: "%02x", $0) }.joined() + wireExtension
+    }
+
+    public static func marker(forMessageId messageId: Data) -> Data {
+        markerPrefixData + Data(wireFileName(forMessageId: messageId).utf8)
+    }
+
+    public static func isMarker(_ stored: Data) -> Bool {
+        guard stored.count >= markerPrefixData.count else { return false }
+        return stored.prefix(markerPrefixData.count).elementsEqual(markerPrefixData)
+    }
+
+    public static func wireFileName(fromMarker stored: Data) -> String? {
+        guard isMarker(stored) else { return nil }
+        let name = String(decoding: stored.dropFirst(markerPrefixData.count), as: UTF8.self)
+        guard isWireFileName(name) else { return nil }
+        return name
+    }
+
+    public static func isWireFileName(_ name: String) -> Bool {
+        guard name.hasSuffix(wireExtension) else { return false }
+        let hex = name.dropLast(wireExtension.count)
+        guard hex.count == 64 else { return false }
+        return hex.allSatisfy { char in
+            switch char {
+            case "0"..."9", "a"..."f", "A"..."F":
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    private static func activeContainerURL() -> URL? {
+        #if DEBUG
+        if let override = containerURLOverride { return override }
+        #endif
+        return AppGroupPaths.containerURL()
+    }
+
+    public static func wireURL(forFileName name: String, containerURL: URL? = nil) -> URL? {
+        guard isWireFileName(name),
+              let directory = AppGroupPaths.inboundWireDirectoryURL(
+                containerURL: containerURL ?? activeContainerURL()
+              ) else {
+            return nil
+        }
+        return directory.appendingPathComponent(name)
+    }
+
+    /// Read the wire file named by a marker. Returns nil for inline rows, a
+    /// malformed marker, or a missing sidecar.
+    public static func readWire(from stored: Data, containerURL: URL? = nil) -> Data? {
+        guard let name = wireFileName(fromMarker: stored),
+              let url = wireURL(forFileName: name, containerURL: containerURL),
+              FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        return try? Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    /// Resolve a marker to its wire bytes; inline wire/field-map bytes pass through.
+    public static func resolve(_ stored: Data, containerURL: URL? = nil) -> Data {
+        readWire(from: stored, containerURL: containerURL) ?? stored
+    }
+
+    public static func deleteWire(forMessageId messageId: Data, containerURL: URL? = nil) {
+        guard let url = wireURL(
+            forFileName: wireFileName(forMessageId: messageId),
+            containerURL: containerURL ?? activeContainerURL()
+        ) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
 }
