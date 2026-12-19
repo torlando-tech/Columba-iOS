@@ -31,7 +31,6 @@ import threading
 import time
 import tracemalloc
 import types
-import uuid
 from typing import Any
 
 import sys
@@ -1324,7 +1323,7 @@ def _ingress_retry_fields(message: Any) -> dict | None:
             if directory is None:
                 return None
             os.makedirs(directory, exist_ok=True)
-            filename = f"{message_id.hex()}-{uuid.uuid4().hex}.bin"
+            filename = f"{message_id.hex()}-{os.urandom(16).hex()}.bin"
             sidecar_path = os.path.join(directory, filename)
             with open(sidecar_path, "wb", buffering=0) as fh:
                 fh.write(view)

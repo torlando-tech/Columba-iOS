@@ -441,7 +441,6 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "threading": threading,
             "types": types,
             "mmap": __import__("mmap"),
-            "uuid": __import__("uuid"),
             "RNS": types.SimpleNamespace(log=lambda *a, **k: None, LOG_ERROR=0, LOG_DEBUG=1),
             "_grdb_path": None,
             "_grdb_conn": None,
@@ -917,6 +916,24 @@ class RnsBridgeInboxDrainTest(unittest.TestCase):
         second = self.ns["drain_inbox"]()
         self.assertEqual(1, len(second), "only the unacked row is re-returned")
         self.assertEqual("b", second[0].get("note"))
+
+
+class RnsBridgeNEImportHazardTest(unittest.TestCase):
+    """The NE Python process has no UIKit: importing `uuid` at bridge import
+    time calls `platform.system()` -> `_ios_support.get_platform_ios()`, where
+    `UIDevice` is nil and `.decode()` raises AttributeError, failing every node
+    start. Sidecar names therefore use `os.urandom`; keep `uuid` out of the bridge."""
+
+    def test_bridge_does_not_import_uuid(self):
+        tree = ast.parse(BRIDGE.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name.split(".", 1)[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [(node.module or "").split(".", 1)[0]]
+            else:
+                continue
+            self.assertNotIn("uuid", modules)
 
 
 if __name__ == "__main__":
