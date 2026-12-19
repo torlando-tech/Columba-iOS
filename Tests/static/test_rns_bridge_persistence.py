@@ -16,12 +16,14 @@ files opened by an independent connection, not against the internals.
 
 import ast
 import json
+import mmap
 import os
 import shutil
 import sqlite3
 import sys
 import threading
 import time
+import tracemalloc
 import types
 import unittest
 from pathlib import Path
@@ -417,10 +419,16 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         "_open_grdb",
         "_is_telemetry_only_inbound",
         "_ingress_retry_path",
+        "_packed_blob_view",
+        "_close_packed_blob_view",
+        "_ingress_retry_sidecar_dir",
+        "_ingress_retry_sidecar_path",
+        "_delete_ingress_retry_sidecar",
         "_ingress_retry_fields",
         "_store_ingress_retry_artifact",
         "_reconstruct_ingress_message",
         "_retry_pending_ingress",
+        "_INGRESS_RETRY_PACKED_HEX_LIMIT",
     ]
 
     def _build(self):
@@ -432,6 +440,8 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "time": time,
             "threading": threading,
             "types": types,
+            "mmap": __import__("mmap"),
+            "uuid": __import__("uuid"),
             "RNS": types.SimpleNamespace(log=lambda *a, **k: None, LOG_ERROR=0, LOG_DEBUG=1),
             "_grdb_path": None,
             "_grdb_conn": None,
@@ -563,6 +573,89 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "updated_at must still advance on a refresh",
         )
 
+    def test_large_mmap_write_is_zero_copy(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        packed_path = self._sparse_packed_file(directory)
+        with open(packed_path, "rb") as fh:
+            mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                message = self._msg()
+                message.packed = mapping
+                message.packed_file_path = str(packed_path)
+
+                tracemalloc.start()
+                baseline = tracemalloc.get_traced_memory()[0]
+                try:
+                    ok = ns["_write_inbound_to_grdb_impl"](message)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertTrue(ok)
+                self.assertLess(
+                    peak - baseline,
+                    2 * 1024 * 1024,
+                    "persisting a 10 MB mmap-backed wire must not copy it through Python bytes",
+                )
+                self.assertEqual(
+                    10 * 1024 * 1024,
+                    self._grdb_packed_length(store),
+                    "SQLite must store the full 10 MB packed_lxmf blob",
+                )
+            finally:
+                mapping.close()
+
+    def test_large_retry_artifact_uses_sidecar(self):
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        # Store file absent -> the GRDB write fails and the artifact is retained.
+        ns["_grdb_path"] = str(store)
+
+        packed_path = self._sparse_packed_file(directory)
+        with open(packed_path, "rb") as fh:
+            mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                message = self._msg()
+                message.packed = mapping
+                message.packed_file_path = str(packed_path)
+
+                tracemalloc.start()
+                baseline = tracemalloc.get_traced_memory()[0]
+                try:
+                    ok = ns["_write_inbound_to_grdb"](message)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertFalse(ok)
+                self.assertLess(
+                    peak - baseline,
+                    2 * 1024 * 1024,
+                    "retaining a 10 MB mmap-backed wire must not copy it through bytes/hex",
+                )
+                lines = self._artifact_lines(ns)
+                self.assertEqual(1, len(lines))
+                payload = json.loads(lines[0])
+                self.assertIn("packed_file", payload)
+                self.assertNotIn("packed_hex", payload)
+                sidecar = ns["_ingress_retry_sidecar_path"](payload)
+                self.assertIsNotNone(sidecar)
+                assert sidecar is not None
+                self.assertEqual(10 * 1024 * 1024, os.path.getsize(sidecar))
+
+                self._make_grdb(store)
+                self.assertEqual(1, ns["_retry_pending_ingress"]())
+                self.assertEqual(0, len(self._artifact_lines(ns)))
+                self.assertFalse(os.path.exists(sidecar))
+                self.assertEqual(1, self._grdb_message_count(store))
+                self.assertEqual(10 * 1024 * 1024, self._grdb_packed_length(store))
+            finally:
+                mapping.close()
+
     def _store_artifact_directly(self, ns, message):
         fields = ns["_ingress_retry_fields"](message)
         self.assertIsNotNone(fields)
@@ -609,11 +702,60 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def _sparse_packed_file(self, directory):
+        path = directory / "packed.bin"
+        with open(path, "wb") as fh:
+            fh.truncate(10 * 1024 * 1024)
+        return path
+
+    def _grdb_packed_length(self, path):
+        conn = sqlite3.connect(str(path))
+        try:
+            row = conn.execute("SELECT length(packed_lxmf) FROM messages").fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
     def _dir(self):
         import tempfile
         d = Path(tempfile.mkdtemp(prefix="rns_ingress_"))
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         return d
+
+
+class RnsBridgeIncomingSizeLimitTest(unittest.TestCase):
+    """Incoming size-limit normalization for router construction and live updates."""
+
+    _FN_NAMES = [
+        "_bounded_incoming_message_size_limit_kb",
+        "_INCOMING_SIZE_LIMIT_DEFAULT_KB",
+        "_INCOMING_SIZE_LIMIT_MIN_KB",
+        "_INCOMING_SIZE_LIMIT_MAX_KB",
+    ]
+
+    def _build(self):
+        ns = {"Any": object}
+        exec(
+            compile(
+                ast.Module(body=_extract(self._FN_NAMES), type_ignores=[]),
+                str(BRIDGE),
+                "exec",
+            ),
+            ns,
+        )
+        return ns["_bounded_incoming_message_size_limit_kb"]
+
+    def test_none_and_invalid_inputs_return_default(self):
+        bounded = self._build()
+        for value in (None, "", "  ", "not-a-number", object()):
+            with self.subTest(value=value):
+                self.assertEqual(1024, bounded(value))
+
+    def test_valid_inputs_clamp_to_bounds(self):
+        bounded = self._build()
+        for value, expected in ((1, 512), (25600, 25600), (500000, 131072)):
+            with self.subTest(value=value):
+                self.assertEqual(expected, bounded(value))
 
 
 class RnsBridgeInboxDrainTest(unittest.TestCase):

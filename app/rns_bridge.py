@@ -21,6 +21,7 @@ from collections import deque
 import gc
 import json
 import math
+import mmap
 import os
 import queue
 import re
@@ -30,6 +31,7 @@ import threading
 import time
 import tracemalloc
 import types
+import uuid
 from typing import Any
 
 import sys
@@ -1093,6 +1095,7 @@ def _open_grdb() -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA cache_size=-1024")
         conn.execute("PRAGMA foreign_keys=ON")
         # One-time repair (idempotent): earlier inbound INSERTs (559eccb4)
         # bound an explicit NULL into `is_pinned`. The app's ConversationRecord
@@ -1189,13 +1192,108 @@ def _ingress_retry_path() -> str | None:
         return None
 
 
+# Retained wires at or below this size stay inline as hex in the JSONL
+# artifact; larger wires are written to a file sidecar so retention never
+# materialises a payload-sized bytes/hex copy.
+_INGRESS_RETRY_PACKED_HEX_LIMIT = 65_536
+
+
+def _packed_blob_view(message: Any) -> tuple[Any, Any, Any]:
+    """Return `(view, owned_mmap, owned_file)` for a message's packed wire.
+
+    A message that already carries `packed` (an ordinary LXMF message, whose
+    mmap lifecycle belongs to LXMF) yields a zero-copy memoryview and no owned
+    handles. A message that only carries `packed_file_path` (reconstructed retry
+    artifacts) yields a read-only mmap + view; the caller closes the returned
+    `owned_mmap`/`owned_file` after releasing the view.
+    """
+    packed = getattr(message, "packed", None)
+    if packed:
+        return memoryview(packed), None, None
+    packed_file_path = getattr(message, "packed_file_path", None)
+    if not packed_file_path:
+        return None, None, None
+    fh = open(packed_file_path, "rb")
+    try:
+        mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+    except Exception:
+        fh.close()
+        raise
+    return memoryview(mapping), mapping, fh
+
+
+def _close_packed_blob_view(view: Any, owned_mmap: Any, owned_file: Any) -> None:
+    """Release a view and close only the mapping/file handles the helper opened."""
+    if view is not None:
+        try:
+            view.release()
+        except Exception:  # noqa: BLE001
+            pass
+    if owned_mmap is not None:
+        try:
+            owned_mmap.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if owned_file is not None:
+        try:
+            owned_file.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _ingress_retry_sidecar_dir() -> str | None:
+    """Directory holding file sidecars for large retained packed wires."""
+    path = _ingress_retry_path()
+    if path is None:
+        return None
+    return os.path.join(os.path.dirname(path), "ingress-retry-packed")
+
+
+def _ingress_retry_sidecar_path(fields: dict) -> str | None:
+    """Resolve a retained artifact's `packed_file` against the sidecar directory."""
+    packed_file = fields.get("packed_file")
+    if not packed_file:
+        return None
+    directory = _ingress_retry_sidecar_dir()
+    if directory is None:
+        return None
+    return os.path.join(directory, os.path.basename(str(packed_file)))
+
+
+def _delete_ingress_retry_sidecar(fields: dict) -> None:
+    path = _ingress_retry_sidecar_path(fields)
+    if path is None:
+        return
+    try:
+        os.unlink(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ingress_retry_fields(message: Any) -> dict | None:
     """Extract the fields `_write_inbound_to_grdb` needs, in JSONL-serializable
-    form. Returns None when the message has no persistable row (no packed wire or
-    no hashes) - nothing to retain. Best-effort; never raises."""
+    form. Returns None when the store/retry path is not configured, or when the
+    message has no persistable row (no packed wire or no hashes) - nothing to
+    retain. Best-effort; never raises.
+
+    Large packed wires are written to an `ingress-retry-packed` file sidecar
+    through a memoryview (never materialised as bytes or hex); smaller wires
+    stay inline as `packed_hex`."""
+    if _grdb_path is None:
+        return None
+    retry_path = _ingress_retry_path()
+    if retry_path is None:
+        return None
+    view = None
+    owned_mmap = None
+    owned_file = None
+    sidecar_path = None
     try:
-        packed = bytes(getattr(message, "packed", None) or b"")
-        if not packed:
+        view, owned_mmap, owned_file = _packed_blob_view(message)
+        if view is None:
+            return None
+        packed_size = len(view)
+        if packed_size == 0:
             return None
         message_id = bytes(getattr(message, "hash", None) or b"")
         source_hash = bytes(getattr(message, "source_hash", None) or b"")
@@ -1204,8 +1302,7 @@ def _ingress_retry_fields(message: Any) -> dict | None:
             return None
         stamp = getattr(message, "stamp", None)
         stamp_b = bytes(stamp) if stamp is not None else None
-        return {
-            "packed_hex": packed.hex(),
+        fields = {
             "message_id_hex": message_id.hex(),
             "source_hash_hex": source_hash.hex(),
             "destination_hash_hex": destination_hash.hex(),
@@ -1220,16 +1317,39 @@ def _ingress_retry_fields(message: Any) -> dict | None:
             "q": getattr(message, "q", None),
             "skip_conversation": _is_telemetry_only_inbound(message),
         }
+        if packed_size <= _INGRESS_RETRY_PACKED_HEX_LIMIT:
+            fields["packed_hex"] = bytes(view).hex()
+        else:
+            directory = _ingress_retry_sidecar_dir()
+            if directory is None:
+                return None
+            os.makedirs(directory, exist_ok=True)
+            filename = f"{message_id.hex()}-{uuid.uuid4().hex}.bin"
+            sidecar_path = os.path.join(directory, filename)
+            with open(sidecar_path, "wb", buffering=0) as fh:
+                fh.write(view)
+            fields["packed_file"] = filename
+            fields["packed_size"] = packed_size
+        return fields
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: ingress-retry field capture failed: {e}", RNS.LOG_ERROR)
+        if sidecar_path is not None:
+            try:
+                os.unlink(sidecar_path)
+            except Exception:  # noqa: BLE001
+                pass
         return None
+    finally:
+        _close_packed_blob_view(view, owned_mmap, owned_file)
 
 
 def _store_ingress_retry_artifact(fields: dict) -> None:
     """Append one retained inbound artifact to the durable JSONL file. Best-effort;
-    never raises (called from the LXMF delivery callback)."""
+    never raises (called from the LXMF delivery callback). Deletes the wire
+    sidecar if the JSONL append fails so an orphaned sidecar is not left behind."""
     path = _ingress_retry_path()
     if path is None:
+        _delete_ingress_retry_sidecar(fields)
         return
     try:
         with _ingress_retry_lock:
@@ -1237,15 +1357,25 @@ def _store_ingress_retry_artifact(fields: dict) -> None:
                 fh.write(json.dumps(fields) + "\n")
         RNS.log(f"rns_bridge: inbound retained for ingress retry id={fields['message_id_hex'][:8]}", RNS.LOG_ERROR)
     except Exception as e:  # noqa: BLE001
+        _delete_ingress_retry_sidecar(fields)
         RNS.log(f"rns_bridge: ingress-retry store failed: {e}", RNS.LOG_ERROR)
 
 
 def _reconstruct_ingress_message(fields: dict) -> Any:
     """Rebuild a message-like object from a retained artifact so
     `_write_inbound_to_grdb` can re-project it. A minimal holder exposing the
-    attributes `_write_inbound_to_grdb` reads via `getattr`."""
+    attributes `_write_inbound_to_grdb` reads via `getattr`. Supports either an
+    inline `packed_hex` wire or a file-sidecar `packed_file` wire."""
+    packed_file_path = None
+    packed = None
+    if fields.get("packed_file"):
+        packed_file_path = _ingress_retry_sidecar_path(fields)
+    else:
+        packed = bytes.fromhex(fields.get("packed_hex") or "")
     return types.SimpleNamespace(
-        packed=bytes.fromhex(fields["packed_hex"]),
+        packed=packed,
+        packed_file_path=packed_file_path,
+        packed_size=int(fields.get("packed_size") or len(packed or b"")),
         hash=bytes.fromhex(fields["message_id_hex"]),
         source_hash=bytes.fromhex(fields["source_hash_hex"]),
         destination_hash=bytes.fromhex(fields["destination_hash_hex"]),
@@ -1317,6 +1447,7 @@ def _retry_pending_ingress() -> int:
                 continue
             if _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields)):
                 projected += 1
+                _delete_ingress_retry_sidecar(fields)
             else:
                 failures.append(line)
         failure_keys = {_key(ln) for ln in failures}
@@ -1371,16 +1502,24 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     `MessageRecord(from:)` + `updateConversationForMessage`. Returns True on
     success. Best-effort; never raises (called from the LXMF delivery callback).
     This is the implementation; the ingress-retry wrapper
-    (`_write_inbound_to_grdb`) adds durable retention on failure."""
+    (`_write_inbound_to_grdb`) adds durable retention on failure.
+
+    The packed wire is bound to SQLite as a memoryview (mmap-backed when the
+    message only carries `packed_file_path`) so a large wire is never copied
+    into Python bytes."""
+    view = None
+    owned_mmap = None
+    owned_file = None
     try:
         with _grdb_lock:
             _open_grdb()
             conn = _grdb_conn
             if conn is None:
                 return False
-            packed = bytes(getattr(message, "packed", None) or b"")
-            if not packed:
+            view, owned_mmap, owned_file = _packed_blob_view(message)
+            if view is None or len(view) == 0:
                 return False  # the app requires a non-empty packed_lxmf
+            packed = view
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
             destination_hash = bytes(getattr(message, "destination_hash", None) or b"")
@@ -1523,6 +1662,8 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: grdb write failed: {e}", RNS.LOG_ERROR)
         return False
+    finally:
+        _close_packed_blob_view(view, owned_mmap, owned_file)
 
 
 def _write_inbound_to_grdb(message: Any) -> bool:
@@ -2527,6 +2668,7 @@ def start(
     identity_bytes: bytes | None = None,
     block_unknown_senders: bool = False,
     host_persistence: str = "in_process",
+    incoming_message_size_limit_kb: int | None = None,
 ) -> dict[str, str]:
     """Initialize Reticulum + LXMRouter. Idempotent — returns local_info if already up.
 
@@ -2615,7 +2757,8 @@ def start(
             _t0 = time.perf_counter()
             storage_path = os.path.join(config_dir, "lxmf-storage")
             os.makedirs(storage_path, exist_ok=True)
-            router = LXMF.LXMRouter(identity=identity, storagepath=storage_path)
+            bounded_limit_kb = _bounded_incoming_message_size_limit_kb(incoming_message_size_limit_kb)
+            router = LXMF.LXMRouter(identity=identity, storagepath=storage_path, delivery_limit=bounded_limit_kb)
             # Match RNS's low-memory receive mode: NE background hosting uses the
             # metadata-only LXMF unpack path; foreground hosting keeps full unpack.
             router.lightweight_delivery = getattr(RNS.Resource, "LOW_MEMORY_MODE", False)
@@ -2767,6 +2910,23 @@ def set_propagation_node(dest_hash_hex: str, stamp_cost: int = 0) -> dict[str, A
         return {"ok": True, "reason": "ok"}
 
 
+_INCOMING_SIZE_LIMIT_DEFAULT_KB = 1024
+_INCOMING_SIZE_LIMIT_MIN_KB = 512
+_INCOMING_SIZE_LIMIT_MAX_KB = 131072
+
+
+def _bounded_incoming_message_size_limit_kb(limit_kb: Any) -> int:
+    """Normalize an incoming packed-message limit in KB. None or invalid input
+    yields the 1024 KB default; valid integers clamp to 512..131072 KB."""
+    if limit_kb is None:
+        return _INCOMING_SIZE_LIMIT_DEFAULT_KB
+    try:
+        value = int(limit_kb)
+    except (TypeError, ValueError, OverflowError):
+        return _INCOMING_SIZE_LIMIT_DEFAULT_KB
+    return max(_INCOMING_SIZE_LIMIT_MIN_KB, min(value, _INCOMING_SIZE_LIMIT_MAX_KB))
+
+
 def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
     """Set LXMRouter.delivery_per_transfer_limit in KB.
 
@@ -2780,7 +2940,7 @@ def set_incoming_message_size_limit_kb(limit_kb: int) -> dict[str, Any]:
         router = _state["router"]
         if router is None:
             return {"ok": False, "reason": "no-router"}
-        bounded = max(512, min(int(limit_kb), 131072))
+        bounded = _bounded_incoming_message_size_limit_kb(limit_kb)
         try:
             router.delivery_per_transfer_limit = bounded
         except Exception as e:
