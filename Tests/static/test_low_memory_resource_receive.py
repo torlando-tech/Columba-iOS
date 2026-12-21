@@ -1,5 +1,6 @@
 """Pinned wheel regression: low-memory incoming resource receive must not
-stage ciphertext in a companion `.ct` file.
+stage ciphertext in a companion `.ct` file, and completed segments must release
+their streaming state immediately.
 
 The previous implementation wrote every part to a random-access ciphertext
 file and then re-read contiguous parts for streaming decryption. That second
@@ -8,6 +9,12 @@ pushed the iOS Network Extension receive peak to ~47 MB (near its 50 MB jetsam
 ceiling) and killed background 10 MB attachment transfers. The fix buffers
 out-of-order parts in a bounded in-memory reorder map (at most one receive
 window) and feeds contiguous parts directly to TokenStreamDecryptor.
+
+Completed segment Resources remain in LXMRouter tracking until periodic
+cleanup. Retaining their BZ2 decompressor state accumulated multi-megabyte
+native block buffers per compressed segment, again hitting the jetsam limit
+mid-transfer, so assembly and cleanup must drop decryptor/decompressor,
+hashmap, hash/proof and received-bitmap state.
 """
 
 import hashlib
@@ -183,12 +190,81 @@ class LowMemoryResourceReceivePinTests(unittest.TestCase):
                 self.assertEqual(received, [(payload_size, expected_digest)])
                 self.assertFalse(os.path.exists(incoming.storagepath + ".ct"))
                 self.assertFalse(os.path.exists(incoming.storagepath))
+                self.assertIsNone(incoming.low_memory_decomp)
+                self.assertIsNone(incoming.low_memory_decryptor)
+                self.assertIsNone(incoming.low_memory_hashmap)
+                self.assertIsNone(incoming.low_memory_received)
+                self.assertIsNone(incoming.low_memory_hash)
+                self.assertIsNone(incoming.low_memory_proof)
                 self.assertLess(
                     peak - baseline,
                     1_048_576,
                     "low-memory receive must not materialize the packed payload",
                 )
             finally:
+                Resource.LOW_MEMORY_MODE = previous_mode
+                if previous_resourcepath is None:
+                    delattr(RNS.Reticulum, "resourcepath")
+                else:
+                    RNS.Reticulum.resourcepath = previous_resourcepath
+
+    def test_low_memory_compressed_intermediate_segment_releases_streaming_state(self):
+        import RNS
+        from RNS.Cryptography.Token import Token
+        from RNS.Link import Link
+        from RNS.Resource import Resource, ResourceAdvertisement
+
+        segment_payload = b"compressible segment payload " * 40000
+        token = Token(os.urandom(32))
+        link = StubLink(token, Resource, Link)
+
+        with tempfile.TemporaryDirectory(prefix="low-memory-pin-") as directory:
+            previous_mode = Resource.LOW_MEMORY_MODE
+            previous_resourcepath = getattr(RNS.Reticulum, "resourcepath", None)
+            Resource.LOW_MEMORY_MODE = True
+            RNS.Reticulum.resourcepath = directory
+            FakePacket.sent = []
+            outgoing = None
+            try:
+                with patch.object(RNS, "Packet", FakePacket):
+                    outgoing = Resource(segment_payload, link, advertise=False, auto_compress=True)
+                self.assertTrue(outgoing.compressed)
+                advertisement = ResourceAdvertisement(outgoing).pack()
+                advertisement_packet = SimpleNamespace(plaintext=advertisement, link=link)
+                with patch.object(RNS, "Packet", FakePacket), \
+                     patch.object(RNS.Transport, "cache", lambda *args, **kwargs: None), \
+                     patch.object(Resource, "watchdog_job", lambda self: None):
+                    incoming = Resource.accept(advertisement_packet, callback=None)
+                self.assertIsNotNone(incoming)
+                self.assertTrue(incoming.low_memory)
+                self.assertIsNotNone(incoming.low_memory_decomp)
+                self.assertEqual(incoming.segment_index, 1)
+                self.assertEqual(incoming.total_segments, 2)
+
+                incoming.request_next = lambda: None
+                incoming.hashmap_update(0, outgoing.hashmap)
+                incoming.outstanding_parts = incoming.total_parts
+                incoming.assembly_lock = True
+                for idx in reversed(range(len(outgoing.parts))):
+                    part = outgoing.parts[idx]
+                    incoming.receive_part(SimpleNamespace(data=part.data, raw=part.data))
+                with patch.object(RNS, "Packet", FakePacket), \
+                     patch.object(RNS.Transport, "cache", lambda *args, **kwargs: None):
+                    incoming.assemble()
+
+                self.assertEqual(incoming.status, Resource.COMPLETE)
+                self.assertTrue(os.path.isfile(incoming.storagepath))
+                self.assertIsNone(incoming.low_memory_decomp)
+                self.assertIsNone(incoming.low_memory_decryptor)
+                self.assertIsNone(incoming.low_memory_hashmap)
+                self.assertIsNone(incoming.low_memory_received)
+                self.assertIsNone(incoming.low_memory_hash)
+                self.assertIsNone(incoming.low_memory_proof)
+            finally:
+                input_file = getattr(outgoing, "input_file", None)
+                if input_file is not None:
+                    try: input_file.close()
+                    except Exception: pass
                 Resource.LOW_MEMORY_MODE = previous_mode
                 if previous_resourcepath is None:
                     delattr(RNS.Reticulum, "resourcepath")
