@@ -253,14 +253,18 @@ class RnsBridgePersistenceTest(unittest.TestCase):
 
 
 class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
-    """P1 #1 (ne-python-architecture-review): the foreground backend must not
-    enter NE-only durable mode.
+    """P1 #1 (ne-python-architecture-review): the Python API default start()
+    must not enter durable mode.
 
-    `start()` currently calls `_set_inbox_path` unconditionally, which flips
-    `_durable_mode = True`. The foreground (in-process) host runs Python in the
-    app process with a process-local config dir and no `NodeInboundReplay`, so
-    forcing durable mode there can lose inbound or bypass field/UI processing.
-    Persistence must be an explicit opt-in (the NE passes it; foreground does not).
+    `start()` takes an explicit `host_persistence` opt-in and defaults to
+    "in_process", so callers that do not opt in must leave `_durable_mode` off.
+    This is the Python API default for standalone in-process callers, not the
+    iOS app's foreground hosting path: app foreground and background commands
+    both dispatch through the shared `PythonNodeEngine`, use the shared
+    App-Group config directory and pass `host_persistence: "ne"`; the app also
+    starts `NodeInboundReplay` without checking the hosting mode. Persistence
+    must remain explicit: the NE and shared app engine pass it, while the
+    Python API default leaves it off.
 
     These tests drive the real `start()` through its persistence-wiring section:
     the stubbed `RNS.Reticulum` raises a sentinel, which `start`'s `finally`
@@ -358,7 +362,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             )
         self.assertFalse(
             ns["_durable_mode"],
-            "default (shipping) start must NOT enter NE-only durable mode",
+            "default Python API start must NOT enter durable mode",
         )
         self.assertIsNone(
             ns["_inbox_path"],

@@ -3220,10 +3220,15 @@ def start(
         # (mirrored into the AppGroup suite by the app, passed in by the NE)
         # filters inbound before persisting. Idempotent across restarts.
         #
-        # This is an EXPLICIT opt-in: the foreground (in-process) host runs Python
-        # in the app process with a process-local config dir and does not run
-        # NodeInboundReplay, so it must keep the established in-process inbound
-        # path and leave `_durable_mode` off. Default is "in_process".
+        # This is an EXPLICIT opt-in at the Python API boundary: callers that
+        # omit `host_persistence` (default "in_process") keep the established
+        # in-process inbound path and leave `_durable_mode` off. The iOS app
+        # does not use that default: both hosting modes dispatch through the
+        # shared `PythonNodeEngine`, use the shared App-Group config directory,
+        # and pass `host_persistence: "ne"`; the app also starts
+        # `NodeInboundReplay` without checking the hosting mode. Only standalone
+        # Python API callers running a non-app in-process node should rely on
+        # durable mode staying off.
         if host_persistence == "ne":
             _set_inbox_path(os.path.join(config_dir, "ne-inbox.db"))
             _set_grdb_store(

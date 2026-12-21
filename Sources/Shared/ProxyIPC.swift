@@ -714,10 +714,12 @@ public struct ProxyEvent: Codable, Sendable, Equatable {
     /// enough - the delivery hash derives from the full public-key blob).
     public let publicKeyHex: String?
     /// Durable-inbox cursor `seq` (architecture review Spec #5). Present on every
-    /// event drained in background-hosting durable mode (the NE's `drain_inbox` returns each
-    /// unacked row with its `seq`); the app acks the highest `seq` in a batch via
-    /// `.ackInbox` so unacked rows survive a lost reply / app death. Absent on the
-    /// in-process foreground path and on non-durable events.
+    /// event drained from the durable inbox: both iOS hosting modes pass
+    /// `host_persistence: "ne"` through the shared `PythonNodeEngine`, so the
+    /// foreground and background drains both return `seq`; the app acks the
+    /// highest `seq` in a batch via `.ackInbox` so unacked rows survive a lost
+    /// reply / app death. Absent only on non-durable Python API paths that do not
+    /// opt into `host_persistence: "ne"`.
     public let seq: Int?
     /// Router health probe (diagnostic build, kind "health"): outbound
     /// messages still in the LXMF router's pending queue + seconds since the

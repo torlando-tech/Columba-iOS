@@ -84,10 +84,10 @@ struct SettingsView: View {
                         // Network
                         networkCard(vm)
 
-                        // Reticulum Network — the background-hosting in-NE RNS runtime.
-                        // Manually start/stop it; defaults to enabled on app launch.
-                        // Foreground-only hosting uses the in-app engine and hides
-                        // this card.
+                        // Reticulum Network — hosting status and mode chooser.
+                        // Visible in both modes: foreground-only hosting keeps this
+                        // card's mode chooser, but hides the tunnel status and
+                        // Start/Stop controls.
                         reticulumNetworkCard()
 
                         // Delivery & Retrieval
@@ -662,9 +662,10 @@ struct SettingsView: View {
 
     // MARK: - Background Transport Card
     //
-    // Background hosting owns the Network Extension and its tunnel lifecycle.
-    // The card is shown only when `appServices.tunnelManager` is wired;
-    // foreground-only hosting runs without a Network Extension.
+    // The card is shown whenever `appServices.tunnelManager` is wired; both
+    // hosting modes create it (foreground startup wires it for VPN teardown).
+    // Foreground-only hosting keeps the mode chooser but hides tunnel status
+    // and Start/Stop controls.
 
     @ViewBuilder
     private func reticulumNetworkCard() -> some View {
