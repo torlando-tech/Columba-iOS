@@ -21,6 +21,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import tracemalloc
@@ -279,6 +280,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         "_ne_diag_path", "_diag_append", "_table_census", "_census_line",
         "_MEMORY_LIMITS", "_MEMORY_LIMITS_DISABLED_ENV",
         "_CENSUS_EVERY_SECONDS", "_CENSUS_STARTED", "_DIAG_PATH",
+        "_cleanup_resource_staging",
         "_cleanup_ingress_retry_store", "_ingress_retry_path",
         "_ingress_retry_sidecar_dir", "_ne_wire_directory",
         "_ne_wire_filename", "_ne_wire_path",
@@ -1480,6 +1482,51 @@ class RnsBridgeNEImportHazardTest(unittest.TestCase):
             else:
                 continue
             self.assertNotIn("uuid", modules)
+
+
+class ResourceStagingCleanupTests(unittest.TestCase):
+    """A killed NE leaves partial incoming resource files under
+    `storage/resources` (including legacy `.ct`/`.meta` companions). Startup
+    must remove every file there before RNS starts new transfers, without
+    touching sibling storage directories."""
+
+    def _load_cleanup(self):
+        tree = ast.parse(BRIDGE.read_text())
+        node = next(
+            n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "_cleanup_resource_staging"
+        )
+        ns = {
+            "os": os,
+            "RNS": types.SimpleNamespace(
+                log=lambda *args, **kwargs: None,
+                LOG_DEBUG=0,
+                LOG_WARNING=0,
+            ),
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(BRIDGE), "exec"), ns)
+        return ns["_cleanup_resource_staging"]
+
+    def test_startup_cleanup_removes_orphaned_resource_files_only(self):
+        cleanup = self._load_cleanup()
+        with tempfile.TemporaryDirectory() as root:
+            resources = Path(root) / "storage" / "resources"
+            identities = Path(root) / "storage" / "identities"
+            resources.mkdir(parents=True)
+            identities.mkdir(parents=True)
+            for name in (
+                "a" * 64,
+                ("b" * 64) + ".ct",
+                ("c" * 64) + ".meta",
+                "partial.tmp",
+            ):
+                (resources / name).write_bytes(b"partial transfer")
+            kept = identities / "identity.bin"
+            kept.write_bytes(b"identity")
+            cleanup(root)
+            self.assertEqual(list(resources.iterdir()), [])
+            self.assertEqual(kept.read_bytes(), b"identity")
+            cleanup(os.path.join(root, "missing"))
 
 
 if __name__ == "__main__":
