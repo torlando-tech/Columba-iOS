@@ -11,7 +11,7 @@
 //  This is what makes the three preferred implementations interchangeable:
 //    1. Python RNS  (official reference; the first engine, embedded CPython in the NE)
 //    2. Reticulum-Go (https://github.com/Quad4-Software/Reticulum-Go)
-//    3. microReticulum (the C++ engine the existing Model B NE already runs)
+//    3. microReticulum (the C++ engine from the earlier Network Extension prototype)
 //  Each is a `NodeEngine` conformance; the store, command ledger, canonical
 //  digest, and control framing are all shared and engine-independent.
 //

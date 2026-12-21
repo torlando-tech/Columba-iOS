@@ -3,8 +3,8 @@
 
 warn <<~MESSAGE
   support/enable-nomadnet-release.rb is retired because legacy configuration
-  variants are no longer part of the Columba project.
-  Configure the explicit ColumbaModelBApp target through the Columba-ModelB
-  scheme and reconcile target ownership with support/isolate-modelb-targets.rb.
+  variants are no longer part of the Columba project. Use the single ColumbaApp
+  target and Columba scheme; reconcile with:
+    ruby support/configure-unified-hosting.rb
 MESSAGE
 exit 1

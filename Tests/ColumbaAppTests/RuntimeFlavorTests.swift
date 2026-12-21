@@ -2,8 +2,8 @@
 //  RuntimeFlavorTests.swift
 //  ColumbaAppTests
 //
-//  Compile-time contract tests for the mutually exclusive shipping-Python and
-//  experimental-Model-B app targets.
+//  Compatibility-named contract tests for the unified ColumbaApp target and
+//  its background and foreground hosting modes.
 //
 
 import XCTest

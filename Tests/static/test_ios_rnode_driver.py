@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for the ctypes side of the shipping iOS RNode bridge."""
+"""Behavioral tests for the ctypes side of the iOS RNode bridge."""
 
 import ctypes
 import importlib.util

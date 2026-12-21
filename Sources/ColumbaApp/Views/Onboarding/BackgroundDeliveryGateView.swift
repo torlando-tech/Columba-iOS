@@ -8,7 +8,7 @@
 //  BackgroundDeliveryGateView.swift
 //  ColumbaApp
 //
-//  First-launch gate for Model B (Network Extension). The NE owns the Reticulum/
+//  First-launch gate for background hosting (Network Extension). The NE owns the Reticulum/
 //  LXMF node, so the app cannot send or receive until its on-device VPN tunnel is
 //  installed + running. iOS requires an explicit user approval for a VPN
 //  configuration, so we present this deliberate step (instead of silently triggering

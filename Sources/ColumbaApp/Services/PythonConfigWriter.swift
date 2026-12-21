@@ -200,7 +200,7 @@ enum PythonConfigWriter {
             lines.append("    ble_power_preset = balanced")
         case .rnode(let cfg):
             // Loaded from <configDir>/interfaces/IOSRNodeInterface.py. Python
-            // owns KISS/RNode framing; IOSRNodeDriver calls the shipping app's
+            // owns KISS/RNode framing; IOSRNodeDriver calls the host's
             // PythonRNodeBLEBridge C ABI, which owns the native CoreBluetooth/NUS transport.
             lines.append("    type = IOSRNodeInterface")
             lines.append("    connection_mode = ble")

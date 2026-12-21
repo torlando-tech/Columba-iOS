@@ -3,7 +3,7 @@
 //  ColumbaApp
 //
 //  Owns iOS BackgroundTasks scheduling and the cold-launch handoff for
-//  propagation-node synchronization in the shipping embedded-Python app.
+//  propagation-node synchronization in the foreground embedded-Python app.
 //
 //  Two system task kinds trigger the SAME sync workflow:
 //  - BGAppRefreshTask (fetch mode): short refresh opportunities, typically

@@ -481,7 +481,7 @@ public final class SettingsViewModel {
     /// `App.init()` so the defaults exist before any reader runs. Registration is
     /// idempotent and process-wide. (ports #57 dc1024b)
     ///
-    /// (Background notifications under Model B are posted by the Network Extension,
+    /// (Background notifications under background hosting are posted by the Network Extension,
     /// which gates only on system authorization — not this default — so it is
     /// unaffected; this fixes the in-app/foreground path and is correct hygiene.)
     static func registerLocalDefaults() {
@@ -795,7 +795,7 @@ public final class SettingsViewModel {
             } else {
                 propManager.stopPeriodicSync()
             }
-            // Persist + (Model B) republish the seam so interval/periodic edits reach
+            // Persist + (background hosting) republish the seam so interval/periodic edits reach
             // the NE — including an interval-only change or disabling periodic sync,
             // which the start/stop calls above don't push on their own.
             await propManager.savePreferences()

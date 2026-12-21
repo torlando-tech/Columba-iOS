@@ -123,10 +123,10 @@ struct InterfaceManagementScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // Shown when there are staged interface changes awaiting Apply.
-                // All builds stage edits (a user may batch several changes) and
-                // apply them in one shot: Model B rewrites the shared config and
-                // restarts the in-NE Python RNS node once; Python hot-adds /
-                // hot-removes the delta on a running Transport.
+                // Both hosting modes stage edits (a user may batch several changes) and
+                // apply them in one shot: background hosting rewrites the shared config
+                // and restarts the in-NE Python RNS node once; foreground hosting
+                // hot-adds / hot-removes the delta on a running Transport.
                 if viewModel.requiresExplicitApply,
                    viewModel.hasPendingChanges || viewModel.isApplyingChanges {
                     Button {

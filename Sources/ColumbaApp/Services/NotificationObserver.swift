@@ -12,7 +12,7 @@ import RNSAPI
 
 /// Observer for Darwin notifications from the Network Extension.
 ///
-/// Under Model B the NE owns delivery + the BLE/interface state and PUSHES these
+/// Under background hosting the NE owns delivery + the BLE/interface state and PUSHES these
 /// signals on change; the app reacts (fetch once) instead of polling. Two channels:
 ///  - `newMessageNotification` → inbound LXMF / delivery proof landed.
 ///  - `networkStateChangedNotification` → BLE/interface state changed (peer
@@ -35,7 +35,7 @@ public final class NotificationObserver: @unchecked Sendable {
     /// refresh once on change instead of polling the NE on a timer.
     public static let networkStateChangedInApp = Notification.Name("network.columba.networkStateChanged.inapp")
 
-    /// Posted by the NE (Model B) as a propagation sync advances. The snapshot
+    /// Posted by the NE (background hosting) as a propagation sync advances. The snapshot
     /// (`PropagationSyncStateSnapshot`) rides the App-Group, since Darwin carries no
     /// payload.
     public static let propagationSyncStateChangedNotification =
@@ -70,7 +70,7 @@ public final class NotificationObserver: @unchecked Sendable {
                 self_.callback?()
                 // Bridge the cross-process Darwin signal to the in-process
                 // `messageReceivedNotification` the rest of the UI observes (the open
-                // thread's `MessagingViewModel`, message views). Under Model B the NE
+                // thread's `MessagingViewModel`, message views). In background hosting the NE
                 // delivers inbound LXMF + receives delivery proofs and posts ONLY this
                 // Darwin notification — the app-local `IncomingMessageHandler` never
                 // fires — so without this re-post an open conversation never reloads
@@ -104,7 +104,7 @@ public final class NotificationObserver: @unchecked Sendable {
             .deliverImmediately
         )
 
-        // Propagation sync-state channel (Model B) → bridge to
+        // Propagation sync-state channel (background hosting) → bridge to
         // `propagationSyncStateChangedInApp`. `PropagationNodeManager` reads the
         // App-Group snapshot in response and updates its `syncState` for the sheet.
         CFNotificationCenterAddObserver(

@@ -5,8 +5,8 @@
 //  Manages the Network Extension (NEPacketTunnelProvider) lifecycle.
 //  Handles loading, starting, stopping, and sending messages to the extension.
 //
-//  Compiled only into the experimental Model B app, whose configurations also
-//  carry the Network Extension capability and entitlement.
+//  Part of the single ColumbaApp target; its configurations carry the Network
+//  Extension capability and entitlement for background hosting.
 //
 
 
@@ -391,7 +391,7 @@ public final class TunnelManager: @unchecked Sendable {
         }
     }
 
-    /// Track A5b — Model B IPC transport for `ProxyRnsBackend`.
+    /// Track A5b — proxy IPC transport for `ProxyRnsBackend`.
     ///
     /// Send a `ProxyRequest` envelope (already magic+version-framed by
     /// `ProxyIPC.encodeRequest`) to the extension and await its `ProxyResponse`

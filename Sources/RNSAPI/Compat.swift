@@ -2278,7 +2278,7 @@ public enum SignalQuality: String, Equatable, Sendable {
     /// bucket. Thresholds borrowed from the BLEDevicePickerSheet indicator
     /// (60/75/90 dBm steps). This is the single source of truth for the
     /// mapping, shared by every target that surfaces a per-peer signal
-    /// indicator (the app `AppServices` and the Model B proxy `ProxyRnsBackend`)
+    /// indicator (the app `AppServices` and the proxy `ProxyRnsBackend`)
     /// so the buckets can't drift between them.
     public static func quality(forRssi rssi: Int?) -> SignalQuality {
         guard let rssi else { return .unknown }

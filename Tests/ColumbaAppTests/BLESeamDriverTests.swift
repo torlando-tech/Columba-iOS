@@ -1,7 +1,7 @@
 import XCTest
 @testable import ColumbaApp
 
-/// Tests for the Model B BLE seam wire (`BLEDriverSeamMessage`) + the BLE
+/// Tests for the background-hosting BLE seam wire (`BLEDriverSeamMessage`) + the BLE
 /// interface gate. The wire is the foundation of the cross-process radio
 /// bridge: the NE's Python driver issues `columba_ble_*` commands that the NE
 /// forwarder encodes app-bound, and the app's `SwiftBLEBridge` events are

@@ -3,7 +3,7 @@
 //  RNSAPI
 //
 //  LXMF protocol field IDs Columba reads or writes — the single source of truth
-//  for both backends (Python-flavor + Swift-native) and the UI. Mirrors Android
+//  for all backends (embedded Python + Swift-native) and the UI. Mirrors Android
 //  Columba's `rns-api/util/LxmfFields.kt` so the two platforms stay in sync.
 //
 //  Numeric values are the upstream LXMF spec (`LXMF/LXMF.py`). Only fields

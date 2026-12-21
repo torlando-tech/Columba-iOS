@@ -65,7 +65,7 @@ its absence.
 
 ## Pull-request CI
 
-`.github/workflows/tests.yml` installs the already-built shipping simulator app
+`.github/workflows/tests.yml` installs the already-built `Columba` simulator app
 and runs every flow in the loop order above on each pull request targeting
 `main`. A failed landmark or readiness assertion fails the required test job.
 Screenshots and Maestro diagnostics are uploaded as the `ui-screenshots`

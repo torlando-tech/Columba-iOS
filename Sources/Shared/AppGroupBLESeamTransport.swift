@@ -2,11 +2,11 @@
 //  AppGroupBLESeamTransport.swift
 //  Shared
 //
-//  Production `BLESeamTransport` for the Model B BLE seam. Rides two dedicated
-//  App-Group `SharedFrameQueue`s (so the BLE control/data stream never intermixes
-//  with the radio-frame a2e/e2a queues), each woken by its own
-//  Darwin notification — the same proven file-lock + notify mechanism the rest of
-//  Model B uses.
+//  Cross-process `BLESeamTransport` retained for seam-wire unit tests. Rides two
+//  dedicated App-Group `SharedFrameQueue`s (so the BLE control/data stream never
+//  intermixes with the radio-frame a2e/e2a queues), each woken by its own Darwin
+//  notification — the same file-lock + notify mechanism the other App-Group
+//  seams use.
 //
 //      role .networkExtension :  send → bleSeamN2A (notify N2A) ; inbound ← bleSeamA2N (observe A2N)
 //      role .app              :  send → bleSeamA2N (notify A2N) ; inbound ← bleSeamN2A (observe N2A)

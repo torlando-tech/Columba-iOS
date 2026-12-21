@@ -673,8 +673,8 @@ public final class AppServices {
     private var rnodeConnectWatchdog: Task<Void, Never>?
 
     /// The RNode Settings badge is driven by the NE's authoritative `ne-rnode` status.
-    /// In Model B the CoreBluetooth RNode radio runs in the Network Extension (compiled
-    /// into the NE target), so the NE's `online`/`status_reason` IS the source of truth -
+    /// In background hosting the CoreBluetooth RNode radio runs in the Network Extension
+    /// (compiled into the NE target), so the NE's `online`/`status_reason` IS the source of truth -
     /// there is no app-side BLE link to proxy from. Read by the VM status loop
     /// (`refreshNEBackedStatus` / `neRNodeStatus`).
     public static let rnodeBadgeFromNE = true
@@ -750,7 +750,7 @@ public final class AppServices {
     /// async operation that captured a backend reference detect that the
     /// backend was torn down / replaced while it was suspended, so it does not
     /// apply changes through a stale handle. (Always-compiled: the re-adopt /
-    /// start-failure sites are shared by both runtime flavors.)
+    /// start-failure sites are shared by both hosting modes.)
     private var backendGeneration = 0
 
     /// Generation-bound retain on the process-global activity monitor. Each
@@ -813,8 +813,8 @@ public final class AppServices {
     }
 
     /// The bound backend downcast to the Python impl — for Python-only wiring
-    /// (BLE callback bridge and diagnose_* deep links). This API is compiled
-    /// only into shipping because Model B does not own the concrete Python source.
+    /// (BLE callback bridge and diagnose_* deep links). This API exists in the
+    /// unified app target because background hosting shares the same embedded Python source.
 
     /// What the active backend supports — drives UI capability gating. `.unknown`
     /// (everything unsupported) until a backend is bound; re-evaluated via
@@ -880,7 +880,7 @@ public final class AppServices {
     //      state (via the Python `adopted_count`) and re-adopt on the first
     //      carrier change (NWPathMonitor).
     //
-    // Both are Python-backend-only: the Model B node runs in the NE, which
+    // Both apply only to foreground hosting: the NE node in background hosting
     // already owns its socket lifecycle and does not use this path.
 
     /// Last interface snapshot key we logged, so the poll only logs
@@ -1124,7 +1124,7 @@ public final class AppServices {
 
     /// File path for the GRDB-backed canonical LXMF store (`lxmf-swift.db`).
     ///
-    /// Under Model B this store lives in the SHARED App-Group container so the app
+    /// The canonical store lives in the SHARED App-Group container so the app
     /// and the Network Extension converge on ONE store, computed via the shared
     /// `AppGroupPaths` helper (the single source of truth both sides delegate to —
     /// see `AppGroupPaths.swift`). The layout is
@@ -1166,7 +1166,7 @@ public final class AppServices {
     /// One-time migration of the canonical LXMF GRDB store from the legacy
     /// process-local Application Support path to the SHARED App-Group container, so
     /// an existing install's message history carries over when the store relocates
-    /// for Model B (A2). Idempotent and guarded by a `SharedDefaults` flag.
+    /// to the shared App-Group container (A2). Idempotent and guarded by a `SharedDefaults` flag.
     ///
     /// Behavior: if the flag is unset AND the OLD process-local `lxmf-swift.db`
     /// exists AND the NEW App-Group `lxmf-swift.db` does NOT exist, copy all three
@@ -1272,7 +1272,7 @@ public final class AppServices {
     /// 2. File-based storage (fallback for unsigned builds)
     /// 3. Creates new identity and saves it
     ///
-    /// Model B: make the active identity reachable by the in-NE node, regardless of
+    /// Background hosting: make the active identity reachable by the in-NE node, regardless of
     /// which init path established it. Resolve the shared keychain group (the app
     /// runs unlocked, so its probe works), share it via the App Group (the NE can't
     /// reliably probe while locked), and persist the identity into that shared group
@@ -1294,7 +1294,7 @@ public final class AppServices {
 
     /// - Returns: The loaded or newly created identity
     private static func loadOrCreateIdentity() -> Identity {
-        // Shared group so the Network Extension reads the SAME identity (Model B).
+        // Shared group so the Network Extension reads the SAME identity (background hosting).
         // nil on unsigned/simulator builds → falls back to the app's default group.
         let group = sharedKeychainAccessGroup()
         DiagLog.log("[IDENTITY] shared keychain group resolved=\(group != nil)")
@@ -1491,7 +1491,7 @@ public final class AppServices {
         //     UI reads the same messages. Keyed by the raw identity hash (the
         //     same `identity.hexHash` startPythonBackend derives configDir from).
         //     The store now lives in the shared App-Group container so the app and
-        //     the NE converge on ONE store (Model B / A2); migrate any pre-existing
+        //     the NE converge on ONE store (A2); migrate any pre-existing
         //     process-local store over BEFORE opening it.
         Self.migrateLXMFDatabaseToAppGroupIfNeeded(identityHashHex: newIdentity.hexHash)
         let grdbPath = Self.grdbDatabaseFilePath(for: newIdentity.hexHash)
@@ -1561,7 +1561,7 @@ public final class AppServices {
         //     (triggered by onInterfaceAdded) can send the telephony announce.
         DiagLog.log("[INIT] Step 7b: creating CallManager")
         let cm = CallManager()
-        // Model B: resolve the NE proxy backend's RnsTelephony facet lazily
+        // Background hosting: resolve the NE proxy backend's RnsTelephony facet lazily
         // (it may not be assigned until startPythonBackend, and
         // restartPythonBackend reassigns it).
         let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
@@ -1702,7 +1702,7 @@ public final class AppServices {
         await tunnel.load()
     }
 
-    /// Onboarding's in-flow "Enable Background Delivery" step (Model B). Shares the
+    /// Onboarding's in-flow "Enable Background Delivery" step (background hosting). Shares the
     /// active identity into the NE-readable keychain, brings the VPN tunnel up (the
     /// iOS "Allow" prompt fires here), and persists approval so the post-onboarding
     /// init takes the silent-reconnect path (no second gate). Returns whether the
@@ -1942,7 +1942,7 @@ public final class AppServices {
         SharedDefaults.suite.set(UserDefaults.standard.bool(forKey: "block_unknown_senders"), forKey: "block_unknown_senders")
 
 
-        // Model B: `backend` is the thin-client proxy; `backend.start()` round-trips to
+        // Background hosting: `backend` is the thin-client proxy; `backend.start()` round-trips to
         // the NE node over the VPN tunnel session, so the tunnel MUST be connected first.
         // A fresh install has no VPN config at all — without this, start() would spin
         // ~30×8s on a dead session (the "stuck on Connecting to network… for minutes"
@@ -2240,8 +2240,8 @@ public final class AppServices {
         // Headless tunnel bring-up for the in-NE Python RNS work. Bypasses the
         // BackgroundDeliveryGate (which needs a manual tap) so the NE process can
         // be booted + exercised via `devicectl ... --payload-url`. DEBUG only, and
-        // Model B only (the tunnel + startTunnelForTest/tunnelManager symbols are
-        // MODEL_B-compile-guarded, so the shipping build cannot reference them).
+        // Background hosting only (the tunnel + startTunnelForTest/tunnelManager
+        // symbols exist in the unified app; foreground hosting never wires them).
         #if DEBUG
         addPythonObserver("ColumbaTestStartTunnel") { [weak self] _ in
             guard let self else { return }
@@ -2563,7 +2563,7 @@ public final class AppServices {
         // Consume a cold-launch test-node-send deep link that arrived before the
         // observer above was registered (startPythonBackend runs at init-complete,
         // after the OS delivers a launch-time --payload-url). Consume-once.
-        // Model B + DEBUG only: drainNodeSendProbe drives the MODEL_B tunnel seam.
+        // Background hosting + DEBUG only: drainNodeSendProbe drives the NE tunnel seam.
         #if DEBUG
         await drainNodeSendProbe()
         #endif
@@ -2572,7 +2572,7 @@ public final class AppServices {
     #if DEBUG
     /// Drive the node-contract control channel once (stage in the shared store,
     /// hello + admit over the app->NE transport) and log the committed
-    /// disposition. DEBUG-only test seam, Model B only (uses the MODEL_B
+    /// disposition. DEBUG-only test seam, background hosting only (uses the
     /// `tunnelManager` to reach the NE's node over the app->NE proxy).
     private func runNodeSendProbe(to: String, content: String) async {
         guard let tunnel = tunnelManager else {
@@ -2685,16 +2685,16 @@ public final class AppServices {
         if snapshotKey != lastInterfaceSnapshotKey {
             DiagLog.log("[RNS] interfaces=\(snapshotKey)")
             lastInterfaceSnapshotKey = snapshotKey
-            // Model B: the NE-owned interface badges (RNode / BLE / per-relay TCP) are
+            // Background hosting: the NE-owned interface badges (RNode / BLE / per-relay TCP) are
             // EVENT-DRIVEN - InterfaceManagementViewModel.refreshNEBackedStatus runs
             // only on networkStateChangedInApp, never on a timer. A bare RNS interface
             // online-flip (e.g. the RNode finishing its KISS handshake) posts no push on
             // its own, so the badge would stay stale ("connecting") even though this
             // snapshot already reports the interface online. Post on every real
-            // online-state change so the badge re-fetches. Gated to Model B: Model A
-            // drives its badges straight off the Compat stubs / native registry this same
-            // call updates, and adding a push there would recreate the ~10/s app<->NE IPC
-            // flood the event-driven design removed.
+            // online-state change so the badge re-fetches. Gated to background hosting:
+            // foreground hosting drives its badges straight off the Compat stubs / native
+            // registry this same call updates, and adding a push there would recreate the
+            // ~10/s app<->NE IPC flood the event-driven design removed.
 
                 NotificationObserver.postNetworkStateChanged()
 
@@ -2860,7 +2860,7 @@ public final class AppServices {
                     ble.online = status.online
                 }
             case .rnode:
-                // RNode now runs through the Model B seam on the Swift backend
+                // RNode now runs through the background-hosting seam
                 // (UI state applied via applyRNodeLinkState). The Python backend
                 // no longer has an RNode interface, so this status mirror is inert
                 // there — kept for switch exhaustiveness + parity with Auto/BLE.
@@ -2904,8 +2904,8 @@ public final class AppServices {
     /// assuming success: a change that is only persisted (and needs a relaunch)
     /// or a failed config write / restart must not be reported as applied.
     public enum InterfaceApplyOutcome: Equatable {
-        /// The change is LIVE on the running node now (Model B: the NE node
-        /// restarted and re-read the fresh config; Python: hot add/remove ran).
+        /// The change is LIVE on the running node now (background hosting: the NE node
+        /// restarted and re-read the fresh config; foreground: hot add/remove ran).
         case applied
         /// The change is persisted to disk but NOT live on the running node; it
         /// takes effect on the next clean relaunch. (No running backend, or a
@@ -2914,7 +2914,7 @@ public final class AppServices {
         /// The config could not be written to disk, so the node still reads the
         /// stale config. The edit did NOT take effect.
         case configWriteFailed
-        /// The config was written but the node restart (Model B) threw - the
+        /// The config was written but the node restart (background hosting) threw - the
         /// stack is down and the change is not live.
         case restartFailed
     }
@@ -3082,7 +3082,7 @@ public final class AppServices {
             try configText.write(to: configFile, atomically: true, encoding: .utf8)
             DiagLog.log("[RNS] wrote config (\(configText.count) bytes, \(interfaces.count) interfaces)")
 
-            // Model B: the NE reads config from the shared App-Group dir, not the
+            // Background hosting: the NE reads config from the shared App-Group dir, not the
             // private app dir. Without this write the NE would re-read the stale
             // shared config on .start and ignore the new interfaces.
             if let identityHashHex = SharedDefaults.suite.string(forKey: "rnsConfigIdentityHashHex"),
@@ -3127,11 +3127,11 @@ public final class AppServices {
     }
 
     private func applyInterfaceChangesUnlocked() async -> InterfaceApplyOutcome {
-        // Both flavors now use the shared hot path: rewrite the shared config,
+        // Both hosting modes now use the shared hot path: rewrite the shared config,
         // diff the desired vs live set, and hot-attach/detach via the backend
-        // (in-process Python or NE proxy). Model B additionally syncs the BLE
-        // radio/seam before the hot ops and falls back to a full NE restart if
-        // any hot op misses. The in-process Python flavor has no restart fallback
+        // (foreground in-process or NE proxy). Background hosting additionally syncs
+        // the BLE radio/seam before the hot ops and falls back to a full NE restart
+        // if any hot op misses. Foreground hosting has no restart fallback
         // (its hot ops are the primary path).
         //
         // RNS 1.5.5's public attach_interface/detach_interface API makes this
@@ -3160,7 +3160,7 @@ public final class AppServices {
             return .persistedRequiresRelaunch
         }
 
-        // Model B: bring the app-side CoreBluetooth radio + seam up (or down) to
+        // Background hosting: bring the app-side CoreBluetooth radio + seam up (or down) to
         // match the new interface set BEFORE the hot ops: the NE's Python BLEInterface
         // drives the radio over that seam, so the seam must be
         // listening first. A runtime BLE-interface enable would otherwise leave the
@@ -3177,7 +3177,7 @@ public final class AppServices {
 
         DiagLog.log("[RNS-HOT] applyInterfaceChanges: +\(added.count) -\(removed.count) ~\(changed.count)")
 
-        // Track whether every hot op actually went live (Model B uses this to
+        // Track whether every hot op actually went live (background hosting uses this to
         // decide whether to fall back to a full NE restart) AND build the
         // accurate post-op live set. We NEVER write `pythonInterfaceEntities =
         // freshById` optimistically: that would claim a failed attach is already
@@ -3279,11 +3279,11 @@ public final class AppServices {
     /// Hot-add one interface to the running Python stack and seed its Swift
     /// status mirror. Assumes the config file already contains the section
     /// (callers run `writePythonConfig` first). Returns whether the backend op
-    /// actually attached the interface live (Model B's fallback uses this to
-    /// decide whether to restart the node; the Python flavor ignores it).
+    /// actually attached the interface live (background hosting's fallback uses this to
+    /// decide whether to restart the node; the foreground path ignores it).
     ///
     /// The Swift-side status mirror (app-local TCP/Auto/BLE/RNode singletons) is
-    /// Python-flavor only: under Model B the NE owns the interfaces and the app
+    /// foreground-only: in background hosting the NE owns the interfaces and the app
     /// renders them from the NE's status push, so no app-local object is created.
     @MainActor
     private func hotAddInterface(_ entity: InterfaceEntity, backend: any RnsBackend) async -> Bool {
@@ -3301,8 +3301,8 @@ public final class AppServices {
 
     /// Hot-remove one interface from the running Python stack and tear down its
     /// Swift status mirror. Returns whether the backend op actually detached the
-    /// interface live (Model B's fallback uses this; the Python flavor ignores it).
-    /// The Swift-side teardown is Python-flavor only (see `hotAddInterface`).
+    /// interface live (background hosting's fallback uses this; the foreground path
+    /// ignores it). The Swift-side teardown is foreground-only (see `hotAddInterface`).
     @MainActor
     private func hotRemoveInterface(_ entity: InterfaceEntity, backend: any RnsBackend) async -> Bool {
         let section = PythonConfigWriter.sectionName(for: entity)
@@ -3639,7 +3639,7 @@ public final class AppServices {
             )
 
             // Stamp the announced display name onto an EXISTING conversation
-            // that still lacks one. Under Model B the NE persists an inbound
+            // that still lacks one. In background hosting the NE persists an inbound
             // message — creating the conversation row with a nil display name —
             // BEFORE this announce is heard, and the app's inbound-side name
             // backfill (IncomingMessageHandler) never runs in that path, so the
@@ -3792,10 +3792,10 @@ public final class AppServices {
                 userInfo: [
                     "linkId": linkId,
                     "identityHashHex": identityHashHex,
-                    // The caller's 64-byte public key (hex) so the Model B voice
+                    // The caller's 64-byte public key (hex) so the background-hosting voice
                     // transport can compute the <identity>.lxmf.delivery contact
                     // hash. Absent (not in userInfo) when the backend couldn't
-                    // provide it (Model A in-process path).
+                    // provide it (foreground in-process path).
                     "publicKeyHex": publicKeyHex,
                 ]
             )
@@ -3857,7 +3857,7 @@ public final class AppServices {
         // launch path uses THIS 3-arg overload, not the 1-arg one.
         self.lastTcpServerAddress = tcpServerAddress
         self.localIdentityHashHex = localIdentityHash.map { String(format: "%02x", $0) }.joined()
-        // Model B: make this identity reachable by the in-NE node. This overload
+        // Background hosting: make this identity reachable by the in-NE node. This overload
         // receives the identity pre-loaded (multi-identity path) and never calls
         // loadOrCreateIdentity, so do the NE-sharing here.
         Self.shareIdentityForModelB(identity)
@@ -3900,7 +3900,7 @@ public final class AppServices {
         // 4b. Open the GRDB canonical store the Swift/NE backend writes (keyed
         //     by the same identity hash startPythonBackend uses for configDir),
         //     so the UI reads the same messages. Store lives in the shared
-        //     App-Group container (Model B / A2); migrate any pre-existing
+        //     App-Group container (A2); migrate any pre-existing
         //     process-local store over BEFORE opening it.
         Self.migrateLXMFDatabaseToAppGroupIfNeeded(identityHashHex: identityHash)
         let grdbPath = Self.grdbDatabaseFilePath(for: identityHash)
@@ -3963,11 +3963,11 @@ public final class AppServices {
         #if os(iOS)
         DiagLog.log("[INIT2] Step 7b: creating CallManager")
         let cm = CallManager()
-        // Model B: the NE proxy backend is created by startPythonBackend AFTER
-        // this step, so hand the transport a lazy provider that resolves the
+        // Background hosting: the NE proxy backend is created by startPythonBackend
+        // AFTER this step, so hand the transport a lazy provider that resolves the
         // live `RnsTelephony` facet at call time (it also survives
-        // restartPythonBackend reassigning `self.backend`). Model A builds its
-        // in-process transport from `transport` and ignores this.
+        // restartPythonBackend reassigning `self.backend`). Foreground hosting builds
+        // its in-process transport from `transport` and ignores this.
         let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
             await MainActor.run { self?.backend?.telephony }
         }
@@ -4088,9 +4088,9 @@ public final class AppServices {
     /// Re-assert tunnel mode over the app-side TCP interfaces after a VPN
     /// status change.
     ///
-    /// Model B note: under this flavor the app holds NO live RNS runtime - the
+    /// Background hosting note: in this mode the app holds NO live RNS runtime - the
     /// NE's embedded-Python node owns every transport. The app-side
-    /// `tcpInterfaces` dictionary is never populated in Model B (interface
+    /// `tcpInterfaces` dictionary is never populated in background hosting (interface
     /// hot-add goes through `backend.addInterface` -> the NE, not the local
     /// `connectTCPInterface`), so the loop below is effectively a no-op. This
     /// method is retained so the VPN status callback has a stable, guarded hook
@@ -4102,7 +4102,7 @@ public final class AppServices {
 
         // In tunnel mode each app-side TCP stub would hand its outbound frames to
         // `tunnel.sendFrame`; the AutoInterface is deliberately not part of this
-        // loop. (ports #57 d3719c2 fix #3) Under the current Model B topology the
+        // loop. (ports #57 d3719c2 fix #3) Under the current background-hosting topology the
         // NE runs the AutoInterface itself (it reads the same shared RNS config
         // the app writes), so there is no app-side Auto socket to bridge or keep
         // local - this log line's "Auto stays local" is historical wording, not a
@@ -4504,7 +4504,7 @@ public final class AppServices {
     /// without a separate deploy step.
     ///
     /// `configDirs` may include both the app-local dir and the App-Group shared
-    /// dir (Model B): the NE's Python engine reads the shared dir, so the
+    /// dir (background hosting): the NE's Python engine reads the shared dir, so the
     /// `IOSBLEInterface.py`/`IOSBLEDriver.py` must land there too or RNS can't
     /// `exec()` them.
     ///
@@ -4642,7 +4642,7 @@ public final class AppServices {
 
     /// Start an RNode BLE interface with the given radio configuration.
     ///
-    /// Starts the Model B App-Group RNode seam with the given radio configuration.
+    /// Starts the background-hosting App-Group RNode seam with the given radio configuration.
     /// The Python runtime keeps this shared API available but publishes a failed
     /// UI state and throws; it does not create a tunnel or restore the historical stack.
     ///
@@ -4657,7 +4657,7 @@ public final class AppServices {
     }
 
     private func startRNodeInterfaceUnlocked(config rnodeConfig: RNodeConfig, name: String) async throws {
-        // Model B: the RNode protocol stack AND the CoreBluetooth NUS radio both run in
+        // Background hosting: the RNode protocol stack AND the CoreBluetooth NUS radio both run in
         // the Network Extension's embedded Python RNS node (the radio is compiled into
         // the NE target and resolves the `columba_rnode_session_*` C-ABI in-process).
         // The app hosts NO RNode radio here. It persists the radio config for the NE
@@ -4763,7 +4763,7 @@ public final class AppServices {
         }
 
         // 4b. GRDB canonical store (matches the Swift/NE backend path). Store lives
-        //     in the shared App-Group container (Model B / A2); migrate any
+        //     in the shared App-Group container (A2); migrate any
         //     pre-existing process-local store over BEFORE opening it.
         if messageRepository == nil {
             Self.migrateLXMFDatabaseToAppGroupIfNeeded(identityHashHex: existingIdentity.hexHash)
@@ -4832,9 +4832,9 @@ public final class AppServices {
         #if os(iOS)
         if callManager == nil, let identity = self.identity, let transport = self.transport, let pt = pathTable, let db = database {
             let cm = CallManager()
-            // Model B: resolve the NE proxy backend's RnsTelephony facet lazily
+            // Background hosting: resolve the NE proxy backend's RnsTelephony facet lazily
             // (it may not be assigned until startPythonBackend, and
-            // restartPythonBackend reassigns it). Model A ignores the provider
+            // restartPythonBackend reassigns it). Foreground hosting ignores the provider
             // and builds its in-process transport from `transport`.
             let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
                 await MainActor.run { self?.backend?.telephony }
@@ -5308,7 +5308,7 @@ public final class AppServices {
         }
     }
 
-    /// NE-authoritative status for the single Model B RNode interface. In Model B the
+    /// NE-authoritative status for the single background-hosting RNode interface. In background hosting the
     /// CoreBluetooth RNode radio runs in the Network Extension, so the NE's `online` /
     /// `status_reason` for the RNode interface IS the badge source of truth. The
     /// interface is matched by the SAME section name the config writer emits for the

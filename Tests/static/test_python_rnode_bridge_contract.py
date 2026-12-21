@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shipping Python-runtime RNode native bridge contracts."""
+"""Python-runtime RNode native bridge contracts."""
 
 from pathlib import Path
 import re

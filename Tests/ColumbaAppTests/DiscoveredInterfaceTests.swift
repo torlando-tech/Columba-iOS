@@ -172,7 +172,7 @@ final class DiscoveredInterfaceTests: XCTestCase {
 
     /// Let the VM's init-spawned load task settle.
     ///
-    /// NOTE: in the hosted ColumbaAppTests flavor `COLUMBA_RUNTIME_PYTHON` is
+    /// NOTE: in the hosted ColumbaAppTests environment `COLUMBA_RUNTIME_PYTHON` is
     /// defined but no Python backend is ever started, so `loadAsync()` finds
     /// no snapshot and leaves the LIVE indicator (`isDiscoveryEnabled`) at its
     /// default, but it STILL runs `loadSettings()` (issue #193 / Greptile P1
@@ -291,7 +291,7 @@ final class DiscoveredInterfaceTests: XCTestCase {
     }
 
     /// The explicit apply intent persists the pending values and attempts the
-    /// in-process restart. In the hosted ModelB test flavor the Python backend
+    /// in-process restart. In hosted ColumbaAppTests the Python backend
     /// was never started, so `restartPythonBackend()` returns false — proving
     /// the failure path: the values ARE persisted (for a future real restart)
     /// but the pending flag STAYS set for a retry and an error is surfaced,
@@ -318,7 +318,7 @@ final class DiscoveredInterfaceTests: XCTestCase {
 
         await vm.applyDiscoverySettings()
         // Poll until the (synchronous) apply work settles: isRestarting back
-        // to false and an error surfaced (ModelB restart returns false).
+        // to false and an error surfaced (hosted backend restart returns false).
         for _ in 0..<200 where vm.isRestarting || vm.errorMessage == nil {
             await Task.yield()
         }
@@ -337,7 +337,7 @@ final class DiscoveredInterfaceTests: XCTestCase {
     }
 
     /// Issue #193 / Greptile P1 #3: when the backend snapshot is unavailable
-    /// (no Python backend started in the hosted flavor, or a failed restart),
+    /// (no Python backend started in hosted ColumbaAppTests, or a failed restart),
     /// the PERSISTED discovery settings must STILL load into the pending
     /// controls — the old code early-returned before `loadSettings()`, so the
     /// screen showed default `false`/`0` and a recovery edit could clobber the
@@ -356,7 +356,7 @@ final class DiscoveredInterfaceTests: XCTestCase {
             settings: SettingsRepository()
         )
         // Drive the real (no-snapshot) load path deterministically. In the
-        // hosted flavor `pythonBackend` is nil, so `discovery()` returns nil
+        // hosted ColumbaAppTests `pythonBackend` is nil, so `discovery()` returns nil
         // and `loadAsync()` runs the backend-unavailable branch.
         await vm.loadAsync()
 

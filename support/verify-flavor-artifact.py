@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Verify reciprocal runtime isolation in a built Columba application.
+"""Verify built Columba application products for unified hosting or legacy artifacts.
 
-The shipping binary's Model B marker check inspects exported/defined Mach-O
-symbols with ``nm`` rather than broad binary strings. Debug Mach-O files retain
-source paths and string literals, so scanning every byte for Swift type names
-would produce false failures without proving that the declarations are linked.
-The checker combines this symbol check with product layout and framework load
-commands; existing source-membership static contracts provide the source-graph
-proof. Model B's positive graph proof is its exact embedded extension plus
-NetworkExtension load commands in both host and extension.
+The unified verifier inspects exported/defined Mach-O symbols with ``nm`` rather
+than broad binary strings. Debug Mach-O files retain source paths and string
+literals, so scanning every byte for Swift type names would produce false
+failures without proving that the declarations are linked. The checker combines
+symbol checks with product layout and framework load commands; existing
+source-membership static contracts provide the source-graph proof. Unified
+hosting's positive graph proof is its exact embedded extension plus
+NetworkExtension load commands in both hosts.
 
-Unsigned simulator products are supported only through an explicit verifier
-option. Device products must be signed. If an artifact has a _CodeSignature
-directory, effective entitlements become mandatory and are read with codesign.
+Legacy ``shipping`` and ``modelb`` modes remain for inspecting historical
+artifacts; ``unified`` checks the single ColumbaApp product with both host
+payloads. Unsigned simulator products are supported only through an explicit
+verifier option. Device products must be signed. If an artifact has a
+_CodeSignature directory, effective entitlements become mandatory and are read
+with codesign.
 """
 
 import argparse
@@ -71,7 +74,7 @@ EXTENSION_PRINCIPAL_CLASS = "ColumbaNetworkExtension.PacketTunnelProvider"
 
 
 class VerificationError(RuntimeError):
-    """An artifact violates or cannot prove the requested flavor contract."""
+    """An artifact violates or cannot prove the requested verification contract."""
 
 
 def _default_run(command: Sequence[str], **kwargs):
@@ -516,10 +519,10 @@ def _verify_modelb(
         raise VerificationError("Model B host does not link NetworkExtension.framework")
     if NETWORK_EXTENSION_LOAD not in extension_libraries:
         raise VerificationError("Model B extension does not link NetworkExtension.framework")
-    # Model B architecture: the app process is UI-only and the NE hosts the
-    # Python RNS runtime. So the host app must NOT link Python.framework (it
-    # would mean the Python stack leaked into the UI process), while the
-    # extension MUST link it (that is how the in-NE runtime is wired up).
+    # Unified hosting has one shared read-only Python payload: the host app links
+    # Python.framework for foreground hosting and the extension links it for
+    # background hosting. The legacy background-hosting verification mode still
+    # rejects Python.framework in the UI-only host app.
     if not unified and PYTHON_LOAD in libraries:
         raise VerificationError("Model B host app links forbidden Python.framework")
     if PYTHON_LOAD not in extension_libraries:
@@ -624,7 +627,7 @@ def verify_artifact(
     allow_empty_simulator_entitlements: bool = False,
     allow_unsigned_simulator: bool = False,
 ) -> None:
-    """Verify *app_path* as ``shipping`` or ``modelb``; raise on uncertainty."""
+    """Verify *app_path* as ``unified`` or legacy ``shipping``/``modelb``; raise on uncertainty."""
     if flavor not in ("unified", "shipping", "modelb"):
         raise VerificationError("unsupported flavor: {}".format(flavor))
     app = Path(app_path)

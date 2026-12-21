@@ -11,7 +11,7 @@
 //  and microReticulum all sit behind `NodeEngine`. This owner is engine-agnostic
 //  - it knows nothing about RNS - and is the SAME code whether the engine is a
 //  fake (tests), embedded CPython+RNS (the first engine), or the C++ microRNS
-//  node the existing Model B NE already runs.
+//  node from the earlier Network Extension prototype.
 //
 //  Admission/execution split (contract 6.5, 6.6):
 //    - `admit` commits the DURABLE disposition (accepted/rejected) in one

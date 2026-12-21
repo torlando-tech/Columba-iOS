@@ -7,7 +7,7 @@ final class NodeHostObservers: @unchecked Sendable {
     func start() { lock.lock(); defer { lock.unlock() }; startInboundBannerObserver(); startBlockSendersObserver() }
     func stop() { lock.lock(); defer { lock.unlock() }; stopInboundBannerObserver(); stopBlockSendersObserver() }
     deinit { stop() }
-    // MARK: - Inbound banner (Model B)
+    // MARK: - Inbound banner (background hosting)
 
     /// Darwin observer token for the NE-published inbound-banner ping. The NE's
     /// Python RNS writes a small `inbound-banner.json` into the shared per-identity

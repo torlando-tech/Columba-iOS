@@ -3,7 +3,7 @@
 BUG #1 was: a peer's chat thread showed **empty** when opened via the Contacts
 → Network tab path (Network announce row → NodeDetails → "Start Chat"), while
 the same thread rendered correctly when opened via the Chats tab. It was first
-seen on-device while Model B bring-up was degraded, and narrowed to a view/nav
+seen on-device while background-hosting bring-up was degraded, and narrowed to a view/nav
 issue (cross-process reads were proven fresh, so not a read-path bug).
 
 Why both paths *should* render identically — the static case:

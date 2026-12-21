@@ -3,7 +3,7 @@
 //  Columba Shared
 //
 //  Single source of truth for the App-Group-shared on-disk paths the app and the
-//  Network Extension MUST agree on (Model B). Before this file existed, the two
+//  Network Extension MUST agree on (both hosting modes). Before this file existed, the two
 //  processes each computed the canonical LXMF store path independently - the app
 //  in `AppServices.grdbDatabaseFilePath(for:)`, the NE via the same App-Group
 //  layout - and any drift in
@@ -125,7 +125,7 @@ public enum AppGroupPaths {
 
     /// The App-Group-shared RNS **config** directory for `identityHashHex`.
     ///
-    /// Model B: the Reticulum runtime lives in the Network Extension, but the RNS
+    /// Background hosting: the Reticulum runtime lives in the Network Extension, but the RNS
     /// `config` file (interface list, transport mode, discovery) is derived by the
     /// app from the user's `InterfaceEntity` records. The app writes it here - a
     /// SHARED path both processes can reach - and the NE's in-NE Python RNS engine

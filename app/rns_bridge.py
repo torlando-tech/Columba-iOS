@@ -482,10 +482,10 @@ def _put(kind: str, **payload: Any) -> None:
     payload["kind"] = kind
     payload["t"] = time.time()
     if _durable_mode:
-        # Model B (NE): inbound is handled DIRECTLY at the delivery callback
+        # Background hosting (NE): inbound is handled DIRECTLY at the delivery callback
         # (persisted to the shared GRDB store + banner + `newMessage` ping), so it
         # is NOT enqueued here - the app reads it from the store via
-        # `ModelBInboundReplay`. Every other event kind (announce / delivery /
+        # `NodeInboundReplay`. Every other event kind (announce / delivery /
         # state / link) is appended to the durable shared inbox + the app drains it
         # on the ping (immediately while open) or on launch / foreground (catch-up),
         # feeding the `backend.events` stream (path table, proof checkmarks, ...).
@@ -511,7 +511,7 @@ def _put(kind: str, **payload: Any) -> None:
 
 # ── Shared durable inbox (NE → app event bus, cross-process) ──
 #
-# The NE owns RNS in-process (Model B); the app can't observe delivery directly.
+# The NE owns RNS in-process in background hosting; the app can't observe delivery directly.
 # Instead of the app polling the NE over IPC, the NE durably appends each event
 # to this shared App-Group SQLite store and posts a Darwin notification. The app
 # drains the store in response to the ping (or on launch / foreground) and feeds
@@ -530,7 +530,7 @@ _inbox_lock = threading.Lock()
 # The Darwin notification name the app's ProxyRnsBackend / NotificationObserver
 # observe (must match `network.columba.newMessage` in NotificationObserver.swift).
 _DARWIN_NEW_MESSAGE = "network.columba.newMessage"
-# Durable mode is on only for the NE (Model B): events go to the shared inbox and
+# Durable mode is used only for the NE in background hosting: events go to the shared inbox and
 # the Darwin ping is posted. The in-process backend (Python runtime) leaves this
 # off and keeps the in-memory `_events` queue.
 _durable_mode = False
@@ -994,13 +994,13 @@ def ack_inbox(max_seq: int) -> bool:
             return False
 
 
-# ── Shared GRDB message store (NE → app, Model B) ──
+# ── Shared GRDB message store (NE → app, background hosting) ──
 #
 # The NE owns LXMF delivery in-process. On each inbound message it persists the
 # row DIRECTLY into the shared App-Group GRDB store (`lxmf-swift.db`, the same
 # file the app's UI reads via `LXMFSwift.LXMFDatabase`), mirroring the exact
 # write `LXMFSwift.MessageRecord(from:)` + `LXMFDatabase.updateConversationForMessage`
-# perform. The app's `ModelBInboundReplay` then scans this store on the Darwin
+# perform. The app's `NodeInboundReplay` then scans this store on the Darwin
 # `newMessage` ping (immediately while the app is open) and on start (catch-up
 # for anything delivered while suspended / before launch), running the field
 # side channels. This is the durable "shared db" the NE writes and the app
@@ -1154,7 +1154,7 @@ def _ingress_retry_loop(generation: int) -> None:
         # (or missing) file makes this a no-op and we just sleep.
         if _has_pending_ingress():
             # Issue 3: projecting retained mail alone is not enough - the app's
-            # Chats list and ModelBInboundReplay only re-scan the store when they
+            # Chats list and NodeInboundReplay only re-scan the store when they
             # see the `newMessage` ping. A normal inbound delivery posts it (line
             # ~1535), but a recovery here (a message retained while the store was
             # unavailable, projected now that the app launched and created the
@@ -2526,11 +2526,11 @@ def _delivery_callback(message: "LXMF.LXMessage") -> None:
     # payload. `receiving_interface`/`receiving_hops` resolution lives in
     # `_receiving_interface`; the metric extraction lives in `_signal_metrics`.
     rssi, snr = _signal_metrics(_receiving_interface(message))
-    # Model B (NE, durable mode): the NE owns LXMF delivery, so persist the inbound
+    # Background hosting (NE, durable mode): the NE owns LXMF delivery, so persist the inbound
     # row DIRECTLY into the shared App-Group GRDB store the app's UI reads, post the
     # user-facing banner (the NE posts it so it shows even when the app is
     # suspended/terminated - the NE process keeps running), and post the `newMessage`
-    # ping so the app's `ModelBInboundReplay` scans the store (immediately while
+    # ping so the app's `NodeInboundReplay` scans the store (immediately while
     # open, catch-up on start). The `block_unknown_senders` privacy filter is
     # applied BEFORE persisting (the app can't drop a row it never sees). In-process
     # backend (non-durable) leaves the legacy `_put("inbound")` path intact.
@@ -2567,7 +2567,7 @@ def _delivery_callback(message: "LXMF.LXMessage") -> None:
         # the generic "New message" and spam the user while location is shared.
         # The GRDB write above + the newMessage ping below still run, so the
         # location persists and maps on the peer's screen; only the banner is
-        # suppressed. (The app's ModelBInboundReplay runs with
+        # suppressed. (The app's NodeInboundReplay runs with
         # suppressUserNotifications, so this NE banner is the only notification.)
         if not _is_telemetry_only_inbound(message):
             _publish_inbound_banner(message)
@@ -3239,21 +3239,26 @@ def start(
         _DIAG_PATH.clear()
         _cleanup_resource_staging(config_dir)
 
-        # Durable NE-only persistence (Model B): the NE runs Python in a Network
+        # Durable NE-only persistence (background hosting): the NE runs Python in a Network
         # Extension process whose App-Group config dir is shared with the app, so
         # the app can't observe delivery directly. The NE points the durable inbox
         # at the shared per-identity dir (next to lxmf-swift.db) so the app can
         # drain it cross-process, and points the GRDB store the app's UI reads
         # (`lxmf-swift.db`, opened via `AppGroupPaths.lxmfDatabaseURL`) - inbound
         # is persisted there by `_delivery_callback` and scanned by the app's
-        # `ModelBInboundReplay`. The `block_unknown_senders` privacy toggle
+        # `NodeInboundReplay`. The `block_unknown_senders` privacy toggle
         # (mirrored into the AppGroup suite by the app, passed in by the NE)
         # filters inbound before persisting. Idempotent across restarts.
         #
-        # This is an EXPLICIT opt-in: the shipping (in-process) backend runs Python
-        # in the app process with a process-local config dir and no
-        # ModelBInboundReplay, so it must keep the established in-process inbound
-        # path and leave `_durable_mode` off. Default is "in_process".
+        # This is an EXPLICIT opt-in at the Python API boundary: callers that
+        # omit `host_persistence` (default "in_process") keep the established
+        # in-process inbound path and leave `_durable_mode` off. The iOS app
+        # does not use that default: both hosting modes dispatch through the
+        # shared `PythonNodeEngine`, use the shared App-Group config directory,
+        # and pass `host_persistence: "ne"`; the app also starts
+        # `NodeInboundReplay` without checking the hosting mode. Only standalone
+        # Python API callers running a non-app in-process node should rely on
+        # durable mode staying off.
         if host_persistence == "ne":
             _set_inbox_path(os.path.join(config_dir, "ne-inbox.db"))
             _set_grdb_store(
@@ -3728,7 +3733,7 @@ def _wire_link_callbacks(link: Any, link_id: int) -> None:
         try:
             # Carry the remote's 64-byte public key (X25519 || Ed25519) so the
             # app can compute the caller's <identity>.lxmf.delivery contact hash
-            # (the same way Model A's in-process transport gets the full
+            # (the same way the foreground in-process transport gets the full
             # Identity object). The identity hash alone is insufficient - the
             # delivery hash is derived from the full public-key blob.
             pub_key = ""
@@ -4570,7 +4575,7 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
 
         def _enqueue_propagated(m: "LXMF.LXMessage") -> None:
             # LXMRouter.fail_message invokes callbacks while process_outbound
-            # holds outbound_processing_lock in the shipping LXMF runtime. Run
+            # holds outbound_processing_lock in the embedded LXMF runtime. Run
             # requeue work after leaving that callback stack so handle_outbound
             # cannot wait on the lock owned by its own caller. Re-enter through
             # the bridge lock as an ordinary send would, and fail closed if a
@@ -4603,7 +4608,7 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                     # This RLock is the enqueue linearization boundary. Competing
                     # recipient proof either wins before this point and cancels,
                     # or waits until handle_outbound has accepted ownership. The
-                    # lock is reentrant because shipping LXMF can synchronously
+                    # lock is reentrant because the embedded LXMF runtime can synchronously
                     # invoke our callbacks from handle_outbound.
                     with callback_lock:
                         if callback_state["outcome"] is not None:
@@ -4873,17 +4878,15 @@ def _fetch_nomadnet_page_once(
 def nomadnet_fetch_op(dest_hash_hex: str, path: str,
                       timeout: float = 30.0,
                       form_fields: dict[str, str] | None = None) -> dict[str, Any]:
-    """Model B IPC wrapper around :func:`fetch_nomadnet_page`.
+    """IPC wrapper around :func:`fetch_nomadnet_page`.
 
-    The NE bridge (`NEPythonRuntime.callBridge`) serializes a Python op's return
-    with ``json.dumps``, which cannot carry a raw ``bytes`` value (it falls back
-    to a ``__repr__`` string and loses the page). So this wrapper runs the fetch
-    and base64-encodes the ``data`` bytes before returning, keeping the result
-    JSON-serializable. The NE Swift side (``NEPythonRNS.nomadnetFetch``) decodes
-    the base64 back to ``Data``. The in-process Model A path
-    (``PythonBridge.fetchNomadNetPage``) keeps calling :func:`fetch_nomadnet_page`
-    directly via the C-API, so this wrapper is additive and never changes the
-    bytes the working Model A path returns.
+    `PythonNodeRuntime.callBridge` serializes a Python op's return with
+    ``json.dumps``, which cannot carry a raw ``bytes`` value (it falls back to a
+    ``__repr__`` string and loses the page). So this wrapper runs the fetch and
+    base64-encodes the ``data`` bytes before returning, keeping the result
+    JSON-serializable. The Swift command dispatcher decodes the base64 back to
+    ``Data``. The foreground path uses ``NodeCommandDispatcher`` with the same
+    wrapper, so it never loses the page bytes either.
     """
     import base64
 
@@ -5145,7 +5148,7 @@ def discovery_json() -> str:
 
 def drain_events() -> list[dict[str, Any]]:
     """Return the pending events (oldest-first) and clear the store. In durable
-    mode (NE / Model B) it reads the shared inbox (set by `_set_inbox_path` in
+    mode (background hosting) it reads the shared inbox (set by `_set_inbox_path` in
     `start()`), so events survive an NE jetsam/restart and are caught up on the
     app's next drain (triggered by the Darwin ping or on foreground). Otherwise
     (in-process Python backend) it drains the in-memory queue as before."""
@@ -5224,11 +5227,12 @@ def _router_health() -> dict[str, Any] | None:
 # (`ios_ble_driver.IOSBLEDriver`) calls into.
 #
 # Direction matrix:
-#   Swift → Python (sync):     PythonBridge.invokeBLECallback / -BoolSync
-#                              looks up callables via `_ble_get_callback`
-#                              and calls them under the GIL.
-#   Python → Swift (sync):     Driver calls C-ABI shims exported by
-#                              SwiftBLEBridge via ctypes (wired in Phase 3).
+#   Swift → Python (sync):     `PythonNodeBLEBridge` (the host callback
+#                              invoker) calls `invoke_ble_callback`, or
+#                              looks up sync callables via `_ble_get_callback`,
+#                              under the embedded interpreter / GIL.
+#   Python → Swift (sync):     Driver calls C-ABI exports from SwiftBLEBridge
+#                              via ctypes (`BleNativeBindings.swift`).
 # ────────────────────────────────────────────────────────────────────
 
 _ble_callbacks: dict[str, Any] = {}
@@ -5266,21 +5270,21 @@ def set_ble_callback(slot: str, callable_: Any) -> None:
 
 
 def _ble_get_callback(slot: str) -> Any:
-    """Swift-called lookup. Returns the stored callable for `slot`, or None.
-    PythonBridge.invokeBLECallback uses this to fetch the PyObject*  ref then
-    calls it via `PyObject_CallObject`."""
+    """Swift-called lookup for synchronous BLE callbacks. Returns the stored
+    callable for `slot`, or None; the host callback invoker resolves it under
+    the embedded interpreter."""
     return _ble_callbacks.get(slot)
 
 
 def invoke_ble_callback(slot: str, address: str, extra: Any = None, **_kw: Any) -> None:
-    """Deliver a Model B BLE event into the driver's registered callback slot.
+    """Deliver a BLE event into the driver's registered callback slot.
 
-    The NE's `NEBLECABIBridge` (the `columba_ble_*` C-ABI forwarder) relays the
-    app's `SwiftBLEBridge` CoreBluetooth events over the App-Group seam and
-    calls this named function through the embedded interpreter (the NE's only
-    Swift→Python channel). We expand `address` + `extra` into the positional
-    args each driver raw-handler expects (see `IOSBLEDriver._raw_on_*`), so the
-    driver fires exactly as it does in the in-app (Model A) Python path.
+    The host callback invoker (`PythonNodeBLEBridge` in the NE, or the
+    foreground in-process invoker) calls this named function through the
+    embedded interpreter. We expand `address` + `extra` into the positional
+    args each driver raw-handler expects (see `IOSBLEDriver._raw_on_*`), so
+    the driver fires exactly as it does in the foreground in-process Python
+    path.
 
     `extra` is a JSON dict; byte fields ride as base64 strings (`identity_b64`,
     `data_b64`) so they survive the JSON serialization.

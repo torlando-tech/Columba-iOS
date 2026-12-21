@@ -90,8 +90,8 @@ public final class CallManager {
     // MARK: - Internal
 
     private var telephone: Telephone?
-    // The runtime's LXST transport: in-process Compat RNS (Model A) or the NE
-    // Python RNS over IPC (Model B). `CallManager` holds it as an existential so
+    // The runtime's LXST transport: in-process Compat RNS (foreground) or the NE
+    // Python RNS over IPC (background hosting). `CallManager` holds it as an existential so
     // its shared call logic compiles + runs identically under both runtimes.
     private var networkTransport: (any ColumbaLXSTTransport)?
     private var transport: ReticulumTransport?
@@ -106,7 +106,7 @@ public final class CallManager {
 
     // MARK: - Call history (issue #167)
 
-    /// History writer. Nil in Model B runtime / before AppServices wires it → all
+    /// History writer. Nil in background hosting runtime / before AppServices wires it → all
     /// history writes no-op (feature is additive, never blocks a call).
     ///
     /// Both CallManager and CallHistoryRepository live in the SAME ColumbaApp
@@ -164,7 +164,7 @@ public final class CallManager {
     /// here; a blank/absent hash is never valid for a stored record, so it is
     /// stored as an empty string rather than force-unwrapped (no crash).
     /// The write seeds the per-attempt ordered chain: a history write must
-    /// never block or fail a call, and a nil repository (Model B / pre-wiring)
+    /// never block or fail a call, and a nil repository (background hosting / pre-wiring)
     /// is a silent no-op.
     ///
     /// Refuses to start once the instance is shut down (`isShutDown`): a task
@@ -214,7 +214,7 @@ public final class CallManager {
     /// lifecycle order — in particular the terminal `recordEnd` always runs
     /// AFTER the `insertAttempt` row exists. The writes run detached from the
     /// caller (a history write must never block a call); a nil repository
-    /// (Model B / pre-wiring) is a silent no-op.
+    /// (background hosting / pre-wiring) is a silent no-op.
     private func enqueueHistoryWrite(_ body: @escaping @Sendable () async -> Void) {
         guard callHistoryRepository != nil else { return }
         #if os(iOS)
@@ -255,8 +255,8 @@ public final class CallManager {
         // Telephone on top of it. The transport owns identity,
         // telephony-destination registration, link lifecycle, encryption,
         // packetization, identify, and incoming-link detection. Only its
-        // CONSTRUCTION is runtime-specific: Model A drives the in-process Compat
-        // RNS; Model B drives the NE Python RNS over the IPC seam (the NE is
+        // CONSTRUCTION is runtime-specific: foreground hosting drives the in-process Compat
+        // RNS; background hosting drives the NE Python RNS over the IPC seam (the NE is
         // the sole Reticulum runtime; the app stays UI-only).
         let networkTransport: any ColumbaLXSTTransport
         guard let backendProvider else {

@@ -4,9 +4,9 @@
 //
 //  In-app sheet showing live LXMF propagation-sync progress, mirroring
 //  Columba-Android's `SyncStatusBottomSheet`. Driven by
-//  `PropagationNodeManager.syncState`; under Model B that state is fed by the NE's
-//  sync-state snapshots (the NE owns the router), under the python build by the
-//  in-process sync. Backend-agnostic — it just renders whatever `syncState` holds.
+//  `PropagationNodeManager.syncState`; in background hosting that state is fed by
+//  the NE's sync-state snapshots (the NE owns the router), in foreground hosting by
+//  the in-process sync. Backend-agnostic — it just renders whatever `syncState` holds.
 //
 
 import SwiftUI

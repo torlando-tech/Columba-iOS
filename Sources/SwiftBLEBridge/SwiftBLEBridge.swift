@@ -72,7 +72,7 @@ public final class SwiftBLEBridge: NSObject, @unchecked Sendable {
     private var peripheralManager: CBPeripheralManager?
 
     /// True when this bridge runs inside an app extension (a Network Extension
-    /// in Model B). `Bundle.main.bundlePath` ends in `.appex` for extensions.
+    /// in background hosting). `Bundle.main.bundlePath` ends in `.appex` for extensions.
     /// A per-target `#if` cannot express this: the SwiftBLEBridge package is
     /// compiled ONCE and linked into both the app and the NE, so the process
     /// kind is detected at runtime instead.
@@ -321,16 +321,16 @@ public final class SwiftBLEBridge: NSObject, @unchecked Sendable {
             // Python-coupled: SwiftBLEBridge routes `on_data_received` (and the
             // rest of the BleCallbackSlot callbacks) through `callbackInvoker`
             // into the embedded Python RNS stack (IOSBLEDriver.py /
-            // PythonBLECallbackBridge). On the SWIFT backend (Model B's target)
-            // there is NO native BLE delivery path yet, so a background BLE wake
+            // PythonNodeBLEBridge). On the native Swift transport there is NO
+            // native BLE delivery path yet, so a background BLE wake
             // only results in a *delivered + notified* message when the PYTHON
             // backend is the active one and is (re)started early enough in the
             // relaunch to re-install the callbackInvoker. Native-Swift BLE
             // delivery is a deliberate follow-on; until it lands, treat C8's wake
             // as Python-backend-only for end-to-end delivery. Scope is BLE-direct;
-            // RNode-over-iOS now runs Model B (radio hosted in the app via
-            // PythonRNodeBLEBridge with its own CBCentralManager, RNS in
-            // the Network Extension), outside this mesh restore-identifier scope.
+            // RNode-over-iOS runs in both hosting modes (the radio is hosted via
+            // PythonRNodeBLEBridge with its own CBCentralManager alongside RNS),
+            // outside this mesh restore-identifier scope.
             // ────────────────────────────────────────────────────────────────
             if self.centralManager == nil {
                 self.centralManager = CBCentralManager(

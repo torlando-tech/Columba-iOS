@@ -6,15 +6,15 @@ Mirrors `AndroidBLEDriver.py`:
     the Swift `SwiftBLEBridge` via ctypes-bound C-ABI shims compiled into
     the app binary (exported by `Sources/SwiftBLEBridge/BleNativeBindings.swift`).
   - Receives inbound events (`on_device_discovered` etc.) from Swift via the
-    Swift→Python callback registry in `rns_bridge` — Swift calls
-    `PythonBridge.invokeBLECallback(slot=..., args=...)` which looks up the
-    Python callable stored under that slot name.
+    `PythonNodeBLECallbackInvoker` → `rns_bridge.invoke_ble_callback(slot,
+    address, extra)` path, which resolves the Python callable stored under
+    that slot name.
   - Tracks per-peer identity ↔ address reunification so the upstream
     BLEInterface sees cross-platform MAC rotation as `on_address_changed`
     events rather than as new connections.
   - Synchronous `on_duplicate_identity_detected(addr, identity_bytes) -> bool`
-    is registered like the other callbacks; Swift uses
-    `invokeBLECallbackBoolSync` to fetch the result.
+    is registered like the other callbacks; the host callback invoker resolves
+    it through the same callback registry.
 """
 
 from __future__ import annotations

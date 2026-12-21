@@ -2,17 +2,12 @@
 //  BLEDriverSeam.swift
 //  Shared
 //
-//  The NE↔app marshaling for Model B BLE. The NE runs the Python RNS engine,
-//  which loads `IOSBLEInterface.py` → `IOSBLEDriver.py`. The driver calls
-//  `columba_ble_*` C-ABI symbols via `ctypes.CDLL(None)`. In the NE those
-//  symbols are implemented by `NEBLECABIBridge` (a thin forwarder that sends
-//  commands over this seam to the app). The app hosts `SwiftBLEBridge`
-//  (the real CoreBluetooth radio, the same singleton the shipping Python
-//  path uses).
-//
-//      NE:  IOSBLEDriver (Python) ──CDLL──▶ NEBLECABIBridge : columba_ble_*
-//                                                   │  (App-Group seam)
-//      app: SwiftBLEBridge (real CoreBluetooth) ◀── AppGroupBLEServer ─┘
+//  Legacy wire codec for the NE↔app BLE driver seam, retained for unit-test
+//  coverage. Production mesh BLE runs in-process in the selected host: the
+//  Python engine loads `IOSBLEInterface.py` → `IOSBLEDriver.py`, whose
+//  `columba_ble_*` calls reach `SwiftBLEBridge`'s exported C ABI directly, and
+//  `PythonNodeBLEBridge` wires `SwiftBLEBridge` callbacks into
+//  `rns_bridge.invoke_ble_callback` through the embedded interpreter.
 //
 //  This file defines the WIRE: a transport-agnostic message enum marshaling
 //  the `columba_ble_*` C-ABI command surface (NE→app) + the SwiftBLEBridge

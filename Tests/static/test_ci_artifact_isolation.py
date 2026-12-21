@@ -124,8 +124,8 @@ class ArtifactFixture:
                 b"\t@rpath/Python.framework/Python\n"
             )
             # The extension embeds the Python runtime payload (framework,
-            # standard library, wheel packages, bridge driver). The Model B
-            # verifier requires each of these to be present and non-empty, so
+            # standard library, wheel packages, bridge driver). The legacy
+            # background-hosting verifier requires each of these to be present and non-empty, so
             # the fixture builds the full payload rooted at the extension.
             framework = self.extension / "Frameworks/Python.framework"
             framework.mkdir(parents=True)
@@ -540,7 +540,7 @@ class ArtifactCheckerTests(unittest.TestCase):
             self.verify(fixture, "modelb")
 
     def test_modelb_rejects_missing_or_empty_embedded_python_payload(self):
-        # Review finding: the Model B check must not pass on a link alone. If
+        # Review finding: the legacy background-hosting check must not pass on a link alone. If
         # the extension is missing (or has an empty) framework binary,
         # standard library, wheel package, ble_reticulum, or bridge driver,
         # the in-NE Python node cannot run and the artifact must be rejected.

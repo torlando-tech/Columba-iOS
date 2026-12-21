@@ -23,8 +23,8 @@ drift, a lost dual-write, a lost retry rehydration, or an unregistered
      `retryMessage` passes `failedMessage.audioAttachment` into
      `sendMessage`.
   5. Every new `Sources/ColumbaApp/Voice/*.swift` file is registered in
-     `Columba.xcodeproj` (PBXFileReference + the two app targets' Sources
-     phases). An unregistered file compiles into nothing (hand-maintained
+     `Columba.xcodeproj` (PBXFileReference + the ColumbaApp target's Sources
+     phase). An unregistered file compiles into nothing (hand-maintained
      pbxproj, no folder sync), so disk presence is not build presence.
 """
 

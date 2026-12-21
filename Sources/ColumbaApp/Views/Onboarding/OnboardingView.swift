@@ -3,7 +3,7 @@
 //  OnboardingView.swift
 //  ColumbaApp
 //
-//  Top-level onboarding flow container (six Model B pages, five otherwise).
+//  Top-level onboarding flow container (six background-hosting pages, five foreground-hosting pages).
 //  Manual navigation only (no swipe), with page indicator dots and skip button.
 //
 

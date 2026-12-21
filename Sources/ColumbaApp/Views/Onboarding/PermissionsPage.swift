@@ -95,8 +95,9 @@ struct PermissionsPage: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 12)
 
-            // Bluetooth permission card — Model B runs the CoreBluetooth host in the
-            // app. Permission remains optional and is requested only when Enable is tapped.
+            // Bluetooth permission card — background hosting runs the CoreBluetooth host
+            // in the Network Extension (foreground host in the app). Permission remains
+            // optional and is requested only when Enable is tapped.
             HStack(spacing: 14) {
                 Image(systemName: "wave.3.right")
                     .font(.system(size: 24))

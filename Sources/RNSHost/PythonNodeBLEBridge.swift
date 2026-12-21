@@ -17,7 +17,7 @@
 //    1. `PythonNodeBridgeHook` - the single Swift->Python channel for this
 //       process. The NE calls the named `rns_bridge.invoke_ble_callback`
 //       function through the embedded interpreter, so the driver's registered
-//       callback slots fire exactly as they do in the in-app (Model A) path.
+//       callback slots fire exactly as they do in the foreground in-app path.
 //
 //    2. `PythonNodeBLECallbackInvoker` - the `BleCallbackInvoker` installed on
 //       `SwiftBLEBridge.shared`. It translates each `BleCallbackSlot` the radio

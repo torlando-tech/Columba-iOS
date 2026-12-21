@@ -8,8 +8,7 @@ import XCTest
 /// and no app-group container, so they're deterministic.
 ///
 /// The RNode radio now runs inside the Network Extension (the in-NE Python
-/// `IOSRNodeInterface`), so the app-side `ModelBRNodeService` /
-/// `AppGroupRNodeServer` / `AppGroupRNodeSeamTransport` seam files were removed
+/// `IOSRNodeInterface`), so the former app-side RNode service/seam files were removed
 /// as part of that move. The tests that drove those removed types (restore-
 /// identifier contract, empty-name guard, send-timeout watchdog) were dropped
 /// with them; the surviving seam surface (codec + frame queue) is what's
