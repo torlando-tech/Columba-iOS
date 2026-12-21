@@ -1560,6 +1560,32 @@ def _delete_retained_wire(fields: dict) -> None:
             pass
 
 
+def _cleanup_resource_staging(config_dir: str) -> None:
+    """Remove orphaned resource-transfer files before a fresh node starts.
+
+    Every file under `<config_dir>/storage/resources` belongs to an in-flight
+    incoming transfer and is unlinked when its callback completes or the
+    transfer is rejected. A jetsam kill or previous version leaves partial
+    payloads (and legacy `.ct`/`.meta` companions) that are unrecoverable, so
+    clear the directory before RNS starts new transfers. Best-effort; never
+    raises.
+    """
+    try:
+        resource_dir = os.path.join(config_dir, "storage", "resources")
+        if not os.path.isdir(resource_dir):
+            return
+        removed = 0
+        for name in os.listdir(resource_dir):
+            path = os.path.join(resource_dir, name)
+            if os.path.isfile(path):
+                os.unlink(path)
+                removed += 1
+        if removed:
+            RNS.log(f"rns_bridge: removed {removed} orphaned resource staging file(s)", RNS.LOG_DEBUG)
+    except Exception as e:  # noqa: BLE001
+        RNS.log(f"rns_bridge: resource staging cleanup failed: {e}", RNS.LOG_WARNING)
+
+
 def _cleanup_ingress_retry_store() -> None:
     """Reconcile the retained ingress queue and its sidecar files on startup.
 
@@ -2480,17 +2506,6 @@ def _delivery_callback(message: "LXMF.LXMessage") -> None:
         title = message.title_as_string()
     except Exception:
         title = ""
-    # Carry the inbound LXMF field map (telemetry / attachments / reactions /
-    # replies / icon / cease) to Swift as MessagePack-packed hex. Swift decodes
-    # it via LxmfFieldCodec → IncomingMessageHandler. Empty when there are no
-    # fields or packing fails (graceful — content/title still flow).
-    fields_hex = ""
-    try:
-        if getattr(message, "fields", None):
-            from RNS.vendor import umsgpack
-            fields_hex = umsgpack.packb(message.fields).hex()
-    except Exception:
-        fields_hex = ""
     src = message.source_hash.hex() if message.source_hash else ""
     # Preserve the canonical LXMF hash. Reactions identify their target by this
     # exact hash; synthesising a different app-local id makes peers receive the
@@ -2558,6 +2573,20 @@ def _delivery_callback(message: "LXMF.LXMessage") -> None:
             _publish_inbound_banner(message)
         _post_darwin(_DARWIN_NEW_MESSAGE)
         return
+    # Legacy in-process path only: carry the inbound LXMF field map (telemetry /
+    # attachments / reactions / replies / icon / cease) to Swift as
+    # MessagePack-packed hex. Swift decodes it via LxmfFieldCodec →
+    # IncomingMessageHandler. Empty when there are no fields or packing fails
+    # (graceful — content/title still flow). Durable mode persists the wire
+    # (or its ne-wire sidecar) directly and never reads fields_hex, so it must
+    # not pay a full field-map pack/hex pass in the memory-limited NE.
+    fields_hex = ""
+    try:
+        if getattr(message, "fields", None):
+            from RNS.vendor import umsgpack
+            fields_hex = umsgpack.packb(message.fields).hex()
+    except Exception:
+        fields_hex = ""
     _put(
         "inbound",
         source_hash=src,
@@ -3208,6 +3237,7 @@ def start(
         _state["config_dir"] = config_dir
         # A restart can key a different per-identity dir; re-resolve the diag log.
         _DIAG_PATH.clear()
+        _cleanup_resource_staging(config_dir)
 
         # Durable NE-only persistence (Model B): the NE runs Python in a Network
         # Extension process whose App-Group config dir is shared with the app, so
