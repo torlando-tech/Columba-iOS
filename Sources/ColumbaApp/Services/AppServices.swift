@@ -1711,7 +1711,7 @@ public final class AppServices {
     /// won't truly connect there).
     @discardableResult
     public func enableBackgroundDeliveryForOnboarding(identity: Identity) async -> Bool {
-        SharedDefaults.suite.set(NodeHostingMode.networkExtension.rawValue, forKey: NodeHostingMode.preferenceKey)
+        NodeHostingMode.saveSelection(.networkExtension)
         NodeHostingMode.activateSelection()
         Self.shareIdentityForModelB(identity)
         await ensureTunnelManager()
@@ -1767,7 +1767,7 @@ public final class AppServices {
     }
 
     func useForegroundHostingFromGate() {
-        SharedDefaults.suite.set(NodeHostingMode.foreground.rawValue, forKey: NodeHostingMode.preferenceKey)
+        NodeHostingMode.saveSelection(.foreground)
         NodeHostingMode.activateSelection()
         needsBackgroundDeliveryApproval = false
         backgroundDeliveryApprovalContinuation?.resume()

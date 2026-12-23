@@ -161,7 +161,7 @@ struct OnboardingView: View {
                             },
                             onBack: { viewModel.previousPage() },
                             onForeground: {
-                                SharedDefaults.suite.set(NodeHostingMode.foreground.rawValue, forKey: NodeHostingMode.preferenceKey)
+                                NodeHostingMode.saveSelection(.foreground)
                                 NodeHostingMode.activateSelection()
                                 viewModel.nextPage()
                             }

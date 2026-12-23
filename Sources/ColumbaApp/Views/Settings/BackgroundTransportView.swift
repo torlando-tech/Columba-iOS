@@ -23,7 +23,7 @@ struct BackgroundTransportView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: selectedHost) { _, mode in
-                        SharedDefaults.suite.set(mode.rawValue, forKey: NodeHostingMode.preferenceKey)
+                        NodeHostingMode.saveSelection(mode)
                     }
 
                     Text("Background hosting is recommended")

@@ -30,6 +30,7 @@
 		020 /* IdenticonGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F020 /* IdenticonGenerator.swift */; };
 		021 /* MapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F021 /* MapView.swift */; platformFilter = ios; };
 		022 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F022 /* Assets.xcassets */; };
+		SETR001 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = SETF001 /* Settings.bundle */; };
 		024 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = F024 /* AppServices.swift */; };
 		025 /* MessageRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = F025 /* MessageRepository.swift */; };
 		026 /* SettingsRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = F026 /* SettingsRepository.swift */; };
@@ -458,6 +459,7 @@
 		F021 /* MapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Map/MapView.swift; sourceTree = SOURCE_ROOT; };
 		F022 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F023 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		SETF001 /* Settings.bundle */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.plug-in; path = Settings.bundle; sourceTree = "<group>"; };
 		F024 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/AppServices.swift; sourceTree = SOURCE_ROOT; };
 		F025 /* MessageRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/MessageRepository.swift; sourceTree = SOURCE_ROOT; };
 		F026 /* SettingsRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/SettingsRepository.swift; sourceTree = SOURCE_ROOT; };
@@ -814,6 +816,7 @@
 				F022 /* Assets.xcassets */,
 				C01110CA1100000000000001 /* Localizable.xcstrings */,
 				F023 /* Info.plist */,
+				SETF001 /* Settings.bundle */,
 				F039 /* materialdesignicons.ttf */,
 				F075 /* ColumbaApp.entitlements */,
 				F0A5 /* ColumbaModelBApp.entitlements */,
@@ -1324,6 +1327,7 @@
 			files = (
 				022 /* Assets.xcassets in Resources */,
 				C01110CA1100000000000002 /* Localizable.xcstrings in Resources */,
+				SETR001 /* Settings.bundle in Resources */,
 				039 /* materialdesignicons.ttf in Resources */,
 				67079BBC2E8309A43DF576E5 /* app in Resources */,
 				DE9220E1D4ABF9A4C2CBA761 /* JetBrainsMono-Regular.ttf in Resources */,

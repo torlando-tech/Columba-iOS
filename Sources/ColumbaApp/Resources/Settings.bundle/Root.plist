@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Reticulum Hosting</string>
+			<key>FooterText</key>
+			<string>Changes take effect on the next Columba launch. Foreground Only disables Columba's VPN and stops background delivery.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Key</key>
+			<string>rnsHostingMode</string>
+			<key>Title</key>
+			<string>Hosting Mode</string>
+			<key>DefaultValue</key>
+			<string>networkExtension</string>
+			<key>Values</key>
+			<array>
+				<string>networkExtension</string>
+				<string>foreground</string>
+			</array>
+			<key>Titles</key>
+			<array>
+				<string>Background (recommended)</string>
+				<string>Foreground Only</string>
+			</array>
+			<key>ShortTitles</key>
+			<array>
+				<string>Background</string>
+				<string>Foreground Only</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

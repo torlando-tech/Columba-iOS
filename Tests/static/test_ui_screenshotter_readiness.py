@@ -103,7 +103,7 @@ class UIScreenshotterReadinessContractTests(unittest.TestCase):
         launch = app.split("private static let launchHostingMode")[1].split("// MARK: - Init")[0]
         self.assertIn("#if DEBUG && targetEnvironment(simulator)", launch)
         self.assertIn('arguments.contains("ui-screenshotter")', launch)
-        self.assertLess(launch.index("NodeHostingMode.foreground.rawValue"),
+        self.assertLess(launch.index("NodeHostingMode.saveSelection(.foreground)"),
                         launch.index("NodeHostingMode.activateSelection()"))
 
 
