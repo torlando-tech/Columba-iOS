@@ -26,6 +26,75 @@ class UnifiedHostingContracts(unittest.TestCase):
             result = subprocess.run([executable], check=True, capture_output=True, text=True)
             self.assertIn("Host contracts passed", result.stdout)
 
+    def test_settings_bundle_schema_and_strings_match_hosting_contract(self):
+        import plistlib
+        bundle = ROOT / "Sources/ColumbaApp/Resources/Settings.bundle"
+        with (bundle / "Root.plist").open("rb") as plist_file:
+            info = plistlib.load(plist_file)
+        self.assertEqual(info.get("StringsTable"), "Root")
+        specifiers = info["PreferenceSpecifiers"]
+        group = next(s for s in specifiers if s.get("Type") == "PSGroupSpecifier")
+        multi = next(s for s in specifiers if s.get("Type") == "PSMultiValueSpecifier")
+        hosting_source = (ROOT / "Sources/Shared/NodeHostingMode.swift").read_text()
+        self.assertIn(f'public static let preferenceKey = "{multi["Key"]}"', hosting_source)
+        self.assertEqual(multi["DefaultValue"], "networkExtension")
+        self.assertEqual(multi["Values"], ["networkExtension", "foreground"])
+        self.assertEqual(multi["Titles"], ["Background (recommended)", "Foreground Only"])
+        self.assertEqual(multi["ShortTitles"], ["Background", "Foreground Only"])
+        strings = (bundle / "en.lproj/Root.strings").read_text()
+        for key in [group["Title"], group["FooterText"], multi["Title"],
+                    *multi["Titles"], *multi["ShortTitles"]]:
+            self.assertIn(f'"{key}" = "{key}";', strings)
+
+    def test_open_hosting_picker_refreshes_when_app_becomes_active(self):
+        import re
+        picker = (ROOT / "Sources/ColumbaApp/Views/Settings/BackgroundTransportView.swift").read_text()
+        self.assertIn("@Environment(\\.scenePhase) private var scenePhase", picker)
+        refresh = re.search(
+            r"\.onChange\(of: scenePhase\) \{ _, phase in\s+"
+            r"if phase == \.active \{\s+"
+            r"let saved = NodeHostingMode\.selected\s+"
+            r"if selectedHost != saved \{\s+"
+            r"selectedHost = saved",
+            picker,
+        )
+        self.assertIsNotNone(refresh, "open hosting picker must refresh from the saved Settings choice")
+
+    def test_settings_bundle_is_shipped_by_the_app_only(self):
+        import re
+        project = (ROOT / "Columba.xcodeproj/project.pbxproj").read_text()
+        build_match = re.search(
+            r"([A-Za-z0-9]+) /\* Settings\.bundle in Resources \*/ = "
+            r"\{isa = PBXBuildFile; fileRef = ([A-Za-z0-9]+) /\* Settings\.bundle \*/; \};",
+            project,
+        )
+        self.assertIsNotNone(build_match)
+        self.assertIn('lastKnownFileType = wrapper.plug-in; path = Settings.bundle;', project)
+        build_file = build_match.group(1)
+        resources = project.split("/* Begin PBXResourcesBuildPhase section */")[1]
+        resources = resources.split("/* End PBXResourcesBuildPhase section */")[0]
+        self.assertIn(f"{build_file} /* Settings.bundle in Resources */,", resources)
+        self.assertEqual(resources.count(f"{build_file} /* Settings.bundle in Resources */,"), 1)
+
+    def test_hosting_selection_lifecycle_mirrors_settings_before_activation(self):
+        app = (ROOT / "Sources/ColumbaApp/App/ColumbaApp.swift").read_text()
+        launch = app.split("private static let launchHostingMode")[1].split("// MARK: - Init")[0]
+        self.assertLess(launch.index("NodeHostingMode.syncSettingsBundleSelection()"),
+                        launch.index("NodeHostingMode.activateSelection()"))
+        active = app.split("if phaseValue == .active {")[1].split("#if os(iOS)")[0]
+        self.assertIn("NodeHostingMode.syncSettingsBundleSelection()", active)
+        self.assertNotIn("NodeHostingMode.activateSelection()", active)
+
+        writers = [
+            "Sources/ColumbaApp/Services/AppServices.swift",
+            "Sources/ColumbaApp/Views/Onboarding/OnboardingView.swift",
+            "Sources/ColumbaApp/Views/Settings/BackgroundTransportView.swift",
+        ]
+        for path in writers:
+            source = (ROOT / path).read_text()
+            self.assertIn("NodeHostingMode.saveSelection(", source, path)
+            self.assertNotIn("SharedDefaults.suite.set(NodeHostingMode.", source, path)
+
     def test_extension_omits_app_only_background_modes(self):
         import plistlib
         extension = plistlib.loads((ROOT / 'Sources/ColumbaNetworkExtension/Info.plist').read_bytes())

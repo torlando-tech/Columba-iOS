@@ -63,6 +63,60 @@ require(NodeHostingMode.resolve(defaults: defaults) == .foreground, "foreground 
 defaults.set("unknown", forKey: NodeHostingMode.preferenceKey)
 require(NodeHostingMode.resolve(defaults: defaults) == .networkExtension, "invalid preferences must recover safely")
 
+// Settings app domain separation: the Settings bundle writes the app's
+// standard defaults, while the extension reads the App Group. The app mirrors
+// the saved choice at launch and on becoming active, but activation remains a
+// fresh-launch operation only.
+let sharedSuiteName = "test.host-mode.shared.\(UUID().uuidString)"
+let standardSuiteName = "test.host-mode.standard.\(UUID().uuidString)"
+let sharedDefaults = UserDefaults(suiteName: sharedSuiteName)!
+let standardDefaults = UserDefaults(suiteName: standardSuiteName)!
+defer {
+    sharedDefaults.removePersistentDomain(forName: sharedSuiteName)
+    standardDefaults.removePersistentDomain(forName: standardSuiteName)
+}
+NodeHostingMode.activateSelection(defaults: sharedDefaults)
+require(NodeHostingMode.resolveSelected(sharedDefaults: sharedDefaults,
+                                        standardDefaults: standardDefaults) == .networkExtension,
+        "missing Settings choice must fall back to the background default")
+sharedDefaults.set("foreground", forKey: NodeHostingMode.preferenceKey)
+require(NodeHostingMode.resolveSelected(sharedDefaults: sharedDefaults,
+                                        standardDefaults: standardDefaults) == .foreground,
+        "missing Settings choice must fall back to the saved in-app selection")
+NodeHostingMode.syncSettingsBundleSelection(sharedDefaults: sharedDefaults,
+                                            standardDefaults: standardDefaults)
+require(standardDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
+        "missing Settings choice must seed the Settings mirror")
+require(NodeHostingMode.resolveActive(defaults: sharedDefaults) == .networkExtension,
+        "mirroring a Settings choice must not activate a host mid-run")
+standardDefaults.set("networkExtension", forKey: NodeHostingMode.preferenceKey)
+NodeHostingMode.syncSettingsBundleSelection(sharedDefaults: sharedDefaults,
+                                            standardDefaults: standardDefaults)
+require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "networkExtension",
+        "explicit Settings choice must override the saved in-app selection")
+require(NodeHostingMode.resolveSelected(sharedDefaults: sharedDefaults,
+                                        standardDefaults: standardDefaults) == .networkExtension,
+        "explicit Settings choice must be visible before the next launch")
+standardDefaults.set("unknown", forKey: NodeHostingMode.preferenceKey)
+sharedDefaults.set("foreground", forKey: NodeHostingMode.preferenceKey)
+NodeHostingMode.syncSettingsBundleSelection(sharedDefaults: sharedDefaults,
+                                            standardDefaults: standardDefaults)
+require(standardDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
+        "invalid Settings values must recover from the in-app selection")
+require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
+        "invalid Settings values must not clobber the valid App Group selection")
+NodeHostingMode.saveSelection(.foreground, sharedDefaults: sharedDefaults,
+                              standardDefaults: standardDefaults)
+require(standardDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
+        "saving a selection must update the Settings mirror")
+require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
+        "saving a selection must update the App Group choice")
+require(NodeHostingMode.resolveActive(defaults: sharedDefaults) == .networkExtension,
+        "saving a selection must not activate a host mid-run")
+NodeHostingMode.activateSelection(defaults: sharedDefaults)
+require(NodeHostingMode.resolveActive(defaults: sharedDefaults) == .foreground,
+        "fresh launch must activate the mirrored Settings choice")
+
 let appBundle = URL(fileURLWithPath: "/Applications/ColumbaApp.app")
 let extensionBundle = appBundle.appendingPathComponent("PlugIns/ColumbaNetworkExtension.appex")
 let foregroundResources = try NodePythonBundleLayout.resourceBundleURL(for: appBundle)

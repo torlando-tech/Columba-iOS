@@ -9,7 +9,7 @@ One app target (`ColumbaApp`) and scheme (`Columba`) support two runtime hosting
 - **Background (recommended):** Python RNS runs in `ColumbaNetworkExtension`, allowing reception while the app is suspended.
 - **Foreground only:** Python RNS runs inside the app, without a VPN configuration. Connections pause when iOS suspends the app; listeners and peers may reconnect when it returns.
 
-Background hosting is the default. Foreground-only hosting runs the same Python engine in the app process without a VPN profile. Both modes use the same backend facade, command dispatcher, durable inbox/outbox, message store, and voice transport. Settings → Reticulum Network → Choose Hosting Mode saves the host for the next fresh app launch. Onboarding also offers foreground mode. There are no separate app targets or build flavors.
+Background hosting is the default. Foreground-only hosting runs the same Python engine in the app process without a VPN profile. Both modes use the same backend facade, command dispatcher, durable inbox/outbox, message store, and voice transport. Settings → Reticulum Network → Choose Hosting Mode, or the iOS Settings app's Columba page (under Apps on iOS 18+) → Reticulum Hosting → Hosting Mode, saves the host for the next fresh app launch. Onboarding also offers foreground mode. There are no separate app targets or build flavors.
 
 ## Building
 

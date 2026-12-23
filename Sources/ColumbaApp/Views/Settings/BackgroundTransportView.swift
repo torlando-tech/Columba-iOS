@@ -8,6 +8,7 @@ struct BackgroundTransportView: View {
     @Bindable var tunnel: TunnelManager
     let activeHost: NodeHostingMode
     let onDismiss: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedHost = NodeHostingMode.selected
     @State private var showDetail = false
     @State private var showMemory = false
@@ -23,7 +24,7 @@ struct BackgroundTransportView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: selectedHost) { _, mode in
-                        SharedDefaults.suite.set(mode.rawValue, forKey: NodeHostingMode.preferenceKey)
+                        NodeHostingMode.saveSelection(mode)
                     }
 
                     Text("Background hosting is recommended")
@@ -98,6 +99,14 @@ struct BackgroundTransportView: View {
                     tunnel: tunnel,
                     hostingMode: activeHost
                 )
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    let saved = NodeHostingMode.selected
+                    if selectedHost != saved {
+                        selectedHost = saved
+                    }
+                }
             }
         }
     }

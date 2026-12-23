@@ -37,12 +37,12 @@ struct ColumbaApp: App {
     @State private var pendingDeepLink: String?
 
     private static let launchHostingMode: NodeHostingMode = {
+        NodeHostingMode.syncSettingsBundleSelection()
         #if DEBUG && targetEnvironment(simulator)
         // Screenshot flows exercise the real local node. The simulator cannot
         // run the packet tunnel and must not stop at its consent gate.
         if ProcessInfo.processInfo.arguments.contains("ui-screenshotter") {
-            SharedDefaults.suite.set(NodeHostingMode.foreground.rawValue,
-                                     forKey: NodeHostingMode.preferenceKey)
+            NodeHostingMode.saveSelection(.foreground)
         }
         #endif
         return NodeHostingMode.activateSelection()
@@ -962,6 +962,10 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             let phaseValue = newPhase
             if phaseValue == .active {
+                // Retain a hosting change made in the iOS Settings app while
+                // Columba was suspended. This updates the saved selection only;
+                // it never activates a host mid-run.
+                NodeHostingMode.syncSettingsBundleSelection()
                 // Re-take the node lease dropped at .background (0xdead10cc
                 // guard); no-op outside foreground hosting.
                 appServices.reacquireNodeLeaseAfterForeground()
