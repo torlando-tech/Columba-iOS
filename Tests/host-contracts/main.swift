@@ -110,6 +110,9 @@ require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foregro
 // in-app selection or overwrite the mirror again.
 sharedDefaults.set("foreground", forKey: NodeHostingMode.preferenceKey)
 standardDefaults.removeObject(forKey: NodeHostingMode.preferenceKey)
+require(NodeHostingMode.resolveSelected(sharedDefaults: sharedDefaults,
+                                        standardDefaults: standardDefaults) == .networkExtension,
+        "removed Settings key after seeding must display Background before sync")
 NodeHostingMode.syncSettingsBundleSelection(sharedDefaults: sharedDefaults,
                                             standardDefaults: standardDefaults)
 require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "networkExtension",
