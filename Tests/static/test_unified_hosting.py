@@ -46,6 +46,20 @@ class UnifiedHostingContracts(unittest.TestCase):
                     *multi["Titles"], *multi["ShortTitles"]]:
             self.assertIn(f'"{key}" = "{key}";', strings)
 
+    def test_open_hosting_picker_refreshes_when_app_becomes_active(self):
+        import re
+        picker = (ROOT / "Sources/ColumbaApp/Views/Settings/BackgroundTransportView.swift").read_text()
+        self.assertIn("@Environment(\\.scenePhase) private var scenePhase", picker)
+        refresh = re.search(
+            r"\.onChange\(of: scenePhase\) \{ _, phase in\s+"
+            r"if phase == \.active \{\s+"
+            r"let saved = NodeHostingMode\.selected\s+"
+            r"if selectedHost != saved \{\s+"
+            r"selectedHost = saved",
+            picker,
+        )
+        self.assertIsNotNone(refresh, "open hosting picker must refresh from the saved Settings choice")
+
     def test_settings_bundle_is_shipped_by_the_app_only(self):
         import re
         project = (ROOT / "Columba.xcodeproj/project.pbxproj").read_text()
