@@ -105,6 +105,20 @@ require(standardDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreg
         "invalid Settings values must recover from the in-app selection")
 require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
         "invalid Settings values must not clobber the valid App Group selection")
+// After seeding, removing the key represents the Settings bundle default
+// (Background/networkExtension). It must not fall back to the old foreground
+// in-app selection or overwrite the mirror again.
+sharedDefaults.set("foreground", forKey: NodeHostingMode.preferenceKey)
+standardDefaults.removeObject(forKey: NodeHostingMode.preferenceKey)
+NodeHostingMode.syncSettingsBundleSelection(sharedDefaults: sharedDefaults,
+                                            standardDefaults: standardDefaults)
+require(sharedDefaults.string(forKey: NodeHostingMode.preferenceKey) == "networkExtension",
+        "removed Settings key after seeding must resolve to the Settings default")
+require(standardDefaults.object(forKey: NodeHostingMode.preferenceKey) == nil,
+        "removed Settings key must not be overwritten by the stale App Group value")
+require(NodeHostingMode.resolveSelected(sharedDefaults: sharedDefaults,
+                                        standardDefaults: standardDefaults) == .networkExtension,
+        "removed Settings key after seeding must display Background")
 NodeHostingMode.saveSelection(.foreground, sharedDefaults: sharedDefaults,
                               standardDefaults: standardDefaults)
 require(standardDefaults.string(forKey: NodeHostingMode.preferenceKey) == "foreground",
