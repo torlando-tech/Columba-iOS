@@ -91,6 +91,19 @@ class MapInterfaceLayerContractTests(unittest.TestCase):
         self.assertIn("Coordinator.paintInterfaceMarker(on: view, ifaceAnnotation: existing)", self.map_libre)
         self.assertNotIn("reloadAnnotations", self.map_libre)
 
+    def test_interface_annotations_are_batched_and_static_pins_not_reanimated(self):
+        # MapLibre's single-annotation calls re-process the annotation set on
+        # every call. Diffed pins must be added/removed as one batch, and an
+        # unchanged pin must not queue a UIView animation on every SwiftUI
+        # update (map pan/zoom updates metersPerPixel and re-enters updateUIView).
+        body = self.map_libre.split("private func updateInterfaceAnnotations(")[1]
+        body = body.split("private func updateInterfaceSelection(")[0]
+        self.assertIn("mapView.addAnnotations(newAnnotations)", body)
+        self.assertIn("mapView.removeAnnotations(removedAnnotations)", body)
+        self.assertNotIn("mapView.addAnnotation(", body)
+        self.assertNotIn("mapView.removeAnnotation(", body)
+        self.assertNotIn("UIView.animate", body)
+
     def test_interface_pin_a11y_id_and_tap_route(self):
         # Pins are addressable from XCUITest/Maestro by a sanitized iface.id,
         # and taps surface the id so MapView can open the right sheet.
