@@ -154,24 +154,38 @@ struct MapLibreMapView: UIViewRepresentable {
 
     private func updatePeerAnnotations(on mapView: MLNMapView, coordinator: Coordinator) {
         let currentPeerIds = Set(peerLocations.map { $0.id })
-        let existingAnnotations = coordinator.peerAnnotations
 
-        // Remove annotations for peers no longer present
-        for (peerId, annotation) in existingAnnotations {
+        // Remove annotations for peers no longer present. Batch the MapLibre
+        // calls: addAnnotation/removeAnnotation mutate the map's annotation
+        // set on every call, so one-by-one updates scale poorly with peer count.
+        var removedAnnotations: [MLNAnnotation] = []
+        var removedIds: [Data] = []
+        for (peerId, annotation) in coordinator.peerAnnotations {
             if !currentPeerIds.contains(peerId) {
-                mapView.removeAnnotation(annotation)
+                removedAnnotations.append(annotation)
+                removedIds.append(peerId)
+            }
+        }
+        if !removedAnnotations.isEmpty {
+            mapView.removeAnnotations(removedAnnotations)
+            for peerId in removedIds {
                 coordinator.peerAnnotations.removeValue(forKey: peerId)
             }
         }
 
         // Add or update annotations
+        var newAnnotations: [MLNAnnotation] = []
         for peer in peerLocations {
             let coordinate = CLLocationCoordinate2D(latitude: peer.latitude, longitude: peer.longitude)
 
             if let existing = coordinator.peerAnnotations[peer.id] {
-                // Update position with animation
-                UIView.animate(withDuration: 0.5) {
-                    existing.coordinate = coordinate
+                // Only animate an actual position change. A telemetry tick that
+                // leaves the coordinate unchanged must not queue a new UIKit
+                // animation on every SwiftUI update.
+                if coordinatesDiffer(existing.coordinate, coordinate) {
+                    UIView.animate(withDuration: 0.5) {
+                        existing.coordinate = coordinate
+                    }
                 }
                 existing.title = peer.displayName ?? peer.shortHash
                 existing.subtitle = peer.isStale ? "Stale" : nil
@@ -195,10 +209,17 @@ struct MapLibreMapView: UIViewRepresentable {
                     annotation.iconForegroundColor = icon.foregroundColor
                     annotation.iconBackgroundColor = icon.backgroundColor
                 }
-                mapView.addAnnotation(annotation)
+                newAnnotations.append(annotation)
                 coordinator.peerAnnotations[peer.id] = annotation
             }
         }
+        if !newAnnotations.isEmpty {
+            mapView.addAnnotations(newAnnotations)
+        }
+    }
+
+    private func coordinatesDiffer(_ lhs: CLLocationCoordinate2D, _ rhs: CLLocationCoordinate2D) -> Bool {
+        lhs.latitude != rhs.latitude || lhs.longitude != rhs.longitude
     }
 
     // MARK: - Interface Annotation Management (issue #203)
@@ -209,20 +230,35 @@ struct MapLibreMapView: UIViewRepresentable {
         let currentIds = Set(interfaceLocations.map { $0.id })
 
         // Remove pins for interfaces no longer present.
+        var removedAnnotations: [MLNAnnotation] = []
+        var removedIds: [String] = []
         for (id, annotation) in coordinator.interfaceAnnotations {
             if !currentIds.contains(id) {
-                mapView.removeAnnotation(annotation)
+                removedAnnotations.append(annotation)
+                removedIds.append(id)
+            }
+        }
+        if !removedAnnotations.isEmpty {
+            mapView.removeAnnotations(removedAnnotations)
+            for id in removedIds {
                 coordinator.interfaceAnnotations.removeValue(forKey: id)
             }
         }
 
+        // Batch additions. Adding one annotation at a time makes MapLibre
+        // rebuild its annotation state for every addition (O(n^2)); with a
+        // few hundred discovered pins that hard-blocks the main thread.
+        var newAnnotations: [MLNAnnotation] = []
         for iface in interfaceLocations {
             guard let lat = iface.latitude, let lon = iface.longitude else { continue }
             let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
             let category = InterfaceMarkerCategory(type: iface.type, host: iface.reachableOn)
 
             if let existing = coordinator.interfaceAnnotations[iface.id] {
-                UIView.animate(withDuration: 0.5) {
+                // Interface locations are effectively static; only assign on a
+                // real change. Never queue a UIKit animation per pin on every
+                // SwiftUI update (including map pan/zoom metersPerPixel ticks).
+                if coordinatesDiffer(existing.coordinate, coordinate) {
                     existing.coordinate = coordinate
                 }
                 let stale = iface.status == "stale"
@@ -247,9 +283,12 @@ struct MapLibreMapView: UIViewRepresentable {
                 annotation.symbolName = category.symbolName
                 annotation.colorHex = category.colorHex
                 annotation.isStale = iface.status == "stale"
-                mapView.addAnnotation(annotation)
+                newAnnotations.append(annotation)
                 coordinator.interfaceAnnotations[iface.id] = annotation
             }
+        }
+        if !newAnnotations.isEmpty {
+            mapView.addAnnotations(newAnnotations)
         }
     }
 
