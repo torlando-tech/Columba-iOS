@@ -520,6 +520,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "os": __import__("os"),
             "sqlite3": sqlite3,
             "json": json,
+            "hashlib": __import__("hashlib"),
             "time": time,
             "threading": threading,
             "types": types,
@@ -617,6 +618,143 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         ns["_retry_pending_ingress"]()
         self.assertEqual(1, self._grdb_message_count(store),
                          "a retried message must be projected exactly once (idempotent)")
+
+    def test_startup_cleanup_streams_large_pending_queue(self):
+        """A large ingress-retry queue must not be buffered whole into the NE
+        process at startup; the NE has a ~50 MB jetsam limit while the foreground
+        app has none, which made a large queue crash the NE in a relaunch loop."""
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        committed = b"\xaa" * 32
+        self._insert_message_row(store, committed, b"committed-wire")
+        payload_hex = self._PATTERN[:32 * 1024].hex()  # 64 KiB hex wire per row
+        queue = Path(ns["_ingress_retry_path"]())
+        queue.parent.mkdir(parents=True, exist_ok=True)
+        with open(queue, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "message_id_hex": committed.hex(),
+                "packed_hex": "01",
+            }) + "\n")
+            for i in range(256):
+                fh.write(json.dumps({
+                    "message_id_hex": f"{i + 1:064x}",
+                    "packed_hex": payload_hex,
+                }) + "\n")
+
+        tracemalloc.start()
+        baseline = tracemalloc.get_traced_memory()[0]
+        try:
+            ns["_cleanup_ingress_retry_store"]()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(
+            peak - baseline,
+            4 * 1024 * 1024,
+            "startup cleanup must stream the queue one record at a time",
+        )
+        lines = self._artifact_lines(ns)
+        self.assertEqual(256, len(lines),
+                         "cleanup must drop only the committed record")
+        self.assertNotIn(
+            committed.hex(),
+            [json.loads(line).get("message_id_hex") for line in lines],
+            "committed record must not survive cleanup",
+        )
+
+    def test_retry_streams_large_pending_queue(self):
+        """The periodic retry pass must also stream the queue; buffering every
+        record made the NE jetsam after startup cleanup survived."""
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        payload_hex = self._PATTERN[:32 * 1024].hex()
+        queue = Path(ns["_ingress_retry_path"]())
+        queue.parent.mkdir(parents=True, exist_ok=True)
+        with open(queue, "w", encoding="utf-8") as fh:
+            for i in range(256):
+                mid = (i + 1).to_bytes(32, "big")
+                fh.write(json.dumps({
+                    "message_id_hex": mid.hex(),
+                    "source_hash_hex": (b"\x11" * 32).hex(),
+                    "destination_hash_hex": (b"\x22" * 32).hex(),
+                    "title_hex": "",
+                    "content_hex": b"hello".hex(),
+                    "signature_hex": (b"\x33" * 64).hex(),
+                    "stamp_hex": None,
+                    "timestamp": 1_700_000_000.0,
+                    "method": 4,
+                    "skip_conversation": False,
+                    "packed_hex": payload_hex,
+                }) + "\n")
+
+        tracemalloc.start()
+        baseline = tracemalloc.get_traced_memory()[0]
+        try:
+            projected = ns["_retry_pending_ingress"]()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(256, projected)
+        self.assertLess(
+            peak - baseline,
+            4 * 1024 * 1024,
+            "ingress retry must not retain payload-sized records across the queue",
+        )
+        self.assertEqual(0, len(self._artifact_lines(ns)))
+        self.assertEqual(256, self._grdb_message_count(store))
+
+    def test_retry_merges_lines_appended_during_projection_and_dedupes(self):
+        """A delivery that fails and appends while retry projects must survive,
+        while duplicates of snapshot/failed lines must not be doubled."""
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        good_fields = ns["_ingress_retry_fields"](self._msg())
+        self.assertIsNotNone(good_fields)
+        good_line = json.dumps(good_fields)
+        bad_line = json.dumps({"message_id_hex": "not-hex", "packed_hex": "01"})
+        new_bad_line = json.dumps({"message_id_hex": "also-not-hex", "packed_hex": "02"})
+        queue_path = ns["_ingress_retry_path"]()
+        self.assertIsNotNone(queue_path)
+        os.makedirs(os.path.dirname(queue_path), exist_ok=True)
+        with open(queue_path, "w", encoding="utf-8") as fh:
+            fh.write(bad_line + "\n")
+            fh.write(good_line + "\n")
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        appended = False
+
+        def wrapper(message):
+            nonlocal appended
+            ok = real_impl(message)
+            if not appended:
+                appended = True
+                with open(queue_path, "a", encoding="utf-8") as fh:
+                    fh.write(bad_line + "\n")     # duplicate failed snapshot line
+                    fh.write(good_line + "\n")    # duplicate successful snapshot line
+                    fh.write(new_bad_line + "\n") # new failed append during the pass
+            return ok
+
+        ns["_write_inbound_to_grdb_impl"] = wrapper
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        records = [json.loads(line) for line in self._artifact_lines(ns)]
+        self.assertEqual(
+            ["not-hex", "also-not-hex"],
+            [record["message_id_hex"] for record in records],
+            "new appends must merge, while duplicates of snapshot failures/successes must dedupe",
+        )
+        self.assertEqual(1, self._grdb_message_count(store))
 
     def test_duplicate_write_preserves_original_created_at(self):
         """Issue #204: a re-delivered message keeps its first receipt time.

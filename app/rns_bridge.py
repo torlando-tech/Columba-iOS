@@ -19,6 +19,7 @@ import copy
 from array import array
 from collections import deque
 import gc
+import hashlib
 import json
 import math
 import mmap
@@ -1595,6 +1596,8 @@ def _cleanup_ingress_retry_store() -> None:
     queue rewrite completed, removes unreferenced legacy `ingress-retry-packed`
     files, and removes unreferenced durable `ne-wire/*.lxmf` files plus temp
     leftovers once the committed message markers prove they are unused.
+    Reads/rewrites the queue one JSONL record at a time so an oversized retained
+    queue cannot blow the NE's memory limit during startup.
     Best-effort; never raises.
     """
     global _retrying_ingress
@@ -1605,15 +1608,6 @@ def _cleanup_ingress_retry_store() -> None:
         return
     try:
         with _ingress_retry_lock:
-            raw_lines: list[str] = []
-            if os.path.isfile(path):
-                try:
-                    with open(path, "r", encoding="utf-8") as fh:
-                        raw_lines = [ln.strip() for ln in fh.readlines() if ln.strip()]
-                except Exception as e:  # noqa: BLE001
-                    RNS.log(f"rns_bridge: ingress-retry cleanup read failed: {e}", RNS.LOG_ERROR)
-                    return
-
             committed_wires: set[str] = set()
             shared_refs: set[str] = set()
             shared_scan_ok = False
@@ -1638,76 +1632,82 @@ def _cleanup_ingress_retry_store() -> None:
             except Exception as e:  # noqa: BLE001
                 RNS.log(f"rns_bridge: ingress-retry cleanup db query failed: {e}", RNS.LOG_ERROR)
 
-            pending: list[dict] = []
             pending_wires: set[str] = set()
             pending_legacy: set[str] = set()
             changed = False
-            for line in raw_lines:
-                try:
-                    record = json.loads(line)
-                except Exception:  # noqa: BLE001
-                    changed = True
-                    continue
-                if not isinstance(record, dict):
-                    changed = True
-                    continue
-                if db_ready:
-                    try:
-                        mid = bytes.fromhex(record.get("message_id_hex") or "")
-                        committed = conn.execute(
-                            "SELECT 1 FROM messages WHERE message_id = ? LIMIT 1",
-                            (mid,),
-                        ).fetchone() is not None
-                    except Exception:  # noqa: BLE001
-                        committed = False
-                    if committed:
-                        changed = True
-                        continue
-
-                wire_file = record.get("wire_file")
-                if wire_file:
-                    pending_wires.add(os.path.basename(str(wire_file)))
-                packed_file = record.get("packed_file")
-                if packed_file:
-                    legacy_path = _ingress_retry_sidecar_path(record)
-                    legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
-                    try:
-                        mid = bytes.fromhex(record.get("message_id_hex") or "")
-                        candidate = _ne_wire_filename(mid)
-                        candidate_path = _ne_wire_path(candidate)
-                        if candidate_path and os.path.isfile(candidate_path):
-                            pending_wires.add(candidate)
-                            if not legacy_exists:
-                                expected = int(record.get("packed_size") or 0)
-                                actual = os.path.getsize(candidate_path)
-                                if expected <= 0 or actual == expected:
-                                    record.pop("packed_file", None)
-                                    record["wire_file"] = candidate
-                                    record["packed_size"] = actual
-                                    packed_file = None
+            temp_path = None
+            try:
+                if os.path.isfile(path):
+                    temp_path = path + ".tmp-" + os.urandom(8).hex()
+                    with open(path, "r", encoding="utf-8") as src, open(temp_path, "w", encoding="utf-8") as dst:
+                        for raw_line in src:
+                            line = raw_line.strip()
+                            if not line:
+                                continue
+                            try:
+                                record = json.loads(line)
+                            except Exception:  # noqa: BLE001
+                                changed = True
+                                continue
+                            if not isinstance(record, dict):
+                                changed = True
+                                continue
+                            if db_ready:
+                                try:
+                                    mid = bytes.fromhex(record.get("message_id_hex") or "")
+                                    committed = conn.execute(
+                                        "SELECT 1 FROM messages WHERE message_id = ? LIMIT 1",
+                                        (mid,),
+                                    ).fetchone() is not None
+                                except Exception:  # noqa: BLE001
+                                    committed = False
+                                if committed:
                                     changed = True
-                    except Exception:  # noqa: BLE001
-                        pass
-                    if packed_file:
-                        pending_legacy.add(os.path.basename(str(packed_file)))
-                pending.append(record)
+                                    continue
 
-            if changed:
-                temp_path = path + ".tmp-" + os.urandom(8).hex()
-                try:
-                    with open(temp_path, "w", encoding="utf-8") as fh:
-                        for record in pending:
-                            fh.write(json.dumps(record) + "\n")
-                        fh.flush()
-                        os.fsync(fh.fileno())
-                    os.replace(temp_path, path)
-                except Exception as e:  # noqa: BLE001
-                    RNS.log(f"rns_bridge: ingress-retry cleanup rewrite failed: {e}", RNS.LOG_ERROR)
+                            wire_file = record.get("wire_file")
+                            if wire_file:
+                                pending_wires.add(os.path.basename(str(wire_file)))
+                            packed_file = record.get("packed_file")
+                            if packed_file:
+                                legacy_path = _ingress_retry_sidecar_path(record)
+                                legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
+                                try:
+                                    mid = bytes.fromhex(record.get("message_id_hex") or "")
+                                    candidate = _ne_wire_filename(mid)
+                                    candidate_path = _ne_wire_path(candidate)
+                                    if candidate_path and os.path.isfile(candidate_path):
+                                        pending_wires.add(candidate)
+                                        if not legacy_exists:
+                                            expected = int(record.get("packed_size") or 0)
+                                            actual = os.path.getsize(candidate_path)
+                                            if expected <= 0 or actual == expected:
+                                                record.pop("packed_file", None)
+                                                record["wire_file"] = candidate
+                                                record["packed_size"] = actual
+                                                packed_file = None
+                                                changed = True
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                if packed_file:
+                                    pending_legacy.add(os.path.basename(str(packed_file)))
+                            dst.write(json.dumps(record) + "\n")
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                    if changed:
+                        os.replace(temp_path, path)
+                        temp_path = None
+                    else:
+                        os.unlink(temp_path)
+                        temp_path = None
+            except Exception as e:  # noqa: BLE001
+                RNS.log(f"rns_bridge: ingress-retry cleanup read/rewrite failed: {e}", RNS.LOG_ERROR)
+                if temp_path:
                     try:
                         os.unlink(temp_path)
                     except Exception:  # noqa: BLE001
                         pass
-                    return
+                return
 
             queue_dir = os.path.dirname(path)
             queue_tmp_prefix = os.path.basename(path) + ".tmp-"
@@ -1893,14 +1893,16 @@ def _retry_pending_ingress() -> int:
     reachable. Idempotent (INSERT OR REPLACE by message_id). Returns the number
     successfully projected. Best-effort; never raises.
 
-    P1 #8: the rewrite is MERGE-AWARE. We snapshot the file (under the lock),
-    project each line, then re-read the file and keep the UNION of (lines that
-    still failed this pass) and (lines currently on disk that were not in the
-    snapshot - i.e. a delivery that FAILED during our pass and appended while we
-    held the flag). A naive "write only remaining" would drop that just-appended
-    failure (it is not in `remaining`) and could also erase an artifact appended
-    between our read and rewrite. The union keeps new failures saved until they
-    reach the store, and drops only the ones that successfully projected."""
+    P1 #8: the rewrite is MERGE-AWARE. We snapshot the file size (under the lock)
+    and stream it line-by-line, projecting each record and hashing canonical
+    line keys instead of retaining payloads. When any snapshot record projected
+    or invalid line was dropped, we re-read the snapshot and append any line
+    added after `snapshot_end` (a delivery that FAILED during our pass and
+    appended while we held the flag). A naive "write only remaining" would drop
+    that just-appended failure and could also erase an artifact appended between
+    our read and rewrite. The union keeps new failures saved until they reach
+    the store, and drops only the ones that successfully projected. If nothing
+    projected or was dropped, the on-disk queue is left untouched."""
     global _retrying_ingress
     if _retrying_ingress:
         return 0
@@ -1911,71 +1913,116 @@ def _retry_pending_ingress() -> int:
         with _ingress_retry_lock:
             if not os.path.isfile(path):
                 return 0
-            with open(path, "r", encoding="utf-8") as fh:
-                raw_lines = fh.readlines()
+            snapshot_end = os.path.getsize(path)
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: ingress-retry read failed: {e}", RNS.LOG_ERROR)
         return 0
-    if not raw_lines:
+    if snapshot_end <= 0:
         return 0
-    # Canonical key per line (json round-trip, sorted keys) so a line appended
-    # with the same content as one we read is deduped, not doubled.
-    def _key(line: str) -> str:
+    # Canonical digest per line (json round-trip, sorted keys) so a line appended
+    # with the same content as one we read is deduped without retaining payload
+    # strings. Hashing bounds the dedupe sets' memory independently of wire size.
+    def _key(line: str) -> bytes:
         try:
-            return json.dumps(json.loads(line), sort_keys=True, separators=(",", ":"))
+            canonical = json.dumps(json.loads(line), sort_keys=True, separators=(",", ":"))
         except Exception:  # noqa: BLE001
-            return line
-    snapshot = [ln for ln in (l.strip() for l in raw_lines) if ln]
-    snapshot_keys = {_key(ln) for ln in snapshot}
+            canonical = line
+        return hashlib.sha256(canonical.encode("utf-8")).digest()
     _retrying_ingress = True
     try:
         projected = 0
-        failures: list[str] = []
+        snapshot_keys: set[bytes] = set()
+        drop_keys: set[bytes] = set()
+        dropped_invalid = False
         completed: list[dict] = []
-        for line in snapshot:
+        try:
+            with open(path, "rb") as src:
+                while src.tell() < snapshot_end:
+                    raw = src.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        dropped_invalid = True
+                        continue
+                    key = _key(line)
+                    snapshot_keys.add(key)
+                    try:
+                        fields = json.loads(line)
+                    except Exception:  # noqa: BLE001
+                        dropped_invalid = True
+                        drop_keys.add(key)
+                        continue
+                    try:
+                        projected_ok = _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields))
+                    except Exception:  # noqa: BLE001
+                        projected_ok = False
+                    if projected_ok:
+                        projected += 1
+                        drop_keys.add(key)
+                        # Keep only the sidecar descriptor; a full fields dict can
+                        # carry a payload-sized packed_hex string.
+                        if fields.get("packed_file"):
+                            completed.append({"packed_file": fields.get("packed_file")})
+        except Exception as e:  # noqa: BLE001
+            RNS.log(f"rns_bridge: ingress-retry read failed: {e}", RNS.LOG_ERROR)
+            return 0
+        if projected == 0 and not dropped_invalid:
+            # Every snapshot record is still pending and no line was dropped;
+            # the queue on disk (including concurrent appends) is unchanged.
+            # Skipping the rewrite avoids repeated 32 MB temp-file churn every
+            # 5s for a queue whose store rejects all records.
+            return 0
+        failure_path = path + ".tmp-" + os.urandom(8).hex()
+        rewrite_ok = False
+        try:
+            with _ingress_retry_lock:
+                with open(path, "rb") as src, open(failure_path, "w", encoding="utf-8") as out_fh:
+                    # Stream the snapshot again to copy only retained failures.
+                    while src.tell() < snapshot_end:
+                        raw = src.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        if _key(line) in drop_keys:
+                            continue
+                        out_fh.write(line + "\n")
+                    # Append any NEW line appended since the snapshot (a concurrent
+                    # delivery that failed while we were projecting). Duplicates of
+                    # snapshot lines are already accounted for and skipped.
+                    try:
+                        with open(path, "rb") as disk_fh:
+                            disk_fh.seek(snapshot_end)
+                            while True:
+                                raw = disk_fh.readline()
+                                if not raw:
+                                    break
+                                line = raw.decode("utf-8", errors="replace").strip()
+                                if not line:
+                                    continue
+                                if _key(line) in snapshot_keys:
+                                    continue  # already accounted for in the snapshot
+                                out_fh.write(line + "\n")
+                    except Exception as e:  # noqa: BLE001
+                        RNS.log(f"rns_bridge: ingress-retry disk re-read failed: {e}", RNS.LOG_DEBUG)
+                    out_fh.flush()
+                    os.fsync(out_fh.fileno())
+                # Rewrite the queue atomically before deleting obsolete legacy
+                # sidecars: a crash mid-rewrite must not leave a queue record whose
+                # sidecar has already been removed, and a failed rewrite keeps the
+                # old queue (and sidecars) intact for the next retry pass.
+                os.replace(failure_path, path)
+            rewrite_ok = True
+        except Exception as e:  # noqa: BLE001
+            RNS.log(f"rns_bridge: ingress-retry rewrite failed: {e}", RNS.LOG_ERROR)
             try:
-                fields = json.loads(line)
+                os.unlink(failure_path)
             except Exception:  # noqa: BLE001
-                continue
-            if _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields)):
-                projected += 1
-                completed.append(fields)
-            else:
-                failures.append(line)
-        failure_keys = {_key(ln) for ln in failures}
-        # Re-read under the lock: keep our failures + any NEW line appended since
-        # the snapshot (a concurrent delivery that failed while we were projecting).
-        with _ingress_retry_lock:
-            disk: list[str] = []
-            try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    disk = [ln for ln in (l.strip() for l in fh.readlines()) if ln]
-            except Exception:  # noqa: BLE001
-                disk = []
-            keep = list(failures)
-            for line in disk:
-                if _key(line) in failure_keys or _key(line) in snapshot_keys:
-                    continue  # already accounted for (failed or successfully projected)
-                keep.append(line)  # new failure appended during our pass
-            # Rewrite the queue atomically before deleting obsolete legacy
-            # sidecars: a crash mid-rewrite must not leave a queue record whose
-            # sidecar has already been removed, and a failed rewrite keeps the
-            # old queue (and sidecars) intact for the next retry pass.
-            temp_path = path + ".tmp-" + os.urandom(8).hex()
-            try:
-                with open(temp_path, "w", encoding="utf-8") as fh:
-                    for line in keep:
-                        fh.write(line + "\n")
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(temp_path, path)
-            except Exception as e:  # noqa: BLE001
-                RNS.log(f"rns_bridge: ingress-retry rewrite failed: {e}", RNS.LOG_ERROR)
-                try:
-                    os.unlink(temp_path)
-                except Exception:  # noqa: BLE001
-                    pass
-                return projected
+                pass
+        if not rewrite_ok:
+            return projected
         for fields in completed:
             _delete_ingress_retry_sidecar(fields)
         return projected
