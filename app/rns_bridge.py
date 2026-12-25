@@ -1587,6 +1587,44 @@ def _cleanup_resource_staging(config_dir: str) -> None:
         RNS.log(f"rns_bridge: resource staging cleanup failed: {e}", RNS.LOG_WARNING)
 
 
+def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -> bool:
+    """Return False when the record's message is already committed; otherwise
+    mutate legacy `packed_file` records to `wire_file` when their sidecar was
+    moved into `ne-wire/` before a prior queue rewrite completed.
+
+    Best-effort; never raises. Does not touch the queue.
+    """
+    if db_ready:
+        try:
+            mid = bytes.fromhex(record.get("message_id_hex") or "")
+            committed = conn.execute(
+                "SELECT 1 FROM messages WHERE message_id = ? LIMIT 1",
+                (mid,),
+            ).fetchone() is not None
+        except Exception:  # noqa: BLE001
+            committed = False
+        if committed:
+            return False
+    packed_file = record.get("packed_file")
+    if packed_file:
+        legacy_path = _ingress_retry_sidecar_path(record)
+        legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
+        try:
+            mid = bytes.fromhex(record.get("message_id_hex") or "")
+            candidate = _ne_wire_filename(mid)
+            candidate_path = _ne_wire_path(candidate)
+            if candidate_path and os.path.isfile(candidate_path) and not legacy_exists:
+                expected = int(record.get("packed_size") or 0)
+                actual = os.path.getsize(candidate_path)
+                if expected <= 0 or actual == expected:
+                    record.pop("packed_file", None)
+                    record["wire_file"] = candidate
+                    record["packed_size"] = actual
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
+
 def _cleanup_ingress_retry_store() -> None:
     """Reconcile the retained ingress queue and its sidecar files on startup.
 
@@ -1596,8 +1634,9 @@ def _cleanup_ingress_retry_store() -> None:
     queue rewrite completed, removes unreferenced legacy `ingress-retry-packed`
     files, and removes unreferenced durable `ne-wire/*.lxmf` files plus temp
     leftovers once the committed message markers prove they are unused.
-    Reads/rewrites the queue one JSONL record at a time so an oversized retained
-    queue cannot blow the NE's memory limit during startup.
+    Reads the queue one JSONL record at a time, rewrites only when a record must
+    be dropped or converted, and removes stale queue temp files first, so an
+    oversized retained queue cannot blow the NE's memory limit during startup.
     Best-effort; never raises.
     """
     global _retrying_ingress
@@ -1632,83 +1671,6 @@ def _cleanup_ingress_retry_store() -> None:
             except Exception as e:  # noqa: BLE001
                 RNS.log(f"rns_bridge: ingress-retry cleanup db query failed: {e}", RNS.LOG_ERROR)
 
-            pending_wires: set[str] = set()
-            pending_legacy: set[str] = set()
-            changed = False
-            temp_path = None
-            try:
-                if os.path.isfile(path):
-                    temp_path = path + ".tmp-" + os.urandom(8).hex()
-                    with open(path, "r", encoding="utf-8") as src, open(temp_path, "w", encoding="utf-8") as dst:
-                        for raw_line in src:
-                            line = raw_line.strip()
-                            if not line:
-                                continue
-                            try:
-                                record = json.loads(line)
-                            except Exception:  # noqa: BLE001
-                                changed = True
-                                continue
-                            if not isinstance(record, dict):
-                                changed = True
-                                continue
-                            if db_ready:
-                                try:
-                                    mid = bytes.fromhex(record.get("message_id_hex") or "")
-                                    committed = conn.execute(
-                                        "SELECT 1 FROM messages WHERE message_id = ? LIMIT 1",
-                                        (mid,),
-                                    ).fetchone() is not None
-                                except Exception:  # noqa: BLE001
-                                    committed = False
-                                if committed:
-                                    changed = True
-                                    continue
-
-                            wire_file = record.get("wire_file")
-                            if wire_file:
-                                pending_wires.add(os.path.basename(str(wire_file)))
-                            packed_file = record.get("packed_file")
-                            if packed_file:
-                                legacy_path = _ingress_retry_sidecar_path(record)
-                                legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
-                                try:
-                                    mid = bytes.fromhex(record.get("message_id_hex") or "")
-                                    candidate = _ne_wire_filename(mid)
-                                    candidate_path = _ne_wire_path(candidate)
-                                    if candidate_path and os.path.isfile(candidate_path):
-                                        pending_wires.add(candidate)
-                                        if not legacy_exists:
-                                            expected = int(record.get("packed_size") or 0)
-                                            actual = os.path.getsize(candidate_path)
-                                            if expected <= 0 or actual == expected:
-                                                record.pop("packed_file", None)
-                                                record["wire_file"] = candidate
-                                                record["packed_size"] = actual
-                                                packed_file = None
-                                                changed = True
-                                except Exception:  # noqa: BLE001
-                                    pass
-                                if packed_file:
-                                    pending_legacy.add(os.path.basename(str(packed_file)))
-                            dst.write(json.dumps(record) + "\n")
-                        dst.flush()
-                        os.fsync(dst.fileno())
-                    if changed:
-                        os.replace(temp_path, path)
-                        temp_path = None
-                    else:
-                        os.unlink(temp_path)
-                        temp_path = None
-            except Exception as e:  # noqa: BLE001
-                RNS.log(f"rns_bridge: ingress-retry cleanup read/rewrite failed: {e}", RNS.LOG_ERROR)
-                if temp_path:
-                    try:
-                        os.unlink(temp_path)
-                    except Exception:  # noqa: BLE001
-                        pass
-                return
-
             queue_dir = os.path.dirname(path)
             queue_tmp_prefix = os.path.basename(path) + ".tmp-"
             if queue_dir and os.path.isdir(queue_dir):
@@ -1724,6 +1686,78 @@ def _cleanup_ingress_retry_store() -> None:
                                 pass
                 except Exception:  # noqa: BLE001
                     pass
+
+            pending_wires: set[str] = set()
+            pending_legacy: set[str] = set()
+            changed = False
+            temp_path = None
+            try:
+                if os.path.isfile(path):
+                    # First pass: reconcile each record without copying unchanged
+                    # queues. Collect sidecar references while streaming.
+                    with open(path, "r", encoding="utf-8") as src:
+                        for raw_line in src:
+                            line = raw_line.strip()
+                            if not line:
+                                continue
+                            try:
+                                record = json.loads(line)
+                            except Exception:  # noqa: BLE001
+                                changed = True
+                                continue
+                            if not isinstance(record, dict):
+                                changed = True
+                                continue
+                            had_packed = bool(record.get("packed_file"))
+                            if not _reconcile_ingress_cleanup_record(record, db_ready, conn):
+                                changed = True
+                                continue
+                            if had_packed and not record.get("packed_file"):
+                                changed = True
+
+                            wire_file = record.get("wire_file")
+                            if wire_file:
+                                pending_wires.add(os.path.basename(str(wire_file)))
+                            packed_file = record.get("packed_file")
+                            if packed_file:
+                                pending_legacy.add(os.path.basename(str(packed_file)))
+                                try:
+                                    mid = bytes.fromhex(record.get("message_id_hex") or "")
+                                    candidate = _ne_wire_filename(mid)
+                                    candidate_path = _ne_wire_path(candidate)
+                                    if candidate_path and os.path.isfile(candidate_path):
+                                        pending_wires.add(candidate)
+                                except Exception:  # noqa: BLE001
+                                    pass
+
+                    if changed:
+                        temp_path = path + ".tmp-" + os.urandom(8).hex()
+                        with open(path, "r", encoding="utf-8") as src, open(temp_path, "w", encoding="utf-8") as dst:
+                            for raw_line in src:
+                                line = raw_line.strip()
+                                if not line:
+                                    continue
+                                try:
+                                    record = json.loads(line)
+                                except Exception:  # noqa: BLE001
+                                    continue
+                                if not isinstance(record, dict):
+                                    continue
+                                if not _reconcile_ingress_cleanup_record(record, db_ready, conn):
+                                    continue
+                                dst.write(json.dumps(record) + "\n")
+                            dst.flush()
+                            os.fsync(dst.fileno())
+                        os.replace(temp_path, path)
+                        temp_path = None
+            except Exception as e:  # noqa: BLE001
+                RNS.log(f"rns_bridge: ingress-retry cleanup read/rewrite failed: {e}", RNS.LOG_ERROR)
+                if temp_path:
+                    try:
+                        os.unlink(temp_path)
+                    except Exception:  # noqa: BLE001
+                        pass
+                return
 
             if db_ready:
                 sibling_refs = _collect_sibling_wire_references(os.path.dirname(_grdb_path))

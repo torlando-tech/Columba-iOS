@@ -27,6 +27,7 @@ import time
 import tracemalloc
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -285,7 +286,8 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         "_MEMORY_LIMITS", "_MEMORY_LIMITS_DISABLED_ENV",
         "_CENSUS_EVERY_SECONDS", "_CENSUS_STARTED", "_DIAG_PATH",
         "_cleanup_resource_staging",
-        "_cleanup_ingress_retry_store", "_ingress_retry_path",
+        "_cleanup_ingress_retry_store", "_reconcile_ingress_cleanup_record",
+        "_ingress_retry_path", "_ingress_retry_sidecar_path",
         "_ingress_retry_sidecar_dir", "_ne_wire_directory",
         "_ne_wire_filename", "_ne_wire_path",
         "_is_ne_wire_filename", "_ne_wire_filename_from_marker",
@@ -507,6 +509,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         "_identity_store_dirs_for_ne_wire",
         "_collect_sibling_wire_references",
         "_cleanup_ingress_retry_store",
+        "_reconcile_ingress_cleanup_record",
         "_ingress_retry_fields",
         "_store_ingress_retry_artifact",
         "_reconstruct_ingress_message",
@@ -665,6 +668,33 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             [json.loads(line).get("message_id_hex") for line in lines],
             "committed record must not survive cleanup",
         )
+
+    def test_startup_cleanup_skips_copy_for_unchanged_queue(self):
+        """An unchanged queue must not be copied and fsynced on every startup,
+        and stale temp files must be removed before any rewrite could need space."""
+        ns = self._build()
+        directory = self._dir()
+        store = directory / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+
+        queue = Path(ns["_ingress_retry_path"]())
+        queue.parent.mkdir(parents=True, exist_ok=True)
+        record = json.dumps({
+            "message_id_hex": (b"\xbb" * 32).hex(),
+            "packed_hex": "01",
+        })
+        queue.write_text(record + "\n", encoding="utf-8")
+        stale_tmp = queue.with_name(queue.name + ".tmp-stale")
+        stale_tmp.write_text("stale", encoding="utf-8")
+
+        with mock.patch.object(os, "fsync") as fsync:
+            ns["_cleanup_ingress_retry_store"]()
+        self.assertFalse(fsync.called,
+                         "unchanged queue cleanup must not fsync a temp copy")
+        self.assertEqual(record + "\n", queue.read_text(encoding="utf-8"))
+        self.assertFalse(stale_tmp.exists(),
+                         "stale queue temp files must be cleaned before a rewrite")
 
     def test_retry_streams_large_pending_queue(self):
         """The periodic retry pass must also stream the queue; buffering every
