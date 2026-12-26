@@ -1,0 +1,151 @@
+"""Exercise the real file-backed send path with the pinned transport packages."""
+import ast
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import tracemalloc
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+APP = Path(__file__).resolve().parents[2] / "app"
+
+
+class OutboxWireTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, "path", [str(APP), *sys.path]):
+            import outbox_wire
+        self.w = outbox_wire
+        rns = self.w.RNS
+        self.source = rns.Destination(rns.Identity(), rns.Destination.OUT, rns.Destination.SINGLE,
+                                      "lxmf", "delivery")
+        self.target = rns.Destination(rns.Identity(), rns.Destination.OUT, rns.Destination.SINGLE,
+                                      "lxmf", "delivery")
+        self.queue = tempfile.TemporaryFile()
+        self.addCleanup(self.queue.close)
+        ratchet = patch.object(rns.Identity, "get_ratchet", return_value=None)
+        ratchet.start()
+        self.addCleanup(ratchet.stop)
+
+    def frame(self, size, content, method="direct", ascii_only=True):
+        self.fields = {5: [["file.bin", bytes(range(256)) * (size // 256)]]}
+        data = base64.b64encode(self.w.mp.packb(self.fields)).decode()
+        record = dict(fieldsData=data, destHashHex=self.target.hash.hex(), content=content,
+                      sendId="abc", method=method, createdAt=1.0)
+        wire = json.dumps(record, ensure_ascii=ascii_only).replace("/", "\\/").encode()
+        self.queue.seek(0)
+        self.queue.write(b"prefix!" + wire + b"next")
+        self.queue.flush()
+        return self.queue.fileno(), 7, len(wire)
+
+    def test_large_replay_matches_stock_direct_and_propagated(self):
+        content = 'multibyte 你好 😀 \\"/\n' * 5000
+        args = self.frame(8 * 1024 * 1024, content)
+        w = self.w
+        lx = w.LXMF.LXMessage
+        body = w.Body()
+        tracemalloc.start()
+        try:
+            self.assertEqual(w.read_frame(*args)["sendId"], "abc")
+            w.read_frame(*args, body=body)
+            msg = w.FileMessage(self.target, self.source, body, lx.OPPORTUNISTIC)
+            msg.pack()
+            self.assertEqual(msg.method, lx.DIRECT)
+            self.assertEqual(msg.representation, lx.RESOURCE)
+            msg.packed = None
+            msg.desired_method = lx.PROPAGATED
+            msg.pack()
+            transient = msg.transient_id
+            msg.packed = None
+            msg.propagation_stamp = bytes(32)
+            msg.pack()
+            self.assertEqual(msg.transient_id, transient)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 2 * 1024 * 1024)
+        ordinary = lx(self.target, self.source, content, fields=self.fields, desired_method=lx.DIRECT)
+        ordinary.timestamp = msg.timestamp
+        ordinary.pack()
+        self.assertEqual(msg.hash, ordinary.hash)
+        self.assertEqual(b"".join(w._chunks(msg.packed)), ordinary.packed)
+        envelope = w.mp.unpackb(b"".join(w._chunks(msg.propagation_packed)))[1][0]
+        self.assertEqual(envelope[-32:], msg.propagation_stamp)
+        self.assertEqual(hashlib.sha256(envelope[:-32]).digest(), transient)
+        self.assertEqual(envelope[:16], self.target.hash)
+        self.assertEqual(self.target.identity.decrypt(envelope[16:-32]), ordinary.packed[16:])
+
+    def test_padded_base64_ends_exactly_at_chunk_boundary(self):
+        for padding in (1, 2):
+            fields = bytes(49152 - padding)
+            wire = json.dumps(dict(fieldsData=base64.b64encode(fields).decode(),
+                                   destHashHex="00", method="direct", content="")).encode()
+            self.queue.seek(0)
+            self.queue.write(wire)
+            self.queue.flush()
+            body = self.w.Body()
+            self.addCleanup(body.content.close)
+            self.addCleanup(body.fields.close)
+            self.w.read_frame(self.queue.fileno(), 0, len(wire), body)
+            self.assertEqual(b"".join(self.w._chunks(body.fields)), fields)
+
+    def test_unescaped_unicode_and_body_boundaries(self):
+        for text in ["😀", "中", "\\", '"', "\n", "\0", "𐐷"]:
+            for pad in range(12):
+                content = "a" * (65530 + pad) + text * 20
+                args = self.frame(256, content, ascii_only=False)
+                body = self.w.Body()
+                self.w.read_frame(*args, body=body)
+                self.assertEqual(b"".join(self.w._chunks(body.content)), content.encode())
+                self.assertEqual(b"".join(self.w._chunks(body.fields)), self.w.mp.packb(self.fields))
+                body.content.close()
+                body.fields.close()
+
+    def test_bridge_replays_after_compaction_and_applies_backpressure(self):
+        w = self.w
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = dict(_state=dict(started=True, router=router, destination=self.source),
+                  _lock=threading.RLock(), RNS=w.RNS, LXMF=w.LXMF, threading=threading, Any=object)
+        tree = ast.parse((APP / "rns_bridge.py").read_text())
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in ("outbox_header", "send_outbox_frame", "send_opportunistic")]
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "rns_bridge.py", "exec"), ns)
+        args = self.frame(2 * 1024 * 1024, "text")
+        self.assertEqual(ns["outbox_header"](*args), {"send_id": "abc"})
+        with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+            self.assertTrue(ns["send_outbox_frame"](*args)["ok"])
+            self.assertFalse(ns["send_outbox_frame"](*args)["ok"])
+        self.queue.close()
+        msg = router.pending_outbound[0]
+        msg.stamp = b"t" * 32
+        msg.defer_stamp = False
+        msg.stamp_cost = 1
+        msg.packed = None
+        msg.pack(payload_updated=True)
+        link = SimpleNamespace(type=w.RNS.Destination.LINK, status=w.RNS.Link.ACTIVE,
+                               mtu=500, traffic_timeout_factor=4, rtt=0.1, hash=bytes(16),
+                               encrypt=self.target.identity.encrypt)
+        msg._LXMessage__delivery_destination = link
+        segment = w.RNS.Resource.MAX_EFFICIENT_SIZE
+        with patch.object(w.RNS.Resource, "advertise"):
+            first = msg._LXMessage__as_resource()
+            reader = first.input_file
+            self.addCleanup(reader.close)
+            self.assertEqual(first.total_size, msg.packed_size)
+            self.assertEqual(first.total_segments, 3)
+            second = w.RNS.Resource(reader, link, segment_index=2, auto_compress=False)
+            for i, resource in enumerate((first, second)):
+                expected = os.pread(msg.packed.fileno(), segment, i * segment)
+                self.assertEqual(resource.hash, hashlib.sha256(expected + resource.random_hash).digest())
+        self.assertEqual(w.mp.unpackb(b"".join(w._chunks(msg.packed, 96)))[-1], msg.stamp)

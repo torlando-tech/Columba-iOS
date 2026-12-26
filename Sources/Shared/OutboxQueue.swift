@@ -48,7 +48,7 @@ import Foundation
 // MARK: - OutboxQueue
 
 /// Durable App-Group queue of pending outbound LXMF sends. The app appends on an
-/// IPC failure; the NE drains (read-all-and-clear) once its node is up.
+/// IPC failure. The node streams a snapshot and prunes confirmed frames.
 ///
 /// Direct structural mirror of `SharedFrameQueue`: a length-framed append-only
 /// file in the App-Group container, made thread- AND process-safe by a POSIX
@@ -97,41 +97,100 @@ public final class OutboxQueue: @unchecked Sendable {
         self.fileURL = containerURL.appendingPathComponent(name)
     }
 
+    /// Explicit backing file for hermetic probes without App Group entitlements.
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+    }
+
     // MARK: - Public API
 
     /// Append one pending send to the durable outbox (called by the app on an IPC
     /// failure). Thread- and process-safe via the POSIX file lock; concurrent
     /// appenders are serialized by the lock.
     ///
-    /// JSON-encodes `entry`, frames it with a 4-byte big-endian length, and writes
-    /// it to the end of the file. An entry that fails to encode (effectively
-    /// unreachable — `OutboxEntry` is all-Codable) is dropped silently rather than
-    /// corrupting the stream.
+    /// Preserve the existing JSON frame format without making a second
+    /// attachment-sized allocation. The caller already owns the source data.
     public func append(_ entry: OutboxEntry) {
-        guard let payload = try? JSONEncoder().encode(entry) else { return }
-
-        let length = UInt32(payload.count)
-        var header = Data(count: Self.headerSize)
-        header[0] = UInt8((length >> 24) & 0xFF)
-        header[1] = UInt8((length >> 16) & 0xFF)
-        header[2] = UInt8((length >> 8) & 0xFF)
-        header[3] = UInt8(length & 0xFF)
-
         withFileLock {
-            let fh: FileHandle
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
-                fh = handle
-            } else {
+            if !FileManager.default.fileExists(atPath: fileURL.path) {
                 FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-                guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
-                fh = handle
             }
-            fh.seekToEndOfFile()
-            fh.write(header)
-            fh.write(payload)
-            fh.closeFile()
+            guard let file = try? FileHandle(forUpdating: fileURL) else { return }
+            defer { try? file.close() }
+            guard let start = try? repairTailLocked(file) else { return }
+            do {
+                try file.write(contentsOf: Data(repeating: 0xff, count: Self.headerSize))
+                try writeEntry(entry, to: file)
+                let end = try file.offset()
+                guard var size = UInt32(exactly: end - start - 4)?.bigEndian, size != UInt32.max else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                try file.seek(toOffset: start)
+                try file.write(contentsOf: withUnsafeBytes(of: &size) { Data($0) })
+            } catch {
+                try? file.truncate(atOffset: start)
+            }
         }
+    }
+
+    /// Only a writer holding the lock can finish a frame. Skip payloads and
+    /// truncate a torn header, placeholder or short payload before any new
+    /// append. Replay takes the same clean boundary so concurrent appends
+    /// always start at or beyond the end of its snapshot.
+    private func repairTailLocked(_ file: FileHandle) throws -> UInt64 {
+        let end = try file.seekToEnd()
+        var offset: UInt64 = 0
+        while offset + 4 <= end {
+            var word: UInt32 = 0
+            guard Darwin.pread(file.fileDescriptor, &word, 4, off_t(offset)) == 4 else {
+                // An I/O error is not evidence that the tail was interrupted.
+                throw CocoaError(.fileReadUnknown)
+            }
+            let size = UInt32(bigEndian: word)
+            let next = offset + 4 + UInt64(size)
+            guard size != UInt32.max, next <= end else { break }
+            offset = next
+        }
+        if offset != end {
+            try file.truncate(atOffset: offset)
+            try file.seek(toOffset: offset)
+        }
+        return offset
+    }
+
+    private func writeEntry(_ entry: OutboxEntry, to file: FileHandle) throws {
+        var header: [String: Any] = [
+            "destHashHex": entry.destHashHex, "method": entry.method, "createdAt": entry.createdAt
+        ]
+        header["sendId"] = entry.sendId
+        header["messageHashHex"] = entry.messageHashHex
+        header["failureFallbackMethod"] = entry.failureFallbackMethod
+        var data = try JSONSerialization.data(withJSONObject: header)
+        data.removeLast() // extend the object with the two variable-sized values
+        data.append(Data(",\"content\":\"".utf8))
+        try file.write(contentsOf: data)
+        let scalars = entry.content.unicodeScalars
+        var start = scalars.startIndex
+        while start != scalars.endIndex {
+            let end = scalars.index(start, offsetBy: 8192, limitedBy: scalars.endIndex) ?? scalars.endIndex
+            try autoreleasepool {
+                let encoded = try JSONEncoder().encode(String(scalars[start..<end]))
+                try file.write(contentsOf: encoded.dropFirst().dropLast())
+            }
+            start = end
+        }
+        if let fields = entry.fieldsData {
+            try file.write(contentsOf: Data("\",\"fieldsData\":\"".utf8))
+            // A multiple of three keeps padding confined to the final chunk.
+            let step = 48 * 1024
+            for index in stride(from: fields.startIndex, to: fields.endIndex, by: step) {
+                try autoreleasepool {
+                    let bytes = fields[index..<min(index + step, fields.endIndex)]
+                    try file.write(contentsOf: bytes.base64EncodedData())
+                }
+            }
+        }
+        try file.write(contentsOf: Data("\"}".utf8))
     }
 
     /// Read every pending entry and clear the queue (called by the NE once its node
@@ -153,12 +212,109 @@ public final class OutboxQueue: @unchecked Sendable {
         }
     }
 
-    /// Non-destructive read: decode every entry in append order WITHOUT clearing
-    /// the file. Used by the outbox-replay path so that a replay can send entries
-    /// and only prune the ones it confirms as sent (P1 #3: a read-all-and-clear
-    /// here would drop entries the replay never reached if the extension stops
-    /// mid-loop). Concurrent app appends are preserved because the read is a plain
-    /// decode with no write.
+    enum ReplayOutcome {
+        case confirmed, retry, unreadable
+    }
+
+    /// A borrowed descriptor is valid only for the synchronous callback.
+    /// Large JSON frames stay on disk and the node reads them with pread.
+    struct Frame {
+        let descriptor: Int32
+        let offset: UInt64
+        let length: Int
+    }
+
+    /// Stream a stable prefix outside the append lock. Return whether there
+    /// is retryable work. Corrupt bytes alone never keep the timer alive.
+    @discardableResult
+    func replay(large: (Frame) -> ReplayOutcome,
+                confirm: (OutboxEntry) -> Bool) throws -> Bool {
+        let snapshot: Result<(FileHandle, UInt64)?, Error> = withFileLock {
+            Result {
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+                let file = try FileHandle(forUpdating: fileURL)
+                return (file, try repairTailLocked(file))
+            }
+        }
+        guard let (input, end) = try snapshot.get() else { return false }
+        let temporary = fileURL.appendingPathExtension(UUID().uuidString)
+        var output: FileHandle?
+        defer {
+            try? input.close()
+            try? output?.close()
+            if output != nil { try? FileManager.default.removeItem(at: temporary) }
+        }
+        func writer() throws -> FileHandle {
+            if let output { return output }
+            guard FileManager.default.createFile(atPath: temporary.path, contents: nil)
+            else { throw CocoaError(.fileWriteUnknown) }
+            let file = try FileHandle(forWritingTo: temporary)
+            output = file
+            return file
+        }
+        var retry = false
+        var offset: UInt64 = 0
+        var retainedStart: UInt64 = 0
+        while offset + 4 <= end {
+            let length: Int = try autoreleasepool {
+                try input.seek(toOffset: offset)
+                guard let header = try input.read(upToCount: 4), header.count == 4 else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return header.reduce(0) { ($0 << 8) | Int($1) }
+            }
+            let next = offset + 4 + UInt64(length)
+            guard next <= end else { throw CocoaError(.fileReadCorruptFile) }
+            let outcome = try autoreleasepool { () throws -> ReplayOutcome in
+                if length > 64 * 1024 {
+                    return large(Frame(descriptor: input.fileDescriptor, offset: offset + 4, length: length))
+                }
+                guard length > 0, let bytes = try input.read(upToCount: length),
+                      bytes.count == length,
+                      let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes)
+                else { return .unreadable }
+                return confirm(entry) ? .confirmed : .retry
+            }
+            switch outcome {
+            case .confirmed:
+                // Stream survivors as we go. No array of ranges or IDs grows
+                // with the queue. No rewrite at all if nothing was confirmed.
+                try copy(input, retainedStart..<offset, to: writer())
+                retainedStart = next
+            case .retry: retry = true
+            case .unreadable: break
+            }
+            offset = next
+        }
+        // Preserve concurrent appends after the locked snapshot boundary.
+        let result: Result<Bool, Error> = withFileLock {
+            Result {
+                let currentEnd = try input.seekToEnd()
+                if let output {
+                    try copy(input, retainedStart..<currentEnd, to: output)
+                    try output.synchronize()
+                    _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
+                }
+                return retry || currentEnd > end
+            }
+        }
+        return try result.get()
+    }
+
+    private func copy(_ input: FileHandle, _ range: Range<UInt64>, to output: FileHandle) throws {
+        try input.seek(toOffset: range.lowerBound)
+        var remaining = range.count
+        while remaining > 0 {
+            try autoreleasepool {
+                guard let chunk = try input.read(upToCount: min(remaining, 64 * 1024)),
+                      !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                try output.write(contentsOf: chunk)
+                remaining -= chunk.count
+            }
+        }
+    }
+
+    /// Full snapshot for inspection. The node uses replay(large:confirm:).
     public func pending() -> [OutboxEntry] {
         withFileLock {
             readAllLocked()
@@ -251,7 +407,11 @@ public final class OutboxQueue: @unchecked Sendable {
     /// file. Identical strategy to `SharedFrameQueue.withFileLock` — a separate lock
     /// file keeps the advisory lock off the data file itself, and a separate `.lock`
     /// per queue name means the outbox never contends with the frame queues.
+    private static let processLock = NSLock()
+
     private func withFileLock<T>(_ body: () -> T) -> T {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
         let lockPath = fileURL.path + ".lock"
 
         if !FileManager.default.fileExists(atPath: lockPath) {

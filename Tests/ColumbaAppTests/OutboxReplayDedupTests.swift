@@ -38,6 +38,86 @@ final class OutboxReplayDedupTests: XCTestCase {
         )
     }
 
+    func testStreamingReplayPreservesDeferredFailedAndConcurrentAppends() throws {
+        let queue = isolated().queue
+        let large = entry(sendId: "deferred", content: String(repeating: "a", count: 128 * 1024))
+        let legacy = entry(sendId: nil)
+        let failed = entry(sendId: "failed")
+        let later = entry(sendId: "appended")
+        [large, legacy, failed, legacy].forEach(queue.append)
+        var seen: [OutboxEntry] = []
+        let retry = try queue.replay(large: { _ in .retry }) { item in
+            seen.append(item)
+            if seen.count == 1 { queue.append(later) }
+            return seen.count == 1
+        }
+        XCTAssertTrue(retry)
+        XCTAssertEqual(seen, [legacy, failed, legacy])
+        XCTAssertEqual(queue.pending(), [large, failed, legacy, later])
+        let again = try queue.replay(large: { _ in .confirmed }) { _ in true }
+        XCTAssertFalse(again)
+        XCTAssertFalse(queue.hasEntries)
+    }
+
+    func testChunkedWriterRemainsDecodableWithUnicodeAndBase64Boundaries() {
+        let queue = isolated().queue
+        let attachment = Data(repeating: 0xff, count: 100_001)
+        let record = OutboxEntry(
+            destHashHex: "aa", content: String(repeating: "😀e\u{301}\n\"\\", count: 8193),
+            method: "direct", fieldsData: attachment, messageHashHex: nil,
+            sendId: "upload", createdAt: 42, failureFallbackMethod: "propagated"
+        )
+        queue.append(record)
+        XCTAssertEqual(queue.pending(), [record])
+    }
+
+    func testAppendRepairsInterruptedFrameBeforeAnyReplay() throws {
+        for tail in [Data([0, 0]), Data([0, 0, 0, 9, 123]), Data([255, 255, 255, 255, 123])] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let queue = OutboxQueue(fileURL: url)
+            let before = entry(sendId: "before")
+            let after = entry(sendId: "after")
+            queue.append(before)
+            let file = try FileHandle(forWritingTo: url)
+            try file.seekToEnd()
+            try file.write(contentsOf: tail)
+            try file.close()
+            queue.append(after)
+            var seen: [OutboxEntry] = []
+            XCTAssertTrue(try queue.replay(large: { _ in .retry }) {
+                seen.append($0)
+                return $0 == before
+            })
+            XCTAssertEqual(seen, [before, after])
+            XCTAssertEqual(queue.pending(), [after])
+        }
+    }
+
+    func testUnreadableTailAloneDoesNotScheduleAnotherPass() throws {
+        for tail in [Data([0, 0]), Data([0, 0, 0, 9, 123]), Data([0, 0, 0, 1, 123])] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let queue = OutboxQueue(fileURL: url)
+            queue.append(entry(sendId: "keep"))
+            let stream = try FileHandle(forWritingTo: url)
+            try stream.seekToEnd()
+            try stream.write(contentsOf: tail)
+            try stream.close()
+            XCTAssertTrue(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
+            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in true }))
+            XCTAssertEqual(try Data(contentsOf: url), tail.count == 5 && tail[3] == 1 ? tail : Data())
+            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
+            queue.append(entry(sendId: "after-repair"))
+            XCTAssertEqual(queue.pending(), [entry(sendId: "after-repair")])
+        }
+    }
+
+    func testOutboxHexPreservesLeadingZerosAndSlicedData() {
+        XCTAssertEqual(OutboxEntry.hex(Data()), "")
+        XCTAssertEqual(OutboxEntry.hex(Data([9, 0, 1, 15, 16, 254, 255]).dropFirst()), "00010f10feff")
+    }
+
     /// A sendId the NE has not recorded yet is a replay target.
     func testUnrecordedIdIsReplayed() {
         let coord = isolated()

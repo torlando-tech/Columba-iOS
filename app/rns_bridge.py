@@ -4660,9 +4660,35 @@ def next_hop_interface(dest_hash_hex: str) -> dict[str, Any]:
     return {"ok": True, "interface": name}
 
 
+def outbox_header(fd: int, offset: int, length: int) -> dict:
+    """Swift borrows the open snapshot descriptor synchronously to check dedup."""
+    from outbox_wire import read_frame
+    try:
+        header = read_frame(fd, offset, length)
+        return {"send_id": header.get("sendId")}
+    except (ValueError, TypeError, RecursionError):
+        return {"unreadable": True}
+
+
+def send_outbox_frame(fd: int, offset: int, length: int) -> dict:
+    """Do not retain the borrowed fd past the synchronous bridge operation."""
+    from outbox_wire import read_frame
+    try:
+        header = read_frame(fd, offset, length)
+        bytes.fromhex(header["destHashHex"])
+    except (ValueError, TypeError, RecursionError):
+        return {"unreadable": True}
+    return send_opportunistic(
+        header["destHashHex"], "", method=header["method"],
+        failure_fallback_method=header.get("failureFallbackMethod") or "",
+        replay=True, frame=(fd, offset, length),
+    )
+
+
 def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                        method: str = "opportunistic",
-                       failure_fallback_method: str = "") -> dict[str, Any]:
+                       failure_fallback_method: str = "", replay: bool = False,
+                       frame: tuple | None = None) -> dict[str, Any]:
     """Send an LXMF message and optionally retry an async failure once.
 
     `method` selects the initial LXMF desired method. When
@@ -4675,6 +4701,16 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         if not _state["started"]:
             return {"ok": False, "reason": "not-started"}
         router = _state["router"]
+        if replay:
+            # Bound retained router work too. Leave excess records in the
+            # durable queue until the router has drained its pending sends.
+            pending = router.pending_outbound
+            deferred = router.pending_deferred_stamps
+            if len(pending) + len(deferred) >= 8:
+                return {"ok": False, "reason": "router-busy"}
+            if frame and (any(hasattr(m, "body") for m in pending)
+                          or any(hasattr(m, "body") for m in deferred.values())):
+                return {"ok": False, "reason": "resource-busy"}
         local_dest = _state["destination"]
         try:
             dest_hash = bytes.fromhex(dest_hash_hex)
@@ -4722,14 +4758,19 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         ):
             return {"ok": False, "reason": "no-propagation-node"}
 
-        msg = LXMF.LXMessage(
-            peer_dest,
-            local_dest,
-            content,
-            title="",
-            fields=fields,
-            desired_method=desired_method,
-        )
+        if frame:
+            from outbox_wire import Body, FileMessage, read_frame
+            body = Body()
+            try:
+                read_frame(*frame, body=body)
+            except (ValueError, TypeError, RecursionError):
+                return {"unreadable": True}
+            msg = FileMessage(peer_dest, local_dest, body, desired_method)
+        else:
+            msg = LXMF.LXMessage(
+                peer_dest, local_dest, content, title="", fields=fields,
+                desired_method=desired_method,
+            )
 
         callback_lock = threading.RLock()
         callback_state = {
