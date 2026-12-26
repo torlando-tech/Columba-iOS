@@ -15,9 +15,12 @@ set -euo pipefail
 
 POC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
+export COLUMBA_RNS_PIN="55f485b87d3b5f9fe92efc22a855ff7755095f48"
+
 if [ "${1:-}" != "--locked" ]; then
     exec python3 - "$POC_ROOT" "$@" <<'PY'
 import fcntl
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -41,7 +44,15 @@ with (root / ".wheel-cache.lock").open("a") as lock:
             ["rsync", "-a", "--delete", str(root / ("wheels" + args[1])) + "/", str(destination) + "/"],
             pass_fds=(lock.fileno(),),
         )
-        raise SystemExit(result.returncode)
+        if result.returncode:
+            raise SystemExit(result.returncode)
+        # Keep the cache pristine. Apply this iOS-only delta to both hosts
+        # and to the CI reference payload until it lands in the pinned fork.
+        # Developer checkouts and explicit alternate revisions stay untouched.
+        pin = os.environ["COLUMBA_RNS_PIN"]
+        if not os.getenv("RETICULUM_LOCAL") and (os.getenv("RETICULUM_REF") or pin) == pin:
+            subprocess.run(["git", "apply", "--no-index", str(root / "support/rns-startup.patch")],
+                           cwd=destination, check=True, pass_fds=(lock.fileno(),))
 PY
 fi
 shift
@@ -77,7 +88,7 @@ PLATFORM_DEV="ios_13_0_arm64_iphoneos"
 # does not build for iOS). The native key-stamp hook keeps iOS link stamps
 # viable at the cost-18 default of rngit page servers, where the single-core
 # Python loop exceeds LINK_STAMP_TIMEOUT.
-RETICULUM_REF="${RETICULUM_REF:-55f485b87d3b5f9fe92efc22a855ff7755095f48}"
+RETICULUM_REF="${RETICULUM_REF:-$COLUMBA_RNS_PIN}"
 if [ -n "${RETICULUM_LOCAL:-}" ]; then
     echo "==> RETICULUM_LOCAL set — using local Reticulum checkout: $RETICULUM_LOCAL"
     RNS_SPEC="$RETICULUM_LOCAL"
