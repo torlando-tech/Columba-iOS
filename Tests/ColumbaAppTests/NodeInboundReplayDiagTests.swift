@@ -67,9 +67,9 @@ final class NodeInboundReplayDiagTests: XCTestCase {
             for i in timestamps.indices {
                 try db.execute(sql: """
                     INSERT INTO messages(message_id, conversation_hash, destination_hash,
-                        source_hash, signature, timestamp, content, state, method, incoming,
+                        source_hash, signature, timestamp, title, content, state, method, incoming,
                         packed_lxmf, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, X'', ?, X'61', 8, 1, 1, X'80', 0, 0)
+                    VALUES (?, ?, ?, ?, X'', ?, X'', X'61', 8, 1, 1, X'80', 0, 0)
                     """, arguments: [ids[i], peer, peer, peer, timestamps[i]])
             }
         }
