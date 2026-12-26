@@ -44,6 +44,9 @@ _INBOX_TABLE = """CREATE TABLE IF NOT EXISTS ne_inbox (
 def _extract(names):
     tree = ast.parse(BRIDGE.read_text())
     wanted = set(names)
+    if "_cleanup_ingress_retry_store" in wanted:
+        wanted.update({"_retry_lines", "_retry_line", "_RETRY_LINE_LIMIT",
+                       "_migrate_legacy_wires", "_extract_legacy_wire"})
     # Extract the real bounded-read dependencies as well as the functions.
     # Omitting these makes drain_inbox catch NameError and return an empty page.
     if "drain_inbox" in wanted:
@@ -621,6 +624,41 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         ns["_retry_pending_ingress"]()
         self.assertEqual(1, self._grdb_message_count(store),
                          "a retried message must be projected exactly once (idempotent)")
+
+    def test_single_legacy_wire_stays_bounded_through_retry(self):
+        ns = self._build()
+        store = self._dir() / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+        wire = bytes(range(256)) * 32768
+        mid = b"a" * 32
+        self._write_queue_records(ns, [{
+            "packed_hex": wire.hex(), "message_id_hex": mid.hex(),
+            "source_hash_hex": "11" * 16, "destination_hash_hex": "22" * 16,
+        }])
+        tracemalloc.start()
+        try:
+            ns["_cleanup_ingress_retry_store"]()
+            self.assertEqual(ns["_retry_pending_ingress"](), 1)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 4 * 1024 * 1024)
+        finally:
+            tracemalloc.stop()
+        ns["_grdb_conn"].close()
+        self.assertEqual(self._artifact_lines(ns), [])
+        self.assertEqual(Path(ns["_ne_wire_path"](mid.hex() + ".lxmf")).read_bytes(), wire)
+
+    def test_failed_migration_preserves_original_and_removes_staging(self):
+        ns = self._build()
+        ns["_grdb_path"] = str(self._dir() / "lxmf-swift.db")
+        self._write_queue_records(ns, [{"packed_hex": "01" * 600000, "message_id_hex": "ab" * 32}])
+        queue = Path(ns["_ingress_retry_path"]())
+        original = queue.read_bytes()
+        with mock.patch.object(os, "replace", side_effect=OSError("no space")):
+            ns["_cleanup_ingress_retry_store"]()
+        self.assertEqual(queue.read_bytes(), original)
+        self.assertFalse(list(Path(ns["_ingress_retry_sidecar_dir"]()).iterdir()))
+        self.assertEqual(ns["_retry_pending_ingress"](), 0)
+        self.assertEqual(queue.read_bytes(), original)
 
     def test_startup_cleanup_streams_large_pending_queue(self):
         """A large ingress-retry queue must not be buffered whole into the NE

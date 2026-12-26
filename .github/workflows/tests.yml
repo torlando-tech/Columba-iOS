@@ -12,6 +12,20 @@ concurrency:
 
 # The single app artifact includes both process adapters. UI tests run separately.
 jobs:
+  startup-memory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Exercise Python and native SQLite memory budgets
+        run: >-
+          python -m unittest -v
+          Tests.static.test_rns_bridge_persistence
+          Tests.static.test_rns_bridge_inbox
+          Tests.static.test_sqlite_memory_budget
+
   static:
     # Fast lane: source-text contracts + native stamp regressions. No app
     # build, so it gates in ~4 minutes while the build lanes churn.
@@ -90,8 +104,6 @@ jobs:
             Tests.static.test_voice_messages \
             Tests.static.test_discovered_interfaces_contract \
             Tests.static.test_ios_rnode_driver \
-            Tests.static.test_rns_bridge_persistence \
-            Tests.static.test_rns_bridge_inbox \
             Tests.static.test_rns_bridge_announce_rates \
             Tests.static.test_rns_memory_limits \
             Tests.static.test_memory_attribution \
