@@ -34,6 +34,39 @@ class StartupStorageTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_ratchets_stream_all_fields_without_batch_copy(self):
+        from RNS.Storage import KnownDestinationsStore
+
+        def row(i):
+            return (i.to_bytes(16, "big"), (i + 1).to_bytes(32, "little"), i + 0.125)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = KnownDestinationsStore(str(Path(tmp) / "ratchets.db"))
+            try:
+                count = 8192
+                store._conn.executemany(
+                    "INSERT INTO ratchets(destination_hash, ratchet, received) VALUES (?, ?, ?)",
+                    (row(i) for i in range(count)),
+                )
+                # SQLite does not guarantee order. Record coverage in one byte
+                # per ID without keeping any returned rows alive.
+                seen = bytearray(count)
+                tracemalloc.start()
+                try:
+                    for destination, ratchet, received in store.load_ratchets():
+                        i = int.from_bytes(destination, "big")
+                        self.assertLess(i, count)
+                        self.assertFalse(seen[i])
+                        self.assertEqual((destination, ratchet, received), row(i))
+                        seen[i] = 1
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(sum(seen), count)
+                self.assertLess(peak, 512 * 1024)
+            finally:
+                store.close()
+
     def test_streams_path_and_nested_tunnel_snapshots(self):
         from RNS.Transport import _saved_paths, _saved_tunnels, _table_entries
         from RNS.vendor import umsgpack
