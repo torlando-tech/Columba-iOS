@@ -12,6 +12,7 @@
 //
 
 import XCTest
+import GRDB
 @testable import ColumbaApp
 import RNSAPI
 
@@ -48,6 +49,90 @@ final class NodeInboundReplayDiagTests: XCTestCase {
 
     private static func hexPrefix8(_ data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined().prefix(8).description
+    }
+
+    private func seedReplay(_ timestamps: [Int]) async throws -> (MessageRepository, [Data]) {
+        let path = try temporaryDatabaseURL().path
+        let repository = try MessageRepository(grdbPath: path)
+        let peer = Data(repeating: 1, count: 16)
+        try await repository.ensureConversation(peer, displayName: nil)
+        let ids = timestamps.indices.map { i -> Data in
+            var id = Data(repeating: 0, count: 32)
+            id[30] = UInt8(i >> 8)
+            id[31] = UInt8(i & 255)
+            return id
+        }
+        let pool = try DatabasePool(path: path)
+        try await pool.write { db in
+            for i in timestamps.indices {
+                try db.execute(sql: """
+                    INSERT INTO messages(message_id, conversation_hash, destination_hash,
+                        source_hash, signature, timestamp, content, state, method, incoming,
+                        packed_lxmf, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, X'', ?, X'61', 8, 1, 1, X'80', 0, 0)
+                    """, arguments: [ids[i], peer, peer, peer, timestamps[i]])
+            }
+        }
+        return (repository, ids)
+    }
+
+    private func drain(_ replay: NodeInboundReplay) async {
+        let finished = expectation(description: "catchUp returned")
+        Task { @MainActor in
+            await replay.catchUp()
+            finished.fulfill()
+        }
+        await fulfillment(of: [finished], timeout: 30)
+    }
+
+    func testCatchUpCheckpointsEveryTiedSuccessAcrossPages() async throws {
+        let (repository, ids) = try await seedReplay(Array(repeating: 10, count: 407))
+        let scope = UUID().uuidString
+        defer { SharedDefaults.suite.removeObject(forKey: "modelb_inbound_checkpoint_\(scope)") }
+        var attempts: [Data] = []
+        let replay = NodeInboundReplay(repository: repository, identityScope: scope) { message in
+            attempts.append(message.hash)
+            return true
+        }
+        await drain(replay)
+        XCTAssertEqual(attempts, ids)
+        // A new driver must use the durable checkpoint, including the last
+        // partial page of hashes at the same watermark.
+        let restarted = NodeInboundReplay(repository: repository, identityScope: scope) { _ in
+            XCTFail("Replayed a completed message")
+            return true
+        }
+        await drain(restarted)
+    }
+
+    func testPendingFailuresRetryOncePerDrainInTimestampOrder() async throws {
+        // Reverse timestamp order relative to ID, spanning both the 500-ID
+        // SQL bind chunks and the 200-message driver batches.
+        let (repository, ids) = try await seedReplay(Array((1...505).reversed()))
+        let scope = UUID().uuidString
+        defer { SharedDefaults.suite.removeObject(forKey: "modelb_inbound_checkpoint_\(scope)") }
+        var attempts: [Data] = []
+        var failures = Set(ids)
+        let replay = NodeInboundReplay(repository: repository, identityScope: scope) { message in
+            attempts.append(message.hash)
+            return !failures.contains(message.hash)
+        }
+        let ordered = Array(ids.reversed())
+        await drain(replay)
+        XCTAssertEqual(attempts, ordered)
+        attempts.removeAll()
+        failures = Set(ordered.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? $0.element : nil })
+        await drain(replay)
+        XCTAssertEqual(attempts, ordered)
+        let remaining = ordered.filter { failures.contains($0) }
+        XCTAssertGreaterThan(remaining.count, 200)
+        attempts.removeAll()
+        failures.removeAll()
+        await drain(replay)
+        XCTAssertEqual(attempts, remaining)
+        attempts.removeAll()
+        await drain(replay)
+        XCTAssertTrue(attempts.isEmpty)
     }
 
     func testLiveInboundIsEchoedToDiagLog() async throws {

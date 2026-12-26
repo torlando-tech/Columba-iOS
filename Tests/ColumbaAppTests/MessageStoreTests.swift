@@ -217,6 +217,12 @@ final class MessageStoreTests: XCTestCase {
         let first = try await repository.replayIDs(since: 10, excluding: [], limit: 200)
         XCTAssertEqual(first.count, 200)
         XCTAssertEqual(first.first, Data(repeating: 2, count: 32))
+        let retryPlan = try await pool.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + MessageRepository.replayRetrySQL(count: first.count),
+                             arguments: StatementArguments(first)).map { $0["detail"] as String }
+        }
+        XCTAssertTrue(retryPlan.contains { $0.contains("SEARCH messages") && $0.contains("message_id=?") },
+                      "Expected keyed retries, got \(retryPlan)")
         let next = try await repository.replayIDs(since: 10, excluding: Set(first), limit: 200)
         XCTAssertEqual(next, (202...205).map { Data(repeating: UInt8($0), count: 32) })
 

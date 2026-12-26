@@ -43,7 +43,7 @@ import os.log
 public final class NodeInboundReplay {
 
     private let repository: MessageRepository
-    private let handler: IncomingMessageHandler
+    private let process: @MainActor (RNSAPI.LXMessage) async -> Bool
     private let observer = NotificationObserver()
     private let logger = Logger(subsystem: "network.columba.Columba", category: "NodeInboundReplay")
 
@@ -101,13 +101,19 @@ public final class NodeInboundReplay {
         }
     }
 
-    public init(repository: MessageRepository, handler: IncomingMessageHandler, identityScope: String) {
-        self.repository = repository
-        self.handler = handler
-        self.scope = identityScope.isEmpty ? "default" : identityScope
-        // Background hosting: the NE posts the inbound notification on receipt, so the app's
-        // replay must not double-notify — it only does field side-channel work.
+    public convenience init(repository: MessageRepository, handler: IncomingMessageHandler, identityScope: String) {
+        // The node host has already posted the notification.
         handler.suppressUserNotifications = true
+        self.init(repository: repository, identityScope: identityScope) { message in
+            await handler.handleInbound(message).value
+        }
+    }
+
+    init(repository: MessageRepository, identityScope: String,
+         process: @escaping @MainActor (RNSAPI.LXMessage) async -> Bool) {
+        self.repository = repository
+        self.process = process
+        self.scope = identityScope.isEmpty ? "default" : identityScope
     }
 
     /// Subscribe to the NE's Darwin "new message" ping and do an initial catch-up
@@ -146,17 +152,24 @@ public final class NodeInboundReplay {
             catchUpWaiters.removeAll()
             for waiter in waiters { waiter.resume() }
         }
-        // A persistent failure gets one attempt per drain. It must not
-        // monopolize the next batch or cause an endless immediate rescan.
-        var attemptedFailures = Set<String>()
+        // Freeze the ordered retry list for this drain. A failure remains in
+        // the checkpoint but cannot consume another page until the next drain.
+        var checkpoint = loadCheckpoint()
+        let ids = Set(checkpoint.failed).compactMap { Data(hexString: $0) }
+        do {
+            checkpoint.failed = try await repository.orderedReplayRetries(ids).map(Self.hex)
+        } catch {
+            logger.error("Inbound retry scan failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        var remaining = checkpoint.failed[...]
         repeat {
             rescanRequested = false
-            await drainOnce(attemptedFailures: &attemptedFailures)
+            await drainOnce(checkpoint: &checkpoint, remaining: &remaining)
         } while rescanRequested
     }
 
-    private func drainOnce(attemptedFailures: inout Set<String>) async {
-        let checkpoint = loadCheckpoint()
+    private func drainOnce(checkpoint: inout Checkpoint, remaining: inout ArraySlice<String>) async {
         // Watermark 0 on first run → full catch-up of everything the NE already
         // persisted (NOT "now", which would drop pending messages). The end state
         // is each peer's latest pin + all reactions/replies applied.
@@ -164,7 +177,7 @@ public final class NodeInboundReplay {
         let boundary = Set(checkpoint.boundary)
         var failed = Set(checkpoint.failed)
 
-        let retries = failed.subtracting(attemptedFailures).prefix(Self.batchCap)
+        let retries = remaining.prefix(Self.batchCap)
         let room = Self.batchCap - retries.count
         let fresh: [Data]
         do {
@@ -174,6 +187,7 @@ public final class NodeInboundReplay {
             logger.error("Inbound replay scan failed: \(error.localizedDescription, privacy: .public)")
             return
         }
+        remaining = remaining.dropFirst(retries.count)
         let batch = Array(retries) + fresh.prefix(room).map(Self.hex)
         var maxTS = watermark
         var succeededAtMax: Set<String> = []
@@ -190,7 +204,6 @@ public final class NodeInboundReplay {
                 m = message
             } catch {
                 failed.insert(hex)
-                attemptedFailures.insert(hex)
                 continue
             }
             // NO-PII: envelope/metadata only (prefixed hashes, byte counts,
@@ -206,12 +219,11 @@ public final class NodeInboundReplay {
             // done; on failure (a transient required-write error) keep it in `failed`
             // to retry, but still let the watermark advance past it so it never
             // head-of-line-blocks newer messages.
-            let ok = await handler.handleInbound(m).value
+            let ok = await process(m)
             if ok {
                 failed.remove(hex)
             } else {
                 failed.insert(hex)
-                attemptedFailures.insert(hex)
             }
             if !retries.contains(hex), m.timestamp > maxTS { maxTS = m.timestamp; succeededAtMax.removeAll() }
             if m.timestamp == maxTS, ok { succeededAtMax.insert(hex) }
@@ -223,9 +235,10 @@ public final class NodeInboundReplay {
         if maxTS == watermark { newBoundary.formUnion(boundary) }
 
         // One atomic write of watermark + boundary + failed together.
-        saveCheckpoint(Checkpoint(watermark: maxTS, boundary: Array(newBoundary), failed: Array(failed)))
+        checkpoint = Checkpoint(watermark: maxTS, boundary: Array(newBoundary), failed: Array(failed))
+        saveCheckpoint(checkpoint)
 
-        let hasMore = fresh.count > room || !failed.isSubset(of: attemptedFailures)
+        let hasMore = fresh.count > room || !remaining.isEmpty
         logger.info("Model B replay: processed \(batch.count, privacy: .public) inbound message(s); \(failed.count, privacy: .public) pending retry\(hasMore ? " (more queued)" : "")")
 
         if hasMore { rescanRequested = true }

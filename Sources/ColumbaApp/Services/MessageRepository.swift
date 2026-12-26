@@ -588,6 +588,42 @@ public actor MessageRepository {
         }
     }
 
+    // Filtering incoming in SQL can make SQLite walk the entire inbound
+    // covering index for every bind chunk. Seek by primary key instead.
+    static func replayRetrySQL(count: Int) -> String {
+        let placeholders = Array(repeating: "?", count: count).joined(separator: ", ")
+        return """
+            SELECT message_id, timestamp, incoming FROM messages
+            WHERE message_id IN (\(placeholders))
+            """
+    }
+
+    /// Resolve the checkpoint once per drain. Older checkpoints saved failures
+    /// in arbitrary order. Sort across all bind chunks before taking a page,
+    /// without reading packed wires. Deleted or outgoing rows need no retry.
+    func orderedReplayRetries(_ ids: [Data]) async throws -> [Data] {
+        guard !ids.isEmpty else { return [] }
+        return try await replacementPool.read { db in
+            var pending: [(id: Data, timestamp: Double)] = []
+            for start in stride(from: 0, to: ids.count, by: Self.conversationQueryChunkSize) {
+                let end = min(start + Self.conversationQueryChunkSize, ids.count)
+                let chunk = Array(ids[start..<end])
+                let cursor = try Row.fetchCursor(db, sql: Self.replayRetrySQL(count: chunk.count),
+                                                 arguments: StatementArguments(chunk))
+                while let row = try cursor.next() {
+                    let incoming: Bool = row["incoming"]
+                    guard incoming else { continue }
+                    pending.append((row["message_id"], row["timestamp"]))
+                }
+            }
+            pending.sort {
+                if $0.timestamp == $1.timestamp { return $0.id.lexicographicallyPrecedes($1.id) }
+                return $0.timestamp < $1.timestamp
+            }
+            return pending.map { $0.id }
+        }
+    }
+
     /// Capture the current monotonic insertion boundary of the canonical message
     /// table. `messages.rowid` is unsuitable because SQLite can reuse the deleted
     /// highest rowid; the app-owned AUTOINCREMENT ledger cannot reuse sequences.
