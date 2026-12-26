@@ -907,11 +907,31 @@ def _quarantine_inbox_event(seq: int, reason: str) -> dict:
         "seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, "
         "reason TEXT NOT NULL)"
     )
-    _inbox_conn.execute(
-        "INSERT OR IGNORE INTO ne_inbox_quarantine(seq,kind,payload,reason) "
-        "SELECT seq,kind,payload,? FROM ne_inbox WHERE seq=?", (reason, seq)
-    )
-    _inbox_conn.commit()
+    # Even INSERT ... SELECT payload (and some zeroblob layouts) can
+    # allocate the whole row. Keep small records in the existing schema.
+    # Oversized rows have an empty payload and ordered, lossless byte chunks.
+    with _inbox_conn:
+        if not _inbox_conn.execute(
+            "SELECT 1 FROM ne_inbox_quarantine WHERE seq=?", (seq,)
+        ).fetchone():
+            with _inbox_conn.blobopen("ne_inbox", "payload", seq, readonly=True) as src:
+                oversized = len(src) > _INBOX_BATCH_BYTES
+                _inbox_conn.execute(
+                    "INSERT INTO ne_inbox_quarantine(seq,kind,payload,reason) "
+                    "SELECT seq,kind,?,? FROM ne_inbox WHERE seq=?",
+                    ("" if oversized else src.read().decode("utf-8", "replace"), reason, seq),
+                )
+                if oversized:
+                    _inbox_conn.execute(
+                        "CREATE TABLE IF NOT EXISTS ne_inbox_quarantine_chunks ("
+                        "seq INTEGER, offset INTEGER, bytes BLOB NOT NULL, "
+                        "PRIMARY KEY(seq, offset)) WITHOUT ROWID"
+                    )
+                    while chunk := src.read(64 * 1024):
+                        _inbox_conn.execute(
+                            "INSERT INTO ne_inbox_quarantine_chunks VALUES(?,?,?)",
+                            (seq, src.tell() - len(chunk), chunk),
+                        )
     RNS.log(f"rns_bridge: inbox row {seq} quarantined: {reason}", RNS.LOG_WARNING)
     return {"kind": "inbox_error", "t": 0, "seq": seq, "reason": reason}
 
@@ -932,18 +952,19 @@ def drain_inbox() -> list:
             return []
         try:
             rows = _inbox_conn.execute(
-                "SELECT seq, length(CAST(payload AS BLOB)) FROM ne_inbox "
+                "SELECT seq FROM ne_inbox "
                 "ORDER BY seq ASC LIMIT ?", (_INBOX_BATCH_ROWS,)
             ).fetchall()
             out = []
             wire_bytes = 2  # JSON array brackets
-            for seq, size in rows:
-                if size is None or size > _INBOX_BATCH_BYTES:
+            for (seq,) in rows:
+                # blobopen works on TEXT, measures bytes without a CAST and
+                # does not require a particular iOS SQLite octet_length build.
+                with _inbox_conn.blobopen("ne_inbox", "payload", seq, readonly=True) as blob:
+                    payload = blob.read() if len(blob) <= _INBOX_BATCH_BYTES else None
+                if payload is None:
                     event = _quarantine_inbox_event(seq, "payload exceeds replay byte limit")
                 else:
-                    payload = _inbox_conn.execute(
-                        "SELECT payload FROM ne_inbox WHERE seq=?", (seq,)
-                    ).fetchone()[0]
                     try:
                         event = json.loads(payload)
                         if not isinstance(event, dict):
@@ -1388,7 +1409,7 @@ def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
         if os.path.isfile(queue_path):
             try:
                 with open(queue_path, "r", encoding="utf-8") as fh:
-                    for raw_line in fh:
+                    for raw_line in _retry_lines(fh):
                         line = raw_line.strip()
                         if not line:
                             continue
@@ -1537,7 +1558,7 @@ def _wire_file_is_referenced(filename: str) -> bool:
         return False
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            for line in fh:
+            for line in _retry_lines(fh):
                 try:
                     record = json.loads(line)
                 except Exception:  # noqa: BLE001
@@ -1595,6 +1616,95 @@ def _cleanup_resource_staging(config_dir: str) -> None:
             RNS.log(f"rns_bridge: removed {removed} orphaned resource staging file(s)", RNS.LOG_DEBUG)
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: resource staging cleanup failed: {e}", RNS.LOG_WARNING)
+
+
+# Above the normal 128 KiB inline hex maximum, with room for metadata.
+# A failed conversion must never fall back to an unbounded read on retry.
+_RETRY_LINE_LIMIT = 512 * 1024
+
+
+def _retry_line(src):
+    line = src.readline(_RETRY_LINE_LIMIT + 1)
+    if len(line) > _RETRY_LINE_LIMIT:
+        raise ValueError("oversized ingress retry record needs migration")
+    return line
+
+
+def _retry_lines(src):
+    while line := _retry_line(src):
+        yield line
+
+
+def _extract_legacy_wire(src, first: bytes, directory: str, staged: list) -> bytes:
+    """Decode the old json.dumps packed_hex field without parsing its full string."""
+    import re
+    match = re.search(rb'"packed_hex"\s*:\s*"', first)
+    if not match:
+        raise ValueError("unsupported oversized ingress record")
+    prefix = first[:match.start()]
+    src.seek(match.end() - len(first), os.SEEK_CUR)
+    os.makedirs(directory, exist_ok=True)
+    name = os.urandom(16).hex() + ".lxmf"
+    path = os.path.join(directory, name)
+    with open(path, "xb") as dst:
+        staged.append(path)
+        while True:
+            chunk = src.readline(64 * 1024)
+            if not chunk or b"\n" in chunk and b'"' not in chunk:
+                raise ValueError("truncated legacy wire")
+            digits, end, rest = chunk.partition(b'"')
+            dst.write(bytes.fromhex(digits.decode("ascii")))
+            if end:
+                break
+        size = dst.tell()
+        dst.flush()
+        os.fsync(dst.fileno())
+    # Restore the cursor to immediately after the closing quote. The tail
+    # contains the message ID in 0.2.11, where packed_hex was the first key.
+    src.seek(-len(rest), os.SEEK_CUR)
+    record = json.loads(prefix + b'"packed_hex":""' + _retry_line(src))
+    if record.pop("packed_hex") or "packed_file" in record or "wire_file" in record:
+        raise ValueError("ambiguous legacy wire")
+    record.update(packed_file=name, packed_size=size)
+    result = (json.dumps(record) + "\n").encode()
+    if len(result) > _RETRY_LINE_LIMIT:
+        raise ValueError("oversized ingress metadata")
+    return result
+
+
+def _migrate_legacy_wires(path: str) -> None:
+    """Caller holds the queue lock. Publish sidecars before replacing JSONL.
+
+    Leave the original intact on any failure. Startup GC collects abandoned
+    sidecars after the next successful reconciliation.
+    """
+    if not os.path.isfile(path) or os.path.getsize(path) <= _RETRY_LINE_LIMIT:
+        return
+    with open(path, "rb") as src:
+        while first := src.readline(_RETRY_LINE_LIMIT + 1):
+            if len(first) > _RETRY_LINE_LIMIT:
+                break
+        else:
+            return
+        src.seek(0)
+        temp = path + ".tmp-" + os.urandom(8).hex()
+        staged = []
+        try:
+            with open(temp, "xb") as dst:
+                while first := src.readline(_RETRY_LINE_LIMIT + 1):
+                    if len(first) > _RETRY_LINE_LIMIT:
+                        first = _extract_legacy_wire(src, first, _ingress_retry_sidecar_dir(), staged)
+                    dst.write(first)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(temp, path)
+        except Exception:
+            for artifact in [temp, *staged]:
+                try:
+                    os.unlink(artifact)
+                except OSError:
+                    pass
+            raise
 
 
 def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -> bool:
@@ -1696,6 +1806,7 @@ def _cleanup_ingress_retry_store() -> None:
                 except Exception:  # noqa: BLE001
                     pass
 
+            _migrate_legacy_wires(path)
             pending_wires: set[str] = set()
             pending_legacy: set[str] = set()
             changed = False
@@ -1705,7 +1816,7 @@ def _cleanup_ingress_retry_store() -> None:
                     # First pass: reconcile each record without copying unchanged
                     # queues. Collect sidecar references while streaming.
                     with open(path, "r", encoding="utf-8") as src:
-                        for raw_line in src:
+                        for raw_line in _retry_lines(src):
                             line = raw_line.strip()
                             if not line:
                                 continue
@@ -1742,7 +1853,7 @@ def _cleanup_ingress_retry_store() -> None:
                     if changed:
                         temp_path = path + ".tmp-" + os.urandom(8).hex()
                         with open(path, "r", encoding="utf-8") as src, open(temp_path, "w", encoding="utf-8") as dst:
-                            for raw_line in src:
+                            for raw_line in _retry_lines(src):
                                 line = raw_line.strip()
                                 if not line:
                                     continue
@@ -1980,7 +2091,7 @@ def _retry_pending_ingress() -> int:
         try:
             with open(path, "rb") as src:
                 while src.tell() < snapshot_end:
-                    raw = src.readline()
+                    raw = _retry_line(src)
                     if not raw:
                         break
                     line = raw.decode("utf-8", errors="replace").strip()
@@ -1996,6 +2107,12 @@ def _retry_pending_ingress() -> int:
                         drop_keys.add(key)
                         continue
                     try:
+                        # A prior attempt may have moved the legacy wire before
+                        # its database write failed. Resolve the same validated
+                        # destination as startup cleanup, without rewriting the
+                        # durable record until the projection commits.
+                        if fields.get("packed_file"):
+                            _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
                         projected_ok = _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields))
                     except Exception:  # noqa: BLE001
                         projected_ok = False
@@ -2022,7 +2139,7 @@ def _retry_pending_ingress() -> int:
                 with open(path, "rb") as src, open(failure_path, "w", encoding="utf-8") as out_fh:
                     # Stream the snapshot again to copy only retained failures.
                     while src.tell() < snapshot_end:
-                        raw = src.readline()
+                        raw = _retry_line(src)
                         if not raw:
                             break
                         line = raw.decode("utf-8", errors="replace").strip()
@@ -2038,7 +2155,7 @@ def _retry_pending_ingress() -> int:
                         with open(path, "rb") as disk_fh:
                             disk_fh.seek(snapshot_end)
                             while True:
-                                raw = disk_fh.readline()
+                                raw = _retry_line(disk_fh)
                                 if not raw:
                                     break
                                 line = raw.decode("utf-8", errors="replace").strip()
@@ -2048,7 +2165,7 @@ def _retry_pending_ingress() -> int:
                                     continue  # already accounted for in the snapshot
                                 out_fh.write(line + "\n")
                     except Exception as e:  # noqa: BLE001
-                        RNS.log(f"rns_bridge: ingress-retry disk re-read failed: {e}", RNS.LOG_DEBUG)
+                        raise RuntimeError("ingress retry tail unreadable") from e
                     out_fh.flush()
                     os.fsync(out_fh.fileno())
                 # Rewrite the queue atomically before deleting obsolete legacy
@@ -2206,79 +2323,85 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 if prev is not None and prev[0] is not None:
                     stored_created_at = float(prev[0])
 
-            # 1. Conversation upsert (foreign key requires it first). Mirrors
-            #    LXMFSwift: set preview/timestamp if newer, increment unread if
-            #    inbound. Skipped for telemetry-only location shares (see above)
-            #    and for an already-stored message (idempotency, see P1 #11).
-            if not skip_conversation and not already_stored:
-                cur = conn.execute(
-                    "SELECT destination_hash, last_message_timestamp, unread_count "
-                    "FROM conversations WHERE destination_hash = ?",
-                    (conversation_hash,),
-                )
-                conv = cur.fetchone()
-                preview = None
-                try:
-                    preview = content.decode("utf-8")[:100] if content else None
-                except Exception:  # noqa: BLE001
-                    preview = None
-                if conv is None:
-                    # `is_pinned` is omitted from the column list on purpose so
-                    # the schema DEFAULT 0 applies - binding an explicit NULL
-                    # would store NULL and the app's ConversationRecord (a
-                    # non-optional Int) then fails to decode the whole row,
-                    # throwing every getConversations() and freezing the Chats
-                    # list (see 559eccb4 inbound regression).
-                    conn.execute(
-                        "INSERT INTO conversations "
-                        "(destination_hash, display_name, last_message_timestamp, "
-                        " last_message_preview, unread_count, is_unread, is_favorite, "
-                        " icon_name, icon_fg_color, icon_bg_color, "
-                        " created_at, updated_at) "
-                        "VALUES (?,?,?,?,?,?,0,NULL,NULL,NULL,?,?)",
-                        (conversation_hash, None, timestamp, preview, 1, 1, now, now),
+            try:
+                # 1. Conversation upsert (foreign key requires it first). Mirrors
+                #    LXMFSwift: set preview/timestamp if newer, increment unread if
+                #    inbound. Skipped for telemetry-only location shares (see above)
+                #    and for an already-stored message (idempotency, see P1 #11).
+                if not skip_conversation and not already_stored:
+                    cur = conn.execute(
+                        "SELECT destination_hash, last_message_timestamp, unread_count "
+                        "FROM conversations WHERE destination_hash = ?",
+                        (conversation_hash,),
                     )
-                else:
-                    _, last_ts, unread = conv
-                    if timestamp >= (last_ts or 0):
+                    conv = cur.fetchone()
+                    preview = None
+                    try:
+                        preview = content.decode("utf-8")[:100] if content else None
+                    except Exception:  # noqa: BLE001
+                        preview = None
+                    if conv is None:
+                        # `is_pinned` is omitted from the column list on purpose so
+                        # the schema DEFAULT 0 applies - binding an explicit NULL
+                        # would store NULL and the app's ConversationRecord (a
+                        # non-optional Int) then fails to decode the whole row,
+                        # throwing every getConversations() and freezing the Chats
+                        # list (see 559eccb4 inbound regression).
                         conn.execute(
-                            "UPDATE conversations SET last_message_timestamp=?, "
-                            "last_message_preview=COALESCE(?, last_message_preview), "
-                            "unread_count=?, is_unread=1, updated_at=? "
-                            "WHERE destination_hash=?",
-                            (timestamp, preview, int(unread or 0) + 1, now, conversation_hash),
+                            "INSERT INTO conversations "
+                            "(destination_hash, display_name, last_message_timestamp, "
+                            " last_message_preview, unread_count, is_unread, is_favorite, "
+                            " icon_name, icon_fg_color, icon_bg_color, "
+                            " created_at, updated_at) "
+                            "VALUES (?,?,?,?,?,?,0,NULL,NULL,NULL,?,?)",
+                            (conversation_hash, None, timestamp, preview, 1, 1, now, now),
                         )
                     else:
-                        conn.execute(
-                            "UPDATE conversations SET unread_count=?, is_unread=1, "
-                            "updated_at=? WHERE destination_hash=?",
-                            (int(unread or 0) + 1, now, conversation_hash),
-                        )
+                        _, last_ts, unread = conv
+                        if timestamp >= (last_ts or 0):
+                            conn.execute(
+                                "UPDATE conversations SET last_message_timestamp=?, "
+                                "last_message_preview=COALESCE(?, last_message_preview), "
+                                "unread_count=?, is_unread=1, updated_at=? "
+                                "WHERE destination_hash=?",
+                                (timestamp, preview, int(unread or 0) + 1, now, conversation_hash),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE conversations SET unread_count=?, is_unread=1, "
+                                "updated_at=? WHERE destination_hash=?",
+                                (int(unread or 0) + 1, now, conversation_hash),
+                            )
 
-            # 2. Message row (insert or replace by message_id). Mirrors
-            #    MessageRecord(from:) column-for-column. `fields` column is left
-            #    NULL (the app stores the wire in packed_lxmf and ignores the
-            #    separate fields column for wire rows).
-            conn.execute(
-                "INSERT OR REPLACE INTO messages "
-                "(message_id, conversation_hash, destination_hash, source_hash, "
-                " signature, timestamp, title, content, fields, stamp, state, "
-                " method, delivery_attempts, progress, incoming, rssi, snr, q, "
-                " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
-                " reactions_json, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    message_id, conversation_hash, destination_hash, source_hash,
-                    signature, timestamp, title, content, None, stamp_b,
-                    _GRDB_STATE_DELIVERED, method, 0, 0.0, 1,
-                    float(rssi) if rssi is not None else None,
-                    float(snr) if snr is not None else None,
-                    float(q) if q is not None else None,
-                    None, stored_packed,
-                    None, None, None, stored_created_at, now,
-                ),
-            )
-            conn.commit()
+                # 2. Message row (insert or replace by message_id). Mirrors
+                #    MessageRecord(from:) column-for-column. `fields` column is left
+                #    NULL (the app stores the wire in packed_lxmf and ignores the
+                #    separate fields column for wire rows).
+                conn.execute(
+                    "INSERT OR REPLACE INTO messages "
+                    "(message_id, conversation_hash, destination_hash, source_hash, "
+                    " signature, timestamp, title, content, fields, stamp, state, "
+                    " method, delivery_attempts, progress, incoming, rssi, snr, q, "
+                    " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
+                    " reactions_json, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        message_id, conversation_hash, destination_hash, source_hash,
+                        signature, timestamp, title, content, None, stamp_b,
+                        _GRDB_STATE_DELIVERED, method, 0, 0.0, 1,
+                        float(rssi) if rssi is not None else None,
+                        float(snr) if snr is not None else None,
+                        float(q) if q is not None else None,
+                        None, stored_packed,
+                        None, None, None, stored_created_at, now,
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                # Release the write lock and undo the unread increment before
+                # another callback or retry can reuse this connection.
+                conn.rollback()
+                raise
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
     except Exception as e:  # noqa: BLE001
