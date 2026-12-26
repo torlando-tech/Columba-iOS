@@ -191,6 +191,53 @@ final class MessageStoreTests: XCTestCase {
         XCTAssertEqual(MessageRepository.mapMethod(0), .unknown)
     }
 
+    func testReplayUsesCoveringIndexAndSkipsCompletedTies() async throws {
+        let path = temporaryDatabaseURL().path
+        let repository = try MessageRepository(grdbPath: path)
+        let pool = try DatabasePool(path: path)
+        let peer = Data(repeating: 1, count: 16)
+        try await repository.ensureConversation(peer, displayName: nil)
+        try await pool.write { db in
+            for i in 0...205 {
+                try db.execute(sql: """
+                    INSERT INTO messages(message_id, conversation_hash, destination_hash,
+                        source_hash, signature, timestamp, content, state, method, incoming,
+                        packed_lxmf, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, X'', ?, X'', 8, 1, ?, zeroblob(16384), 0, 0)
+                    """, arguments: [Data(repeating: UInt8(i), count: 32), peer, peer, peer,
+                                      i == 0 ? 9 : 10, i == 1 ? 0 : 1])
+            }
+        }
+        let details = try await pool.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + MessageRepository.replaySQL,
+                             arguments: [10, 201]).map { $0["detail"] as String }
+        }
+        XCTAssertTrue(details.contains { $0.contains("COVERING INDEX columba_inbound_replay") })
+        XCTAssertFalse(details.contains { $0.contains("TEMP B-TREE") })
+        let first = try await repository.replayIDs(since: 10, excluding: [], limit: 200)
+        XCTAssertEqual(first.count, 200)
+        XCTAssertEqual(first.first, Data(repeating: 2, count: 32))
+        let retryPlan = try await pool.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + MessageRepository.replayRetrySQL(count: first.count),
+                             arguments: StatementArguments(first)).map { $0["detail"] as String }
+        }
+        XCTAssertTrue(retryPlan.contains { $0.contains("SEARCH messages") && $0.contains("message_id=?") },
+                      "Expected keyed retries, got \(retryPlan)")
+        let next = try await repository.replayIDs(since: 10, excluding: Set(first), limit: 200)
+        XCTAssertEqual(next, (202...205).map { Data(repeating: UInt8($0), count: 32) })
+
+        // A repeated INSERT OR IGNORE advances sqlite_sequence even on conflicts.
+        let before = try await pool.read { db in
+            try Int.fetchOne(db, sql: "SELECT seq FROM sqlite_sequence WHERE name='columba_message_insertions'")
+        }
+        XCTAssertEqual(before, 206)
+        _ = try MessageRepository(grdbPath: path)
+        let after = try await pool.read { db in
+            try Int.fetchOne(db, sql: "SELECT seq FROM sqlite_sequence WHERE name='columba_message_insertions'")
+        }
+        XCTAssertEqual(after, before)
+    }
+
     // MARK: - Store round-trip
 
     func testSaveAndReadMessageRowRoundTrips() async throws {

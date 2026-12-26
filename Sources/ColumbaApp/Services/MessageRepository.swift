@@ -149,6 +149,19 @@ public actor MessageRepository {
             // AUTOINCREMENT insertion ledger so a propagation transaction cannot miss
             // a new row merely because its messages.rowid was reused. The trigger also
             // observes writes performed directly by the embedded Python router.
+            // This app-owned index leaves the shared message schema unchanged.
+            try db.execute(sql: """
+                CREATE INDEX IF NOT EXISTS columba_inbound_replay
+                ON messages(incoming, timestamp, message_id)
+                """)
+            // The trigger and initial backfill have always committed in one
+            // transaction. Existing installs already have that migration.
+            let tracked = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM sqlite_master WHERE
+                    (type = 'table' AND name = 'columba_message_insertions') OR
+                    (type = 'trigger' AND name = 'columba_track_message_insertion')
+                """)
+            guard tracked != 2 else { return }
             try db.execute(sql: """
                 CREATE TABLE IF NOT EXISTS columba_message_insertions (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -551,6 +564,64 @@ public actor MessageRepository {
     public func fetchMessageRecords(for conversationHash: Data, limit: Int = 50, offset: Int = 0) async throws -> [RNSAPI.MessageRecord] {
         try await store.getMessageRecords(forConversation: conversationHash, limit: limit, offset: offset)
             .map(Self.mapRecord)
+    }
+
+    static let replaySQL = """
+        SELECT message_id FROM messages
+        WHERE incoming = 1 AND timestamp >= ?
+        ORDER BY timestamp, message_id LIMIT ?
+        """
+
+    /// Scan the covering index only. Ties at the watermark can span several
+    /// batches. Excluding in Swift avoids SQLite's bind limit for large ties.
+    func replayIDs(since watermark: Double, excluding excluded: Set<Data>, limit: Int) async throws -> [Data] {
+        guard limit > 0 else { return [] }
+        return try await replacementPool.read { db in
+            let cursor = try Data.fetchCursor(
+                db, sql: Self.replaySQL, arguments: [watermark, limit + excluded.count]
+            )
+            var ids: [Data] = []
+            while ids.count < limit, let id = try cursor.next() {
+                if !excluded.contains(id) { ids.append(id) }
+            }
+            return ids
+        }
+    }
+
+    // Filtering incoming in SQL can make SQLite walk the entire inbound
+    // covering index for every bind chunk. Seek by primary key instead.
+    static func replayRetrySQL(count: Int) -> String {
+        let placeholders = Array(repeating: "?", count: count).joined(separator: ", ")
+        return """
+            SELECT message_id, timestamp, incoming FROM messages
+            WHERE message_id IN (\(placeholders))
+            """
+    }
+
+    /// Resolve the checkpoint once per drain. Older checkpoints saved failures
+    /// in arbitrary order. Sort across all bind chunks before taking a page,
+    /// without reading packed wires. Deleted or outgoing rows need no retry.
+    func orderedReplayRetries(_ ids: [Data]) async throws -> [Data] {
+        guard !ids.isEmpty else { return [] }
+        return try await replacementPool.read { db in
+            var pending: [(id: Data, timestamp: Double)] = []
+            for start in stride(from: 0, to: ids.count, by: Self.conversationQueryChunkSize) {
+                let end = min(start + Self.conversationQueryChunkSize, ids.count)
+                let chunk = Array(ids[start..<end])
+                let cursor = try Row.fetchCursor(db, sql: Self.replayRetrySQL(count: chunk.count),
+                                                 arguments: StatementArguments(chunk))
+                while let row = try cursor.next() {
+                    let incoming: Bool = row["incoming"]
+                    guard incoming else { continue }
+                    pending.append((row["message_id"], row["timestamp"]))
+                }
+            }
+            pending.sort {
+                if $0.timestamp == $1.timestamp { return $0.id.lexicographicallyPrecedes($1.id) }
+                return $0.timestamp < $1.timestamp
+            }
+            return pending.map { $0.id }
+        }
     }
 
     /// Capture the current monotonic insertion boundary of the canonical message
