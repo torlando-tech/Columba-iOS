@@ -46,15 +46,46 @@ final class OutboxReplayDedupTests: XCTestCase {
         let later = entry(sendId: "appended")
         [large, legacy, failed, legacy].forEach(queue.append)
         var seen: [OutboxEntry] = []
-        try queue.replay(admit: { $0 < 1024 }) { item in
+        let retry = try queue.replay(large: { _ in .retry }) { item in
             seen.append(item)
             if seen.count == 1 { queue.append(later) }
             return seen.count == 1
         }
+        XCTAssertTrue(retry)
         XCTAssertEqual(seen, [legacy, failed, legacy])
         XCTAssertEqual(queue.pending(), [large, failed, legacy, later])
-        try queue.replay(admit: { _ in true }) { _ in true }
+        let again = try queue.replay(large: { _ in .confirmed }) { _ in true }
+        XCTAssertFalse(again)
         XCTAssertFalse(queue.hasEntries)
+    }
+
+    func testChunkedWriterRemainsDecodableWithUnicodeAndBase64Boundaries() {
+        let queue = isolated().queue
+        let attachment = Data(repeating: 0xff, count: 100_001)
+        let record = OutboxEntry(
+            destHashHex: "aa", content: String(repeating: "😀e\u{301}\n\"\\", count: 8193),
+            method: "direct", fieldsData: attachment, messageHashHex: nil,
+            sendId: "upload", createdAt: 42, failureFallbackMethod: "propagated"
+        )
+        queue.append(record)
+        XCTAssertEqual(queue.pending(), [record])
+    }
+
+    func testUnreadableTailAloneDoesNotScheduleAnotherPass() throws {
+        for tail in [Data([0, 0]), Data([0, 0, 0, 9, 123]), Data([0, 0, 0, 1, 123])] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let queue = OutboxQueue(fileURL: url)
+            queue.append(entry(sendId: "keep"))
+            let stream = try FileHandle(forWritingTo: url)
+            try stream.seekToEnd()
+            try stream.write(contentsOf: tail)
+            try stream.close()
+            XCTAssertTrue(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
+            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in true }))
+            XCTAssertEqual(try Data(contentsOf: url), tail)
+            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
+        }
     }
 
     func testOutboxHexPreservesLeadingZerosAndSlicedData() {

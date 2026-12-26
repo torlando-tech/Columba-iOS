@@ -57,6 +57,7 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/stamp-reference-packages" \
             "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest \
             Tests.static.test_native_stamp_reference \
+            Tests.static.test_outbox_wire \
             Tests.static.test_streaming_validation_pin \
             Tests.static.test_low_memory_resource_receive -v
 

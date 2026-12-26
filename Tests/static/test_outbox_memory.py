@@ -1,5 +1,4 @@
 """Isolate macOS peak RSS from the XCTest host and its other allocations."""
-import os
 import shutil
 import subprocess
 import sys
@@ -18,7 +17,13 @@ class OutboxMemoryTests(unittest.TestCase):
             main.write_text(r'''
 import Foundation
 public let appGroupIdentifier = "group.invalid.test"
-let queue = OutboxQueue(name: UUID().uuidString)
+let queue = OutboxQueue(fileURL: URL(fileURLWithPath: CommandLine.arguments[1]))
+func check(_ condition: Bool, _ message: String) {
+    if !condition {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+}
 let data = Data(repeating: 0xab, count: 256 * 1024)
 for i in 0..<192 {
     autoreleasepool {
@@ -28,29 +33,39 @@ for i in 0..<192 {
 }
 func peak() -> Int {
     var usage = rusage()
-    precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+    check(getrusage(RUSAGE_SELF, &usage) == 0, "getrusage failed")
     return Int(usage.ru_maxrss)
 }
 let before = peak()
 let large = OutboxEntry.hex(Data(repeating: 0x7f, count: 2 * 1024 * 1024))
-precondition(large.utf8.count == 4194304 && large.hasPrefix("7f"))
+check(large.utf8.count == 4194304 && large.hasPrefix("7f"), "hex conversion failed")
 var seen = 0
-try queue.replay(admit: { _ in true }) { entry in
-    precondition(entry.sendId == String(seen))
-    let hex = OutboxEntry.hex(entry.fieldsData!)
-    precondition(hex.utf8.count == data.count * 2 && hex.hasSuffix("abab"))
-    seen += 1
-    return seen % 2 == 0
+do {
+    let pending = try queue.replay(large: { frame in
+        check(frame.length > data.count, "wrong frame size")
+        seen += 1
+        return seen % 2 == 0 ? .confirmed : .retry
+    }, confirm: { _ in check(false, "large frame decoded in Swift"); return false })
+    check(pending, "failed records must remain retryable")
+    let delta = peak() - before
+    print("frames:", seen, "peak growth in bytes:", delta)
+    check(seen == 192, "expected 192 frames, saw \(seen)")
+    check(delta < 24 * 1024 * 1024, "outbox peak grew by \(delta) bytes")
+    var survivors = 0
+    let again = try queue.replay(large: { _ in survivors += 1; return .confirmed },
+                                 confirm: { _ in false })
+    check(!again && survivors == 96, "bad survivor count: \(survivors)")
+} catch {
+    check(false, "outbox replay failed: \(error)")
 }
-let delta = peak() - before
-print("192 frames, peak growth in bytes:", delta)
-precondition(seen == 192 && delta < 24 * 1024 * 1024)
 ''')
             binary = Path(temp) / "probe"
             shared = ROOT / "Sources/Shared"
             subprocess.run(["swiftc", "-O", shared / "OutboxEntry.swift",
                             shared / "OutboxQueue.swift", main, "-o", binary], check=True)
-            subprocess.run([binary], check=True, timeout=90, env={**os.environ, "TMPDIR": temp})
+            result = subprocess.run([binary, Path(temp) / "queue"], capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            print(result.stdout)
 
     def test_node_uses_streaming_path(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()

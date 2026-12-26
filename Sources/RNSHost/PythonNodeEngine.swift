@@ -274,16 +274,8 @@ final class PythonNodeEngine: @unchecked Sendable {
         if let config = PropagationSeamConfig.loadFromAppGroup(), let hash = config.propagationNodeHash {
             _ = call("set_propagation_node", kwargs: ["dest_hash_hex": hash.map { String(format: "%02x", $0) }.joined(), "stamp_cost": config.stampCost])
         }
-        // P1 #3: recover stranded sends. On a fresh (re)start, once the node is
-        // up, replay the durable outbox through the deduped send path (gated to a
-        // real start so a transiently-failing entry is not re-attempted on every
-        // idempotent re-start). P1 #4: arm the bounded outbox retry so a transient
-        // or persistent send failure is re-attempted on a cadence while the node
-        // stays up, instead of waiting for the next start. The retry self-terminates
-        // when the outbox empties or the node stops (no perpetual tick).
-        if restarting {
-            replayOutbox()
-        }
+        // Start replay off the startup path. The first pass is immediate,
+        // then the worker sleeps only if it found actual retryable entries.
         armReplayRetry()
         if restarting { armPropagationSync() }
         started = true
@@ -308,12 +300,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 let running = self.isRunning
                 self.stateLock.unlock()
                 if !running { return }
-                guard self.outboxReplay.queue.hasEntries else { return }
-                self.replayOutbox()
-                self.stateLock.lock()
-                let stillUp = self.isRunning
-                self.stateLock.unlock()
-                if !stillUp || !self.outboxReplay.queue.hasEntries { return }
+                guard self.replayOutbox() else { return }
                 try? await Task.sleep(nanoseconds: Self.replayRetryIntervalNs)
             }
         }
@@ -487,7 +474,7 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// re-queue the same id) - skip it and return a "committed" dict so the caller
     /// treats it as sent. Otherwise send and, on a committed (`ok`) result, record
     /// the id so a later drain/restart does not send it again.
-    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil) -> [String: Any]? {
+    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false) -> [String: Any]? {
         if let sendId, outboxReplay.sentIds.contains(sendId) {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
@@ -497,6 +484,7 @@ final class PythonNodeEngine: @unchecked Sendable {
             "content": content,
             "method": method,
             "fields_hex": fieldsHex,
+            "replay": replay,
             "failure_fallback_method": failureFallbackMethod ?? "",
         ]))
         // Log every send outcome (success AND the failure reason) so the send
@@ -534,38 +522,39 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// check means a send already recorded (from a live attempt whose reply was
     /// lost) is NOT re-sent, so replay is idempotent. A nil-id entry (pre-migration)
     /// is always sent.
-    func replayOutbox() {
+    func replayOutbox() -> Bool {
         replayLock.lock()
         defer { replayLock.unlock() }
-        var deferredCount = 0
+        guard !Task.isCancelled else { return false }
         do {
-            try outboxReplay.queue.replay(admit: { size in
-                // Leave oversized frames on disk for a later pass with more
-                // headroom or the foreground host. Always continue to later
-                // frames. Allow space for JSON, decoded data, hex and Python.
-                guard size > 256 * 1024, NodeHostingMode.current == .networkExtension else { return true }
-                let sample = MemoryFootprint.sample()
-                let fallback = UInt64(50 * 1024 * 1024)
-                let available = sample.limitRemaining > 0 ? sample.limitRemaining
-                    : fallback - min(fallback, sample.footprint)
-                let fits = UInt64(size) * 10 + 2 * 1024 * 1024 <= available
-                if !fits { deferredCount += 1 }
-                return fits
+            return try outboxReplay.queue.replay(large: { frame in
+                guard !Task.isCancelled else { return .retry }
+                let args: [String: Any] = [
+                    "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
+                ]
+                guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else { return .retry }
+                if header["unreadable"] as? Bool == true { return .unreadable }
+                let id = header["send_id"] as? String
+                if let id, outboxReplay.sentIds.contains(id) { return .confirmed }
+                guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
+                if result["unreadable"] as? Bool == true { return .unreadable }
+                guard result["ok"] as? Bool == true else { return .retry }
+                return outboxReplay.markSent(id) ? .confirmed : .retry
             }, confirm: { entry in
+                guard !Task.isCancelled else { return false }
                 if let id = entry.sendId, outboxReplay.sentIds.contains(id) { return true }
                 let result = lxmfSend(
                     destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
                     fieldsHex: entry.fieldsData.map(OutboxEntry.hex) ?? "",
-                    sendId: entry.sendId, failureFallbackMethod: entry.failureFallbackMethod
+                    sendId: entry.sendId, failureFallbackMethod: entry.failureFallbackMethod,
+                    replay: true
                 )
                 guard result?["ok"] as? Bool == true else { return false }
                 return result?["id_persisted"] as? Bool != false
             })
-            if deferredCount > 0 {
-                ExtensionDiagLog.log("[NE-PY-RNS] outbox deferred for memory: \(deferredCount)")
-            }
         } catch {
             ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")
+            return true
         }
     }
 
