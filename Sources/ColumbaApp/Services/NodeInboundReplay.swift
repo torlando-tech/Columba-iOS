@@ -16,7 +16,7 @@
 //     suspendable NE↔app boundary) ──
 //    • The scan starts from watermark 0, so messages the NE persisted BEFORE this
 //      service started (or before the update shipped) are caught up, not dropped.
-//    • It pages each conversation (newest-first) until it crosses the watermark, so
+//    • It pages incoming IDs across all conversations in timestamp order, so
 //      a burst larger than one page isn't skipped.
 //    • The checkpoint is by OUTCOME: `handleInbound` reports whether its required
 //      DB writes succeeded, and a message is only advanced-past on success. A
@@ -55,8 +55,6 @@ public final class NodeInboundReplay {
     /// catch-up (watermark 0 → the whole existing inbox) responsive; a remainder
     /// triggers an immediate follow-up pass via `rescanRequested`.
     private static let batchCap = 200
-    /// Per-conversation page size when scanning the store.
-    private static let pageSize = 200
     /// Only messages whose SENDER timestamp (`timestamp`, not local receipt —
     /// the store exposes no created_at on `LXMessage`) is fresher than this are
     /// echoed to diag.log as `[RNS] inbound` (live-arrival parity with the
@@ -148,14 +146,17 @@ public final class NodeInboundReplay {
             catchUpWaiters.removeAll()
             for waiter in waiters { waiter.resume() }
         }
+        // A persistent failure gets one attempt per drain. It must not
+        // monopolize the next batch or cause an endless immediate rescan.
+        var attemptedFailures = Set<String>()
         repeat {
             rescanRequested = false
-            await drainOnce()
+            await drainOnce(attemptedFailures: &attemptedFailures)
         } while rescanRequested
     }
 
-    private func drainOnce() async {
-        var checkpoint = loadCheckpoint()
+    private func drainOnce(attemptedFailures: inout Set<String>) async {
+        let checkpoint = loadCheckpoint()
         // Watermark 0 on first run → full catch-up of everything the NE already
         // persisted (NOT "now", which would drop pending messages). The end state
         // is each peer's latest pin + all reactions/replies applied.
@@ -163,61 +164,35 @@ public final class NodeInboundReplay {
         let boundary = Set(checkpoint.boundary)
         var failed = Set(checkpoint.failed)
 
-        // Candidates, keyed by hash to dedup the two sources:
-        //   • new messages at/after the watermark (minus the boundary dedup), paging
-        //     each conversation (store is newest-first) until we cross the watermark
-        //     so a burst larger than one page isn't skipped, and
-        //   • prior failures to retry, fetched by hash (they may sit BELOW the
-        //     watermark, which the scan wouldn't reach).
-        var byHash: [String: RNSAPI.LXMessage] = [:]
+        let retries = failed.subtracting(attemptedFailures).prefix(Self.batchCap)
+        let room = Self.batchCap - retries.count
+        let fresh: [Data]
         do {
-            let conversations = try await repository.fetchConversations(limit: 1000)
-            for conv in conversations {
-                var offset = 0
-                pageLoop: while true {
-                    let page = try await repository.fetchMessages(for: conv.hash, limit: Self.pageSize, offset: offset)
-                    if page.isEmpty { break }
-                    for m in page where m.incoming && m.timestamp >= watermark {
-                        let hex = Self.hex(m.hash)
-                        if boundary.contains(hex) { continue }
-                        byHash[hex] = m
-                    }
-                    // Newest-first: once the oldest row on this page is below the
-                    // watermark, every older page is too.
-                    if let oldest = page.last, oldest.timestamp < watermark { break pageLoop }
-                    if page.count < Self.pageSize { break }
-                    offset += page.count
-                }
-            }
-            for hex in failed where byHash[hex] == nil {
-                if let data = Data(hexString: hex),
-                   let m = try await repository.getMessage(id: data), m.incoming {
-                    byHash[hex] = m
-                } else {
-                    failed.remove(hex)  // message gone from the store — nothing to retry
-                }
-            }
+            let excluded = Set(boundary.union(failed).compactMap { Data(hexString: $0) })
+            fresh = try await repository.replayIDs(since: watermark, excluding: excluded, limit: room + 1)
         } catch {
-            logger.error("Model B inbound drain fetch failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("Inbound replay scan failed: \(error.localizedDescription, privacy: .public)")
             return
         }
-
-        guard !byHash.isEmpty else {
-            // Persist any retry-set prune above as one atomic write.
-            checkpoint.failed = Array(failed)
-            saveCheckpoint(checkpoint)
-            return
-        }
-        let candidates = byHash.values.sorted { $0.timestamp < $1.timestamp }
-
-        // Bound each pass; a remainder is picked up by an immediate follow-up.
-        let batch = Array(candidates.prefix(Self.batchCap))
-        let hasMore = candidates.count > batch.count
-
+        let batch = Array(retries) + fresh.prefix(room).map(Self.hex)
         var maxTS = watermark
         var succeededAtMax: Set<String> = []
-        for m in batch {
-            let hex = Self.hex(m.hash)
+        for hex in batch {
+            // Fetch and decode only this row. Never retain a page of decoded
+            // attachments while waiting for a side effect to finish.
+            let m: RNSAPI.LXMessage
+            do {
+                guard let id = Data(hexString: hex),
+                      let message = try await repository.getMessage(id: id), message.incoming else {
+                    failed.remove(hex)
+                    continue
+                }
+                m = message
+            } catch {
+                failed.insert(hex)
+                attemptedFailures.insert(hex)
+                continue
+            }
             // NO-PII: envelope/metadata only (prefixed hashes, byte counts,
             // numeric radio metrics) — same contract as AppServices' legacy
             // `[RNS] inbound` line, which the durable host path never reaches
@@ -225,16 +200,20 @@ public final class NodeInboundReplay {
             if Date().timeIntervalSince1970 - m.timestamp < Self.liveInboundLogWindow {
                 let rssiText = m.rssi.map { String(Int($0)) } ?? "-"
                 let snrText = m.snr.map { String(Int($0)) } ?? "-"
-                let fieldsBytes = m.fields.map { LxmfFieldCodec.pack($0) } ?? Data()
-                DiagLog.log("[RNS] inbound source=\(Self.hex(m.sourceHash).prefix(8)) message=\(Self.hex(m.hash).prefix(8)) len=\(m.content.count) fields=\(fieldsBytes.count)B rssi=\(rssiText) snr=\(snrText)")
+                DiagLog.log("[RNS] inbound source=\(Self.hex(m.sourceHash).prefix(8)) message=\(Self.hex(m.hash).prefix(8)) len=\(m.content.count) field_count=\(m.fields?.count ?? 0) rssi=\(rssiText) snr=\(snrText)")
             }
             // AWAIT completion, and checkpoint by OUTCOME: on success the message is
             // done; on failure (a transient required-write error) keep it in `failed`
             // to retry, but still let the watermark advance past it so it never
             // head-of-line-blocks newer messages.
             let ok = await handler.handleInbound(m).value
-            if ok { failed.remove(hex) } else { failed.insert(hex) }
-            if m.timestamp > maxTS { maxTS = m.timestamp; succeededAtMax.removeAll() }
+            if ok {
+                failed.remove(hex)
+            } else {
+                failed.insert(hex)
+                attemptedFailures.insert(hex)
+            }
+            if !retries.contains(hex), m.timestamp > maxTS { maxTS = m.timestamp; succeededAtMax.removeAll() }
             if m.timestamp == maxTS, ok { succeededAtMax.insert(hex) }
         }
 
@@ -246,6 +225,7 @@ public final class NodeInboundReplay {
         // One atomic write of watermark + boundary + failed together.
         saveCheckpoint(Checkpoint(watermark: maxTS, boundary: Array(newBoundary), failed: Array(failed)))
 
+        let hasMore = fresh.count > room || !failed.isSubset(of: attemptedFailures)
         logger.info("Model B replay: processed \(batch.count, privacy: .public) inbound message(s); \(failed.count, privacy: .public) pending retry\(hasMore ? " (more queued)" : "")")
 
         if hasMore { rescanRequested = true }
