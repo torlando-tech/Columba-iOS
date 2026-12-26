@@ -115,14 +115,14 @@ public final class OutboxQueue: @unchecked Sendable {
             if !FileManager.default.fileExists(atPath: fileURL.path) {
                 FileManager.default.createFile(atPath: fileURL.path, contents: nil)
             }
-            guard let file = try? FileHandle(forWritingTo: fileURL) else { return }
+            guard let file = try? FileHandle(forUpdating: fileURL) else { return }
             defer { try? file.close() }
-            guard let start = try? file.seekToEnd() else { return }
+            guard let start = try? repairTailLocked(file) else { return }
             do {
                 try file.write(contentsOf: Data(repeating: 0xff, count: Self.headerSize))
                 try writeEntry(entry, to: file)
                 let end = try file.offset()
-                guard var size = UInt32(exactly: end - start - 4)?.bigEndian else {
+                guard var size = UInt32(exactly: end - start - 4)?.bigEndian, size != UInt32.max else {
                     throw CocoaError(.fileWriteUnknown)
                 }
                 try file.seek(toOffset: start)
@@ -131,6 +131,31 @@ public final class OutboxQueue: @unchecked Sendable {
                 try? file.truncate(atOffset: start)
             }
         }
+    }
+
+    /// Only a writer holding the lock can finish a frame. Skip payloads and
+    /// truncate a torn header, placeholder or short payload before any new
+    /// append. Replay takes the same clean boundary so concurrent appends
+    /// always start at or beyond the end of its snapshot.
+    private func repairTailLocked(_ file: FileHandle) throws -> UInt64 {
+        let end = try file.seekToEnd()
+        var offset: UInt64 = 0
+        while offset + 4 <= end {
+            var word: UInt32 = 0
+            guard Darwin.pread(file.fileDescriptor, &word, 4, off_t(offset)) == 4 else {
+                // An I/O error is not evidence that the tail was interrupted.
+                throw CocoaError(.fileReadUnknown)
+            }
+            let size = UInt32(bigEndian: word)
+            let next = offset + 4 + UInt64(size)
+            guard size != UInt32.max, next <= end else { break }
+            offset = next
+        }
+        if offset != end {
+            try file.truncate(atOffset: offset)
+            try file.seek(toOffset: offset)
+        }
+        return offset
     }
 
     private func writeEntry(_ entry: OutboxEntry, to file: FileHandle) throws {
@@ -207,8 +232,8 @@ public final class OutboxQueue: @unchecked Sendable {
         let snapshot: Result<(FileHandle, UInt64)?, Error> = withFileLock {
             Result {
                 guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-                let file = try FileHandle(forReadingFrom: fileURL)
-                return (file, try file.seekToEnd())
+                let file = try FileHandle(forUpdating: fileURL)
+                return (file, try repairTailLocked(file))
             }
         }
         guard let (input, end) = try snapshot.get() else { return false }
@@ -239,7 +264,7 @@ public final class OutboxQueue: @unchecked Sendable {
                 return header.reduce(0) { ($0 << 8) | Int($1) }
             }
             let next = offset + 4 + UInt64(length)
-            guard next <= end else { break }
+            guard next <= end else { throw CocoaError(.fileReadCorruptFile) }
             let outcome = try autoreleasepool { () throws -> ReplayOutcome in
                 if length > 64 * 1024 {
                     return large(Frame(descriptor: input.fileDescriptor, offset: offset + 4, length: length))
@@ -261,17 +286,12 @@ public final class OutboxQueue: @unchecked Sendable {
             }
             offset = next
         }
-        // An incomplete frame at the locked snapshot boundary cannot be
-        // completed by another writer. Remove that fragment so it cannot
-        // hide future appends. Keep every complete unconfirmed frame and
-        // any bytes appended after the snapshot.
-        if offset < end { _ = try writer() }
+        // Preserve concurrent appends after the locked snapshot boundary.
         let result: Result<Bool, Error> = withFileLock {
             Result {
                 let currentEnd = try input.seekToEnd()
                 if let output {
-                    try copy(input, retainedStart..<offset, to: output)
-                    try copy(input, end..<currentEnd, to: output)
+                    try copy(input, retainedStart..<currentEnd, to: output)
                     try output.synchronize()
                     _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
                 }

@@ -71,6 +71,29 @@ final class OutboxReplayDedupTests: XCTestCase {
         XCTAssertEqual(queue.pending(), [record])
     }
 
+    func testAppendRepairsInterruptedFrameBeforeAnyReplay() throws {
+        for tail in [Data([0, 0]), Data([0, 0, 0, 9, 123]), Data([255, 255, 255, 255, 123])] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let queue = OutboxQueue(fileURL: url)
+            let before = entry(sendId: "before")
+            let after = entry(sendId: "after")
+            queue.append(before)
+            let file = try FileHandle(forWritingTo: url)
+            try file.seekToEnd()
+            try file.write(contentsOf: tail)
+            try file.close()
+            queue.append(after)
+            var seen: [OutboxEntry] = []
+            XCTAssertTrue(try queue.replay(large: { _ in .retry }) {
+                seen.append($0)
+                return $0 == before
+            })
+            XCTAssertEqual(seen, [before, after])
+            XCTAssertEqual(queue.pending(), [after])
+        }
+    }
+
     func testUnreadableTailAloneDoesNotScheduleAnotherPass() throws {
         for tail in [Data([0, 0]), Data([0, 0, 0, 9, 123]), Data([0, 0, 0, 1, 123])] {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
