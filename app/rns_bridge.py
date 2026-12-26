@@ -2099,6 +2099,12 @@ def _retry_pending_ingress() -> int:
                         drop_keys.add(key)
                         continue
                     try:
+                        # A prior attempt may have moved the legacy wire before
+                        # its database write failed. Resolve the same validated
+                        # destination as startup cleanup, without rewriting the
+                        # durable record until the projection commits.
+                        if fields.get("packed_file"):
+                            _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
                         projected_ok = _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields))
                     except Exception:  # noqa: BLE001
                         projected_ok = False
@@ -2309,79 +2315,85 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 if prev is not None and prev[0] is not None:
                     stored_created_at = float(prev[0])
 
-            # 1. Conversation upsert (foreign key requires it first). Mirrors
-            #    LXMFSwift: set preview/timestamp if newer, increment unread if
-            #    inbound. Skipped for telemetry-only location shares (see above)
-            #    and for an already-stored message (idempotency, see P1 #11).
-            if not skip_conversation and not already_stored:
-                cur = conn.execute(
-                    "SELECT destination_hash, last_message_timestamp, unread_count "
-                    "FROM conversations WHERE destination_hash = ?",
-                    (conversation_hash,),
-                )
-                conv = cur.fetchone()
-                preview = None
-                try:
-                    preview = content.decode("utf-8")[:100] if content else None
-                except Exception:  # noqa: BLE001
-                    preview = None
-                if conv is None:
-                    # `is_pinned` is omitted from the column list on purpose so
-                    # the schema DEFAULT 0 applies - binding an explicit NULL
-                    # would store NULL and the app's ConversationRecord (a
-                    # non-optional Int) then fails to decode the whole row,
-                    # throwing every getConversations() and freezing the Chats
-                    # list (see 559eccb4 inbound regression).
-                    conn.execute(
-                        "INSERT INTO conversations "
-                        "(destination_hash, display_name, last_message_timestamp, "
-                        " last_message_preview, unread_count, is_unread, is_favorite, "
-                        " icon_name, icon_fg_color, icon_bg_color, "
-                        " created_at, updated_at) "
-                        "VALUES (?,?,?,?,?,?,0,NULL,NULL,NULL,?,?)",
-                        (conversation_hash, None, timestamp, preview, 1, 1, now, now),
+            try:
+                # 1. Conversation upsert (foreign key requires it first). Mirrors
+                #    LXMFSwift: set preview/timestamp if newer, increment unread if
+                #    inbound. Skipped for telemetry-only location shares (see above)
+                #    and for an already-stored message (idempotency, see P1 #11).
+                if not skip_conversation and not already_stored:
+                    cur = conn.execute(
+                        "SELECT destination_hash, last_message_timestamp, unread_count "
+                        "FROM conversations WHERE destination_hash = ?",
+                        (conversation_hash,),
                     )
-                else:
-                    _, last_ts, unread = conv
-                    if timestamp >= (last_ts or 0):
+                    conv = cur.fetchone()
+                    preview = None
+                    try:
+                        preview = content.decode("utf-8")[:100] if content else None
+                    except Exception:  # noqa: BLE001
+                        preview = None
+                    if conv is None:
+                        # `is_pinned` is omitted from the column list on purpose so
+                        # the schema DEFAULT 0 applies - binding an explicit NULL
+                        # would store NULL and the app's ConversationRecord (a
+                        # non-optional Int) then fails to decode the whole row,
+                        # throwing every getConversations() and freezing the Chats
+                        # list (see 559eccb4 inbound regression).
                         conn.execute(
-                            "UPDATE conversations SET last_message_timestamp=?, "
-                            "last_message_preview=COALESCE(?, last_message_preview), "
-                            "unread_count=?, is_unread=1, updated_at=? "
-                            "WHERE destination_hash=?",
-                            (timestamp, preview, int(unread or 0) + 1, now, conversation_hash),
+                            "INSERT INTO conversations "
+                            "(destination_hash, display_name, last_message_timestamp, "
+                            " last_message_preview, unread_count, is_unread, is_favorite, "
+                            " icon_name, icon_fg_color, icon_bg_color, "
+                            " created_at, updated_at) "
+                            "VALUES (?,?,?,?,?,?,0,NULL,NULL,NULL,?,?)",
+                            (conversation_hash, None, timestamp, preview, 1, 1, now, now),
                         )
                     else:
-                        conn.execute(
-                            "UPDATE conversations SET unread_count=?, is_unread=1, "
-                            "updated_at=? WHERE destination_hash=?",
-                            (int(unread or 0) + 1, now, conversation_hash),
-                        )
+                        _, last_ts, unread = conv
+                        if timestamp >= (last_ts or 0):
+                            conn.execute(
+                                "UPDATE conversations SET last_message_timestamp=?, "
+                                "last_message_preview=COALESCE(?, last_message_preview), "
+                                "unread_count=?, is_unread=1, updated_at=? "
+                                "WHERE destination_hash=?",
+                                (timestamp, preview, int(unread or 0) + 1, now, conversation_hash),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE conversations SET unread_count=?, is_unread=1, "
+                                "updated_at=? WHERE destination_hash=?",
+                                (int(unread or 0) + 1, now, conversation_hash),
+                            )
 
-            # 2. Message row (insert or replace by message_id). Mirrors
-            #    MessageRecord(from:) column-for-column. `fields` column is left
-            #    NULL (the app stores the wire in packed_lxmf and ignores the
-            #    separate fields column for wire rows).
-            conn.execute(
-                "INSERT OR REPLACE INTO messages "
-                "(message_id, conversation_hash, destination_hash, source_hash, "
-                " signature, timestamp, title, content, fields, stamp, state, "
-                " method, delivery_attempts, progress, incoming, rssi, snr, q, "
-                " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
-                " reactions_json, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    message_id, conversation_hash, destination_hash, source_hash,
-                    signature, timestamp, title, content, None, stamp_b,
-                    _GRDB_STATE_DELIVERED, method, 0, 0.0, 1,
-                    float(rssi) if rssi is not None else None,
-                    float(snr) if snr is not None else None,
-                    float(q) if q is not None else None,
-                    None, stored_packed,
-                    None, None, None, stored_created_at, now,
-                ),
-            )
-            conn.commit()
+                # 2. Message row (insert or replace by message_id). Mirrors
+                #    MessageRecord(from:) column-for-column. `fields` column is left
+                #    NULL (the app stores the wire in packed_lxmf and ignores the
+                #    separate fields column for wire rows).
+                conn.execute(
+                    "INSERT OR REPLACE INTO messages "
+                    "(message_id, conversation_hash, destination_hash, source_hash, "
+                    " signature, timestamp, title, content, fields, stamp, state, "
+                    " method, delivery_attempts, progress, incoming, rssi, snr, q, "
+                    " ratchet_id, packed_lxmf, receiving_interface, reply_to_id, "
+                    " reactions_json, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        message_id, conversation_hash, destination_hash, source_hash,
+                        signature, timestamp, title, content, None, stamp_b,
+                        _GRDB_STATE_DELIVERED, method, 0, 0.0, 1,
+                        float(rssi) if rssi is not None else None,
+                        float(snr) if snr is not None else None,
+                        float(q) if q is not None else None,
+                        None, stored_packed,
+                        None, None, None, stored_created_at, now,
+                    ),
+                )
+                conn.commit()
+            except Exception:
+                # Release the write lock and undo the unread increment before
+                # another callback or retry can reuse this connection.
+                conn.rollback()
+                raise
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
     except Exception as e:  # noqa: BLE001

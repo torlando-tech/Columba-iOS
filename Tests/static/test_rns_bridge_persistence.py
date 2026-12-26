@@ -647,6 +647,41 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self.assertEqual(self._artifact_lines(ns), [])
         self.assertEqual(Path(ns["_ne_wire_path"](mid.hex() + ".lxmf")).read_bytes(), wire)
 
+    def test_migrated_wire_retries_after_insert_failure_without_restart(self):
+        ns = self._build()
+        store = self._dir() / "lxmf-swift.db"
+        self._make_grdb(store)
+        ns["_grdb_path"] = str(store)
+        mid = b"r" * 32
+        wire = bytes(range(256)) * 2048
+        self._write_queue_records(ns, [{
+            "packed_hex": wire.hex(), "message_id_hex": mid.hex(),
+            "source_hash_hex": "11" * 16, "destination_hash_hex": "22" * 16,
+        }])
+        ns["_cleanup_ingress_retry_store"]()
+        record = json.loads(self._artifact_lines(ns)[0])
+        source = Path(ns["_ingress_retry_sidecar_path"](record))
+        self.assertTrue(source.exists())
+        with sqlite3.connect(store) as db:
+            db.execute("""CREATE TRIGGER fail_insert BEFORE INSERT ON messages
+                          BEGIN SELECT RAISE(ABORT, 'transient failure'); END""")
+        self.assertEqual(ns["_retry_pending_ingress"](), 0)
+        self.assertFalse(source.exists())
+        name = ns["_ne_wire_filename"](mid)
+        self.assertEqual(Path(ns["_ne_wire_path"](name)).read_bytes(), wire)
+        self.assertEqual(json.loads(self._artifact_lines(ns)[0]), record)
+        with sqlite3.connect(store) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM conversations").fetchone(), (0,))
+            db.execute("DROP TRIGGER fail_insert")
+        self.assertEqual(ns["_retry_pending_ingress"](), 1)
+        self.assertEqual(self._artifact_lines(ns), [])
+        with sqlite3.connect(store) as db:
+            self.assertEqual(db.execute("SELECT packed_lxmf FROM messages WHERE message_id = ?",
+                                        (mid,)).fetchone(), (ns["_ne_wire_marker"](name),))
+            self.assertEqual(db.execute("SELECT unread_count FROM conversations").fetchall(), [(1,)])
+        self.assertEqual(Path(ns["_ne_wire_path"](name)).read_bytes(), wire)
+        ns["_grdb_conn"].close()
+
     def test_failed_migration_preserves_original_and_removes_staging(self):
         ns = self._build()
         ns["_grdb_path"] = str(self._dir() / "lxmf-swift.db")
