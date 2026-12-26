@@ -1330,6 +1330,25 @@ def _identity_store_dirs_for_ne_wire() -> list[str] | None:
         return None
 
 
+def _committed_wire_references(conn: sqlite3.Connection) -> set[str]:
+    """Read only fixed-size sidecar markers, including on pre-sidecar stores.
+
+    SQLite materializes the entire BLOB for substr(), even for an 11-byte
+    prefix. length(BLOB) can use the record header without loading the wire.
+    Validate each candidate before keeping it and let errors abort wire GC.
+    """
+    marker_size = len(_ne_wire_marker(_ne_wire_filename(bytes(32))))
+    refs = set()
+    for (blob,) in conn.execute(
+        "SELECT packed_lxmf FROM messages WHERE length(packed_lxmf) = ?",
+        (marker_size,),
+    ):
+        name = _ne_wire_filename_from_marker(bytes(blob))
+        if name is not None:
+            refs.add(name)
+    return refs
+
+
 def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
     """Wire filenames referenced by other identities' stores or retry queues.
 
@@ -1343,7 +1362,6 @@ def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
         return None
     current_abs = os.path.abspath(current_db_dir)
     refs: set[str] = set()
-    prefix_hex = _NE_WIRE_MARKER_PREFIX.hex().upper()
     for directory in dirs:
         if os.path.abspath(directory) == current_abs:
             continue
@@ -1357,15 +1375,7 @@ def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
                 ).fetchone()
                 if has_messages is not None:
-                    rows = conn.execute(
-                        "SELECT packed_lxmf FROM messages "
-                        "WHERE hex(substr(packed_lxmf, 1, ?)) = ?",
-                        (len(_NE_WIRE_MARKER_PREFIX), prefix_hex),
-                    ).fetchall()
-                    for (blob,) in rows:
-                        name = _ne_wire_filename_from_marker(bytes(blob or b""))
-                        if name is not None:
-                            refs.add(name)
+                    refs.update(_committed_wire_references(conn))
             except Exception:  # noqa: BLE001
                 return None
             finally:
@@ -1647,6 +1657,13 @@ def _cleanup_ingress_retry_store() -> None:
         return
     try:
         with _ingress_retry_lock:
+            # On upgrade there may be years of inline messages and no
+            # sidecars at all. Queue reconciliation still runs in that case.
+            wire_dir = _ne_wire_directory()
+            has_wires = False
+            if wire_dir:
+                with os.scandir(wire_dir) as entries:
+                    has_wires = any(_is_ne_wire_filename(entry.name) for entry in entries)
             committed_wires: set[str] = set()
             shared_refs: set[str] = set()
             shared_scan_ok = False
@@ -1657,16 +1674,8 @@ def _cleanup_ingress_retry_store() -> None:
                     _open_grdb()
                     conn = _grdb_conn
                     if conn is not None:
-                        prefix_hex = _NE_WIRE_MARKER_PREFIX.hex().upper()
-                        rows = conn.execute(
-                            "SELECT packed_lxmf FROM messages "
-                            "WHERE hex(substr(packed_lxmf, 1, ?)) = ?",
-                            (len(_NE_WIRE_MARKER_PREFIX), prefix_hex),
-                        ).fetchall()
-                        for (blob,) in rows:
-                            name = _ne_wire_filename_from_marker(bytes(blob or b""))
-                            if name is not None:
-                                committed_wires.add(name)
+                        if has_wires:
+                            committed_wires = _committed_wire_references(conn)
                         db_ready = True
             except Exception as e:  # noqa: BLE001
                 RNS.log(f"rns_bridge: ingress-retry cleanup db query failed: {e}", RNS.LOG_ERROR)
@@ -1759,7 +1768,7 @@ def _cleanup_ingress_retry_store() -> None:
                         pass
                 return
 
-            if db_ready:
+            if db_ready and has_wires:
                 sibling_refs = _collect_sibling_wire_references(os.path.dirname(_grdb_path))
                 if sibling_refs is not None:
                     shared_refs = sibling_refs
@@ -1778,7 +1787,6 @@ def _cleanup_ingress_retry_store() -> None:
                 except Exception:  # noqa: BLE001
                     pass
 
-            wire_dir = _ne_wire_directory()
             if wire_dir and os.path.isdir(wire_dir):
                 preserve = pending_wires | committed_wires | shared_refs
                 try:
@@ -3026,6 +3034,11 @@ def _diag_append(line: str) -> bool:
         return False
 
 
+def _startup_checkpoint(stage: str) -> None:
+    """The app exports fixed stage names only. pid links these to NE memory samples."""
+    _diag_append(f"[NODE-BOOT] pid={os.getpid()} wall_ms={int(time.time() * 1000)} stage={stage}")
+
+
 def _table_census() -> dict[str, int]:
     """Count the entries in every per-peer RNS table. Never raises."""
     counts: dict[str, int] = {}
@@ -3318,6 +3331,7 @@ def start(
         _state["config_dir"] = config_dir
         # A restart can key a different per-identity dir; re-resolve the diag log.
         _DIAG_PATH.clear()
+        _startup_checkpoint("storage")
         _cleanup_resource_staging(config_dir)
 
         # Durable NE-only persistence (background hosting): the NE runs Python in a Network
@@ -3348,6 +3362,7 @@ def start(
             )
             # Reconcile retained inbound artifacts and sidecars before the router
             # can deliver new messages into the same queue/directories.
+            _startup_checkpoint("ingress")
             _cleanup_ingress_retry_store()
 
         # Both RNS.Reticulum.__init__ and LXMF.LXMRouter.__init__ call signal.signal()
@@ -3361,6 +3376,7 @@ def start(
             _t0 = time.perf_counter()
             # Apply cache limits before the runtime starts receiving traffic.
             applied_limits = _apply_memory_limits()
+            _startup_checkpoint("reticulum")
             reticulum = RNS.Reticulum(config_dir)
             _state["reticulum"] = reticulum
             STARTUP_TIMING["reticulum_ms"] = (time.perf_counter() - _t0) * 1000
@@ -3384,6 +3400,7 @@ def start(
             storage_path = os.path.join(config_dir, "lxmf-storage")
             os.makedirs(storage_path, exist_ok=True)
             bounded_limit_kb = _bounded_incoming_message_size_limit_kb(incoming_message_size_limit_kb)
+            _startup_checkpoint("router")
             router = LXMF.LXMRouter(identity=identity, storagepath=storage_path, delivery_limit=bounded_limit_kb)
             # Match RNS's low-memory receive mode: NE background hosting uses the
             # metadata-only LXMF unpack path; foreground hosting keeps full unpack.
@@ -3486,6 +3503,7 @@ def start(
         # Install only after startup has fully assembled all state, so an
         # exception during partial startup cannot retain a global callback.
         _install_native_stamp_search_unless_stopping()
+        _startup_checkpoint("ready")
         _state["started"] = True
         # P1 #9: in NE mode (durable ingress-retry file), arm the periodic
         # retry loop so retained inbound mail is projected into the GRDB store

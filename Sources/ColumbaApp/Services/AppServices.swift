@@ -90,10 +90,50 @@ enum DiagLog {
             throw error
         }
 
+        // A foreground recovery launch purges the app logs. The shared trace
+        // and node checkpoints survive and can be matched by pid and wall time.
+        report.append(Data("\n--- Node startup (both hosting modes) ---\n".utf8))
+        if let url = ExtensionDiagLog.fileURL {
+            for source in [url.appendingPathExtension("1"), url] {
+                report.append(Data(startupCheckpoints(from: source).utf8))
+            }
+        }
+        report.append(Data("\n--- Network Extension memory (bytes, remaining=0 means unknown) ---\n".utf8))
+        let records = NEMemoryHistory.mergedRecords(NEMemoryTrace.readAll())
+        if records.isEmpty { report.append(Data("No samples available.\n".utf8)) }
+        for row in records.suffix(120) {
+            let line = "wall_ms=\(row.wallMs) pid=\(row.pid) \(row.kind) reason=\(row.reason) "
+                + "footprint=\(row.footprint) peak=\(row.lifetimePeak) remaining=\(row.limitRemaining)\n"
+            report.append(Data(line.utf8))
+        }
+
         let destination = FileManager.default.temporaryDirectory
             .appendingPathComponent("Columba-Diagnostics-\(UUID().uuidString).txt")
         try report.write(to: destination, options: .atomic)
         return destination
+    }
+
+    /// Extension errors can contain paths or peer data. Export only complete,
+    /// fixed-format checkpoints from a bounded tail of each generation.
+    static func startupCheckpoints(from url: URL) -> String {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? file.close() }
+        let limit = 256 * 1024
+        do {
+            let size = try file.seekToEnd()
+            try file.seek(toOffset: size > UInt64(limit) ? size - UInt64(limit) : 0)
+            guard let data = try file.read(upToCount: limit) else { return "" }
+            let text = String(decoding: data, as: UTF8.self)
+            let pattern = #"(?m)^\[[0-9:]{8}\] \[NODE-BOOT\] pid=[0-9]+ wall_ms=[0-9]+ stage=(storage|ingress|reticulum|router|ready)$"#
+            let regex = try NSRegularExpression(pattern: pattern)
+            let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            return matches.suffix(50).compactMap { match -> String? in
+                guard let range = Range(match.range, in: text) else { return nil }
+                return String(text[range]) + "\n"
+            }.joined()
+        } catch {
+            return ""
+        }
     }
 
     private static var rotatedFileURL: URL {

@@ -114,9 +114,18 @@ final class DiagLogRotationTests: XCTestCase {
         let report = try String(contentsOf: snapshot, encoding: .utf8)
         XCTAssertTrue(report.contains("App version:"))
         XCTAssertTrue(report.contains("OS:"))
+        XCTAssertTrue(report.contains("--- Node startup"))
+        XCTAssertTrue(report.contains("--- Network Extension memory"))
         XCTAssertTrue(report.contains("Startup error: Keychain read failed (-25308)"))
         XCTAssertTrue(report.contains("No log file available."))
         XCTAssertFalse(FileManager.default.fileExists(atPath: diagURL.path))
+    }
+
+    func testStartupCheckpointsExcludeUnstructuredExtensionLogs() throws {
+        let stage = "[12:00:00] [NODE-BOOT] pid=42 wall_ms=1234567890000 stage=ingress"
+        let lines = ["start failed: private path", stage, stage + " private text", "other " + stage]
+        try Data(lines.joined(separator: "\n").utf8).write(to: diagURL)
+        XCTAssertEqual(DiagLog.startupCheckpoints(from: diagURL), stage + "\n")
     }
 
     func testExportPreservesBothGenerationsAndSurvivesLiveLogPurge() throws {
