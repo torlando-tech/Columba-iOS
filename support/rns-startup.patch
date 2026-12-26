@@ -1,0 +1,113 @@
+--- a/RNS/Storage.py
++++ b/RNS/Storage.py
+@@ -607,8 +607,7 @@
+     def load_all(self):
+         cursor = self._conn.execute("SELECT destination_hash, last_heard, packet_hash, public_key, app_data, used, stamp, stamp_value, lr_cost FROM known_destinations")
+-        while True:
+-            rows = cursor.fetchmany(4096)
+-            if not rows: break
+-            for row in rows: yield row[0], [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]]
++        # Identity retains all entries. Avoid a second 4096-row staging list.
++        for row in cursor:
++            yield row[0], list(row[1:])
+
+     def remember_ratchet(self, destination_hash, ratchet, now):
+@@ -677,8 +676,5 @@
+     def load_ratchets(self):
+         cursor = self._conn.execute("SELECT destination_hash, ratchet, received FROM ratchets")
+-        while True:
+-            rows = cursor.fetchmany(4096)
+-            if not rows: break
+-            for row in rows: yield row[0], row[1], row[2]
++        yield from cursor
+
+     def import_legacy_ratchets(self, dir_path, expiry_cutoff, known_destinations, ratchet_width=32):
+--- a/RNS/Transport.py
++++ b/RNS/Transport.py
+@@ -47,4 +47,37 @@
+ from RNS.Storage import AnnounceRateTable, PacketHashlist, AnnounceCache
+ from RNS.Stamps import generate_stamp, stamp_workblock, stamp_valid, stamp_value, quantize_cost, cancel_work
++
++def _table_count(stream):
++    # The snapshots are MessagePack arrays, not concatenated documents.
++    header = stream.read(1)
++    if not header:
++        raise EOFError("missing table header")
++    if 0x90 <= header[0] <= 0x9f:
++        return header[0] & 15
++    if header == b"\xdc":
++        return struct.unpack(">H", stream.read(2))[0]
++    if header == b"\xdd":
++        return struct.unpack(">I", stream.read(4))[0]
++    raise ValueError("invalid table header")
++
++
++def _table_entries(stream):
++    for _ in range(_table_count(stream)):
++        yield umsgpack.unpack(stream)
++
++
++def _saved_paths(path):
++    with open(path, "rb") as stream:
++        yield from _table_entries(stream)
++
++
++def _saved_tunnels(path):
++    with open(path, "rb") as stream:
++        for _ in range(_table_count(stream)):
++            if _table_count(stream) != 4:
++                raise ValueError("invalid tunnel entry")
++            # The caller consumes the nested path array before reading expiry.
++            yield umsgpack.unpack(stream), umsgpack.unpack(stream), stream
++
+
+ class InboundQueues:
+@@ -559,13 +592,8 @@
+
+             if os.path.isfile(path_table_path) and not Transport.owner.is_connected_to_shared_instance:
+-                serialised_destinations = []
+                 try:
+-                    file = open(path_table_path, "rb")
+-                    serialised_destinations = umsgpack.unpackb(file.read())
+-                    file.close()
+-
+                     filtered = 0
+                     now = time.time()
+-                    for serialised_entry in serialised_destinations:
++                    for serialised_entry in _saved_paths(path_table_path):
+                         destination_hash = serialised_entry[0]
+
+@@ -621,22 +649,9 @@
+
+             if os.path.isfile(tunnel_table_path) and not Transport.owner.is_connected_to_shared_instance:
+-                serialised_tunnels = []
+                 try:
+-                    file = open(tunnel_table_path, "rb")
+-                    serialised_tunnels = umsgpack.unpackb(file.read())
+-                    file.close()
+-
+                     now = time.time()
+-                    for serialised_tunnel in serialised_tunnels:
+-                        tunnel_id = serialised_tunnel[IDX_TT_TUNNEL_ID]
+-                        interface_hash = serialised_tunnel[IDX_TT_IF]
+-                        serialised_paths = serialised_tunnel[IDX_TT_PATHS]
+-                        expires = serialised_tunnel[IDX_TT_EXPIRES]
+-
+-                        if expires > now+Transport.TUNNEL_RECONNECT_WINDOW:
+-                            expires = now+Transport.TUNNEL_RECONNECT_WINDOW
+-
++                    for tunnel_id, interface_hash, stream in _saved_tunnels(tunnel_table_path):
+                         tunnel_paths = {}
+-                        for serialised_entry in serialised_paths:
++                        for serialised_entry in _table_entries(stream):
+                             destination_hash = serialised_entry[0]
+                             timestamp = serialised_entry[1]
+@@ -659,4 +674,8 @@
+                                 tunnel_path = [timestamp, received_from, hops, path_expires, random_blobs, receiving_interface, announce_packet.packet_hash, used]
+                                 tunnel_paths[destination_hash] = tunnel_path
++
++                        expires = umsgpack.unpack(stream)
++                        if expires > now+Transport.TUNNEL_RECONNECT_WINDOW:
++                            expires = now+Transport.TUNNEL_RECONNECT_WINDOW
+
+                         if len(tunnel_paths) > 0:
