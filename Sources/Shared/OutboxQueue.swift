@@ -48,7 +48,7 @@ import Foundation
 // MARK: - OutboxQueue
 
 /// Durable App-Group queue of pending outbound LXMF sends. The app appends on an
-/// IPC failure; the NE drains (read-all-and-clear) once its node is up.
+/// IPC failure. The node streams a snapshot and prunes confirmed frames.
 ///
 /// Direct structural mirror of `SharedFrameQueue`: a length-framed append-only
 /// file in the App-Group container, made thread- AND process-safe by a POSIX
@@ -153,12 +153,75 @@ public final class OutboxQueue: @unchecked Sendable {
         }
     }
 
-    /// Non-destructive read: decode every entry in append order WITHOUT clearing
-    /// the file. Used by the outbox-replay path so that a replay can send entries
-    /// and only prune the ones it confirms as sent (P1 #3: a read-all-and-clear
-    /// here would drop entries the replay never reached if the extension stops
-    /// mid-loop). Concurrent app appends are preserved because the read is a plain
-    /// decode with no write.
+    /// Process a stable prefix one frame at a time, outside the append lock.
+    /// A successful callback confirms just that frame, including for legacy
+    /// entries without IDs. A crash before compaction leaves every frame intact.
+    func replay(admit: (Int) -> Bool, confirm: (OutboxEntry) -> Bool) throws {
+        guard let (input, end) = withFileLock({ () -> (FileHandle, UInt64)? in
+            guard let file = try? FileHandle(forReadingFrom: fileURL),
+                  let end = try? file.seekToEnd() else { return nil }
+            return (file, end)
+        }) else { return }
+        defer { try? input.close() }
+        var offset: UInt64 = 0
+        var confirmed: [Range<UInt64>] = []
+        while offset + 4 <= end {
+            try input.seek(toOffset: offset)
+            guard let header = try input.read(upToCount: 4), header.count == 4 else { break }
+            let length = header.reduce(0) { ($0 << 8) | Int($1) }
+            let next = offset + 4 + UInt64(length)
+            guard next <= end else { break }
+            if length > 0, admit(length) {
+                let sent = try autoreleasepool { () throws -> Bool in
+                    guard let bytes = try input.read(upToCount: length), bytes.count == length,
+                          let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes)
+                    else { return false }
+                    return confirm(entry)
+                }
+                if sent { confirmed.append(offset..<next) }
+            }
+            offset = next
+        }
+        guard !confirmed.isEmpty else { return }
+        // The node lease ensures a single consumer. Appends during sends
+        // are outside the snapshot and must survive this atomic rewrite.
+        let result: Result<Void, Error> = withFileLock {
+            Result { try compact(input, removing: confirmed) }
+        }
+        try result.get()
+    }
+
+    private func compact(_ input: FileHandle, removing ranges: [Range<UInt64>]) throws {
+        let end = try input.seekToEnd()
+        let temporary = fileURL.appendingPathExtension(UUID().uuidString)
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let output = try FileHandle(forWritingTo: temporary)
+        defer { try? output.close() }
+        var position: UInt64 = 0
+        func copy(until stop: UInt64) throws {
+            try input.seek(toOffset: position)
+            while position < stop {
+                let size = Int(min(stop - position, 64 * 1024))
+                guard let chunk = try input.read(upToCount: size), !chunk.isEmpty else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try output.write(contentsOf: chunk)
+                position += UInt64(chunk.count)
+            }
+        }
+        for range in ranges {
+            try copy(until: range.lowerBound)
+            position = range.upperBound
+        }
+        try copy(until: end)
+        try output.synchronize()
+        _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
+    }
+
+    /// Full snapshot for inspection. The node uses replay(admit:confirm:).
     public func pending() -> [OutboxEntry] {
         withFileLock {
             readAllLocked()
@@ -251,7 +314,11 @@ public final class OutboxQueue: @unchecked Sendable {
     /// file. Identical strategy to `SharedFrameQueue.withFileLock` — a separate lock
     /// file keeps the advisory lock off the data file itself, and a separate `.lock`
     /// per queue name means the outbox never contends with the frame queues.
+    private static let processLock = NSLock()
+
     private func withFileLock<T>(_ body: () -> T) -> T {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
         let lockPath = fileURL.path + ".lock"
 
         if !FileManager.default.fileExists(atPath: lockPath) {

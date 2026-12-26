@@ -219,7 +219,7 @@ enum NodeCommandDispatcher {
         case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
             // P1 #6: thread the app's stable sendId into the NE so the engine
             // dedups (a lost live reply + outbox replay can't double-send).
-            guard let res = engine.lxmfSend(destHashHex: destHashHex, content: content, method: method, fieldsHex: hexOf(fieldsData), sendId: sendId, failureFallbackMethod: fallback) else {
+            guard let res = engine.lxmfSend(destHashHex: destHashHex, content: content, method: method, fieldsHex: OutboxEntry.hex(fieldsData), sendId: sendId, failureFallbackMethod: fallback) else {
                 return .ok(try? JSONEncoder().encode(ProxySendOutcome(kind: .other, detail: "send dispatch failed")))
             }
             let outcome = Self.mapSendOutcome(res)
@@ -386,9 +386,4 @@ enum NodeCommandDispatcher {
         guard let data = json.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
-
-    private static func hexOf(_ data: Data) -> String {
-        data.map { String(format: "%02x", $0) }.joined()
-    }
-
 }

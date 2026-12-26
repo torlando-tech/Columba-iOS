@@ -38,6 +38,30 @@ final class OutboxReplayDedupTests: XCTestCase {
         )
     }
 
+    func testStreamingReplayPreservesDeferredFailedAndConcurrentAppends() throws {
+        let queue = isolated().queue
+        let large = entry(sendId: "deferred", content: String(repeating: "a", count: 128 * 1024))
+        let legacy = entry(sendId: nil)
+        let failed = entry(sendId: "failed")
+        let later = entry(sendId: "appended")
+        [large, legacy, failed, legacy].forEach(queue.append)
+        var seen: [OutboxEntry] = []
+        try queue.replay(admit: { $0 < 1024 }) { item in
+            seen.append(item)
+            if seen.count == 1 { queue.append(later) }
+            return seen.count == 1
+        }
+        XCTAssertEqual(seen, [legacy, failed, legacy])
+        XCTAssertEqual(queue.pending(), [large, failed, legacy, later])
+        try queue.replay(admit: { _ in true }) { _ in true }
+        XCTAssertFalse(queue.hasEntries)
+    }
+
+    func testOutboxHexPreservesLeadingZerosAndSlicedData() {
+        XCTAssertEqual(OutboxEntry.hex(Data()), "")
+        XCTAssertEqual(OutboxEntry.hex(Data([9, 0, 1, 15, 16, 254, 255]).dropFirst()), "00010f10feff")
+    }
+
     /// A sendId the NE has not recorded yet is a replay target.
     func testUnrecordedIdIsReplayed() {
         let coord = isolated()

@@ -22,6 +22,7 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// The NE is the sole runtime, so it owns both the read (`replayOutbox` at
     /// start) and the dedup (`lxmfSend` consults `sentIds` before sending).
     private let outboxReplay = OutboxReplayCoordinator()
+    private let replayLock = NSLock()
 
     /// The in-flight outbox-retry task (P1 #4). Non-nil while the node is up and
     /// the retry loop is armed. Guarded by `stateLock`; the task is cancelled in
@@ -307,12 +308,12 @@ final class PythonNodeEngine: @unchecked Sendable {
                 let running = self.isRunning
                 self.stateLock.unlock()
                 if !running { return }
-                guard !self.outboxReplay.pendingReplays().isEmpty else { return }
+                guard self.outboxReplay.queue.hasEntries else { return }
                 self.replayOutbox()
                 self.stateLock.lock()
                 let stillUp = self.isRunning
                 self.stateLock.unlock()
-                if !stillUp || self.outboxReplay.pendingReplays().isEmpty { return }
+                if !stillUp || !self.outboxReplay.queue.hasEntries { return }
                 try? await Task.sleep(nanoseconds: Self.replayRetryIntervalNs)
             }
         }
@@ -534,39 +535,38 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// lost) is NOT re-sent, so replay is idempotent. A nil-id entry (pre-migration)
     /// is always sent.
     func replayOutbox() {
-        let pending = outboxReplay.pendingReplays()
-        guard !pending.isEmpty else { return }
-        ExtensionDiagLog.log("[NE-PY-RNS] replaying \(pending.count) outbox entr\(pending.count == 1 ? "y" : "ies")")
-        // Issue 1: legacy (nil-sendId) entries have no store id to prune against,
-        // so we cannot let commitSent() dedup them via the sent-id store. Instead
-        // we track the EXACT entry objects we confirmed sent and remove those
-        // specifically below. A legacy entry that fails is NOT added here, so it
-        // stays on disk for the next pass; but unlike a sendId'd entry it is also
-        // never removed by the id check, so without this explicit tracking the new
-        // 5s retry loop would re-send a successfully-sent legacy entry forever.
-        var sentLegacyKeys = Set<String>()
-        for entry in pending {
-            let fieldsHex = entry.fieldsData.map { data in
-                data.map { String(format: "%02x", $0) }.joined()
-            } ?? ""
-            let res = lxmfSend(destHashHex: entry.destHashHex, content: entry.content, method: entry.method, fieldsHex: fieldsHex, sendId: entry.sendId, failureFallbackMethod: entry.failureFallbackMethod)
-            if let res, res["ok"] as? Bool == true {
-                if entry.sendId == nil {
-                    sentLegacyKeys.insert(entry.legacyKey)
-                }
-                ExtensionDiagLog.log("[NE-PY-RNS] outbox replay ok (id=\(entry.sendId ?? "nil"))")
-            } else {
-                ExtensionDiagLog.log("[NE-PY-RNS] outbox replay failed (id=\(entry.sendId ?? "nil")): \(res?["reason"] as? String ?? "no reason"))")
+        replayLock.lock()
+        defer { replayLock.unlock() }
+        var deferredCount = 0
+        do {
+            try outboxReplay.queue.replay(admit: { size in
+                // Leave oversized frames on disk for a later pass with more
+                // headroom or the foreground host. Always continue to later
+                // frames. Allow space for JSON, decoded data, hex and Python.
+                guard size > 256 * 1024, NodeHostingMode.current == .networkExtension else { return true }
+                let sample = MemoryFootprint.sample()
+                let fallback = UInt64(50 * 1024 * 1024)
+                let available = sample.limitRemaining > 0 ? sample.limitRemaining
+                    : fallback - min(fallback, sample.footprint)
+                let fits = UInt64(size) * 10 + 2 * 1024 * 1024 <= available
+                if !fits { deferredCount += 1 }
+                return fits
+            }, confirm: { entry in
+                if let id = entry.sendId, outboxReplay.sentIds.contains(id) { return true }
+                let result = lxmfSend(
+                    destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
+                    fieldsHex: entry.fieldsData.map(OutboxEntry.hex) ?? "",
+                    sendId: entry.sendId, failureFallbackMethod: entry.failureFallbackMethod
+                )
+                guard result?["ok"] as? Bool == true else { return false }
+                return result?["id_persisted"] as? Bool != false
+            })
+            if deferredCount > 0 {
+                ExtensionDiagLog.log("[NE-PY-RNS] outbox deferred for memory: \(deferredCount)")
             }
+        } catch {
+            ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")
         }
-        // Durability (P1 #3): the drain above was NON-destructive, so every entry
-        // is still on disk. Prune only the ones now confirmed sent (their ids are
-        // in the store for sendId'd entries; the explicit legacyKey set for the
-        // nil-id ones). The failed / not-yet-reached ones STAY for the next
-        // replay or start. This is what makes a mid-loop stop safe: entries the
-        // loop never reached are never dropped, and a transient send failure is
-        // retried on the next pass instead of waiting for a restart.
-        outboxReplay.commitSent(legacyKeys: sentLegacyKeys)
     }
 
     /// One-shot NomadNet page fetch over an RNS Link (proxied IPC path).

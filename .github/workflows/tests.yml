@@ -65,6 +65,7 @@ jobs:
           set -euo pipefail
           python3 -B -m unittest \
             Tests.static.test_unified_hosting \
+            Tests.static.test_outbox_memory \
             Tests.static.test_backend_factory_contract \
             Tests.static.test_onboarding_interface_selection \
             Tests.static.test_reported_runtime_bugs \

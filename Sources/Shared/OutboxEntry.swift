@@ -83,6 +83,20 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         self.failureFallbackMethod = failureFallbackMethod
     }
 
+    /// One allocation for the bridge string, including multi-MiB attachments.
+    static func hex(_ bytes: Data) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        return String(unsafeUninitializedCapacity: bytes.count * 2) { output in
+            var index = 0
+            for byte in bytes {
+                output[index] = digits[Int(byte >> 4)]
+                output[index + 1] = digits[Int(byte & 15)]
+                index += 2
+            }
+            return index
+        }
+    }
+
     /// A stable identity for a `sendId`-less (pre-migration / unknown-id) entry,
     /// used by the NE to prune the EXACT legacy entry it just confirmed sent. A
     /// nil id has no store id to prune against (`SentIdStore` can't be asked), so
@@ -93,9 +107,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// distinct: pruning a confirmed-sent entry does not remove its identical
     /// sibling that failed, which would lose the failed message forever.
     public var legacyKey: String {
-        let fieldsHex = fieldsData.map { data in
-            data.map { String(format: "%02x", $0) }.joined()
-        } ?? ""
+        let fieldsHex = fieldsData.map(Self.hex) ?? ""
         return [destHashHex, content, method, fieldsHex, createdAt.description].joined(separator: "\u{1F}")
     }
 
