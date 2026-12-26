@@ -282,16 +282,16 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         # thread; both are stubbed out here (RNS.Transport is absent, so the
         # caps no-op) but their globals must exist for the module-level wiring.
         "_apply_memory_limits", "_start_census_thread",
-        "_ne_diag_path", "_diag_append", "_table_census", "_census_line",
+        "_ne_diag_path", "_diag_append", "_startup_checkpoint", "_table_census", "_census_line",
         "_MEMORY_LIMITS", "_MEMORY_LIMITS_DISABLED_ENV",
         "_CENSUS_EVERY_SECONDS", "_CENSUS_STARTED", "_DIAG_PATH",
         "_cleanup_resource_staging",
         "_cleanup_ingress_retry_store", "_reconcile_ingress_cleanup_record",
         "_ingress_retry_path", "_ingress_retry_sidecar_path",
         "_ingress_retry_sidecar_dir", "_ne_wire_directory",
-        "_ne_wire_filename", "_ne_wire_path",
+        "_ne_wire_filename", "_ne_wire_path", "_ne_wire_marker",
         "_is_ne_wire_filename", "_ne_wire_filename_from_marker",
-        "_identity_store_dirs_for_ne_wire", "_collect_sibling_wire_references",
+        "_identity_store_dirs_for_ne_wire", "_collect_sibling_wire_references", "_committed_wire_references",
         "_NE_WIRE_MARKER_PREFIX", "_NE_WIRE_DIRECTORY_NAME",
     ]
 
@@ -407,6 +407,10 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         orphan = legacy_dir / "orphan.bin"
         orphan.write_bytes(b"leftover")
 
+        checkpoints = []
+        ns["_diag_append"] = checkpoints.append
+        ns["_committed_wire_references"] = mock.Mock()
+        ns["_collect_sibling_wire_references"] = mock.Mock()
         with self.assertRaises(self._StopAfterPersistence):
             ns["start"](
                 config_dir=str(cfg),
@@ -414,6 +418,12 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
                 display_name="host",
                 host_persistence="ne",
             )
+        ns["_committed_wire_references"].assert_not_called()
+        ns["_collect_sibling_wire_references"].assert_not_called()
+        self.assertEqual(
+            [line.split("stage=")[-1] for line in checkpoints],
+            ["storage", "ingress", "reticulum"],
+        )
         self.assertEqual(
             "", queue.read_text(encoding="utf-8"),
             "startup must clear an already-committed ingress-retry record",
@@ -507,7 +517,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         "_is_ne_wire_filename",
         "_ne_wire_filename_from_marker",
         "_identity_store_dirs_for_ne_wire",
-        "_collect_sibling_wire_references",
+        "_collect_sibling_wire_references", "_committed_wire_references",
         "_cleanup_ingress_retry_store",
         "_reconcile_ingress_cleanup_record",
         "_ingress_retry_fields",
@@ -1305,6 +1315,38 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self.assertFalse(Path(temp_path).exists(), "temp leftovers are always safe to remove")
         records = [json.loads(line) for line in self._artifact_lines(ns)]
         self.assertEqual([pending_id.hex()], [record["message_id_hex"] for record in records])
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "setlimit"), "requires SQLite connection limits")
+    def test_startup_gc_does_not_materialize_inline_attachments(self):
+        ns = self._build()
+        root = self._dir() / "Columba"
+        stores = [root / identity / "lxmf-swift.db" for identity in ("python-a", "python-b")]
+        ns["_grdb_path"] = str(stores[0])
+        retained = []
+        for index, store in enumerate(stores):
+            store.parent.mkdir(parents=True)
+            self._make_grdb(store)
+            self._insert_message_row(store, b"x" * 32, bytes(2 * 1024 * 1024))
+            mid = bytes([index]) * 32
+            name, path = self._write_wire(ns, mid)
+            self._insert_message_row(store, mid, ns["_ne_wire_marker"](name))
+            retained.append(path)
+        _, orphan = self._write_wire(ns, b"z" * 32)
+
+        # tracemalloc misses SQLite's native allocations. Force reads of whole
+        # legacy blobs (even through substr) to fail on both connections.
+        connect = sqlite3.connect
+
+        def limited_connect(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 64 * 1024)
+            return conn
+
+        with mock.patch.object(sqlite3, "connect", limited_connect):
+            ns["_cleanup_ingress_retry_store"]()
+        ns["_grdb_conn"].close()
+        self.assertTrue(all(path.exists() for path in retained))
+        self.assertFalse(orphan.exists(), "an oversized read would abort the sweep")
 
     def test_startup_cleanup_preserves_other_identity_wire_files(self):
         ns = self._build()
