@@ -204,17 +204,28 @@ public final class OutboxQueue: @unchecked Sendable {
     @discardableResult
     func replay(large: (Frame) -> ReplayOutcome,
                 confirm: (OutboxEntry) -> Bool) throws -> Bool {
-        guard let (input, end) = withFileLock({ () -> (FileHandle, UInt64)? in
-            guard let file = try? FileHandle(forReadingFrom: fileURL),
-                  let end = try? file.seekToEnd() else { return nil }
-            return (file, end)
-        }) else { return false }
+        let snapshot: Result<(FileHandle, UInt64)?, Error> = withFileLock {
+            Result {
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+                let file = try FileHandle(forReadingFrom: fileURL)
+                return (file, try file.seekToEnd())
+            }
+        }
+        guard let (input, end) = try snapshot.get() else { return false }
         let temporary = fileURL.appendingPathExtension(UUID().uuidString)
         var output: FileHandle?
         defer {
             try? input.close()
             try? output?.close()
             if output != nil { try? FileManager.default.removeItem(at: temporary) }
+        }
+        func writer() throws -> FileHandle {
+            if let output { return output }
+            guard FileManager.default.createFile(atPath: temporary.path, contents: nil)
+            else { throw CocoaError(.fileWriteUnknown) }
+            let file = try FileHandle(forWritingTo: temporary)
+            output = file
+            return file
         }
         var retry = false
         var offset: UInt64 = 0
@@ -243,27 +254,24 @@ public final class OutboxQueue: @unchecked Sendable {
             case .confirmed:
                 // Stream survivors as we go. No array of ranges or IDs grows
                 // with the queue. No rewrite at all if nothing was confirmed.
-                if output == nil {
-                    guard FileManager.default.createFile(atPath: temporary.path, contents: nil)
-                    else { throw CocoaError(.fileWriteUnknown) }
-                    output = try FileHandle(forWritingTo: temporary)
-                }
-                if let output {
-                    try copy(input, retainedStart..<offset, to: output)
-                }
+                try copy(input, retainedStart..<offset, to: writer())
                 retainedStart = next
             case .retry: retry = true
             case .unreadable: break
             }
             offset = next
         }
-        // Concurrent appends remain for the next pass. Preserve even a torn
-        // tail verbatim, without treating it as a reason to poll forever.
+        // An incomplete frame at the locked snapshot boundary cannot be
+        // completed by another writer. Remove that fragment so it cannot
+        // hide future appends. Keep every complete unconfirmed frame and
+        // any bytes appended after the snapshot.
+        if offset < end { _ = try writer() }
         let result: Result<Bool, Error> = withFileLock {
             Result {
                 let currentEnd = try input.seekToEnd()
                 if let output {
-                    try copy(input, retainedStart..<currentEnd, to: output)
+                    try copy(input, retainedStart..<offset, to: output)
+                    try copy(input, end..<currentEnd, to: output)
                     try output.synchronize()
                     _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
                 }

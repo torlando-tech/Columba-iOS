@@ -104,6 +104,10 @@ def read_frame(fd, offset, length, body=None):
                 else:
                     data = remainder + text.encode("ascii")
                     n = len(data) // 4 * 4
+                    # The closing quote can be in the next buffer. Keep
+                    # the final quartet until we know whether padding is legal.
+                    if close is None and n:
+                        n -= 4
                     if close is None and b"=" in data[:n]:
                         raise ValueError("early base64 padding")
                     body.fields.write(base64.b64decode(data[:n], validate=True))

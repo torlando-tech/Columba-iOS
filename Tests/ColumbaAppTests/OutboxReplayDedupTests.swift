@@ -83,8 +83,10 @@ final class OutboxReplayDedupTests: XCTestCase {
             try stream.close()
             XCTAssertTrue(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
             XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in true }))
-            XCTAssertEqual(try Data(contentsOf: url), tail)
+            XCTAssertEqual(try Data(contentsOf: url), tail.count == 5 && tail[3] == 1 ? tail : Data())
             XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
+            queue.append(entry(sendId: "after-repair"))
+            XCTAssertEqual(queue.pending(), [entry(sendId: "after-repair")])
         }
     }
 

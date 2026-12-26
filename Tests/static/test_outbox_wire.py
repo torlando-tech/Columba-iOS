@@ -80,6 +80,20 @@ class OutboxWireTests(unittest.TestCase):
         self.assertEqual(envelope[:16], self.target.hash)
         self.assertEqual(self.target.identity.decrypt(envelope[16:-32]), ordinary.packed[16:])
 
+    def test_padded_base64_ends_exactly_at_chunk_boundary(self):
+        for padding in (1, 2):
+            fields = bytes(49152 - padding)
+            wire = json.dumps(dict(fieldsData=base64.b64encode(fields).decode(),
+                                   destHashHex="00", method="direct", content="")).encode()
+            self.queue.seek(0)
+            self.queue.write(wire)
+            self.queue.flush()
+            body = self.w.Body()
+            self.addCleanup(body.content.close)
+            self.addCleanup(body.fields.close)
+            self.w.read_frame(self.queue.fileno(), 0, len(wire), body)
+            self.assertEqual(b"".join(self.w._chunks(body.fields)), fields)
+
     def test_unescaped_unicode_and_body_boundaries(self):
         for text in ["😀", "中", "\\", '"', "\n", "\0", "𐐷"]:
             for pad in range(12):
@@ -94,7 +108,6 @@ class OutboxWireTests(unittest.TestCase):
 
     def test_bridge_replays_after_compaction_and_applies_backpressure(self):
         w = self.w
-        lx = w.LXMF.LXMessage
         router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
 
         def enqueue(msg):
@@ -120,15 +133,19 @@ class OutboxWireTests(unittest.TestCase):
         msg.stamp_cost = 1
         msg.packed = None
         msg.pack(payload_updated=True)
-        msg._LXMessage__delivery_destination = SimpleNamespace(
-            type=w.RNS.Destination.LINK, status=w.RNS.Link.ACTIVE)
+        link = SimpleNamespace(type=w.RNS.Destination.LINK, status=w.RNS.Link.ACTIVE,
+                               mtu=500, traffic_timeout_factor=4, rtt=0.1, hash=bytes(16),
+                               encrypt=self.target.identity.encrypt)
+        msg._LXMessage__delivery_destination = link
         segment = w.RNS.Resource.MAX_EFFICIENT_SIZE
-        with patch.object(w.RNS, "Resource") as resource:
-            resource.MAX_EFFICIENT_SIZE = segment
-            msg._LXMessage__as_resource()
-            reader = resource.call_args.args[0]
-            self.assertEqual(os.stat(reader.name).st_size, msg.packed_size)
-            reader.seek(segment)
-            self.assertEqual(reader.read(segment), os.pread(msg.packed.fileno(), segment, segment))
-            reader.close()
+        with patch.object(w.RNS.Resource, "advertise"):
+            first = msg._LXMessage__as_resource()
+            reader = first.input_file
+            self.addCleanup(reader.close)
+            self.assertEqual(first.total_size, msg.packed_size)
+            self.assertEqual(first.total_segments, 3)
+            second = w.RNS.Resource(reader, link, segment_index=2, auto_compress=False)
+            for i, resource in enumerate((first, second)):
+                expected = os.pread(msg.packed.fileno(), segment, i * segment)
+                self.assertEqual(resource.hash, hashlib.sha256(expected + resource.random_hash).digest())
         self.assertEqual(w.mp.unpackb(b"".join(w._chunks(msg.packed, 96)))[-1], msg.stamp)
