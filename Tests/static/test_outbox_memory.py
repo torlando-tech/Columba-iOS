@@ -27,8 +27,9 @@ func check(_ condition: Bool, _ message: String) {
 let data = Data(repeating: 0xab, count: 256 * 1024)
 for i in 0..<192 {
     autoreleasepool {
-        queue.append(OutboxEntry(destHashHex: "00", content: "test", method: "direct",
-                                 fieldsData: data, messageHashHex: nil, sendId: String(i), createdAt: 0))
+        check(queue.append(OutboxEntry(destHashHex: "00", content: "test", method: "direct",
+                                       fieldsData: data, messageHashHex: nil, sendId: String(i), createdAt: 0)),
+              "outbox append failed")
     }
 }
 func peak() -> Int {

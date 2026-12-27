@@ -397,4 +397,25 @@ extension ProxyDrainRaceTests {
         lock.lock(); let finalReads = reads; lock.unlock()
         XCTAssertEqual(finalReads, 3)
     }
+
+    func testDurableAdmissionFailureIsNotReportedAsQueued() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("outbox")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let backend = ProxyRnsBackend(send: { _ in nil }, outboxQueue: OutboxQueue(fileURL: url))
+
+        let outcome = try await backend.sendLxmfMessage(
+            destHashHex: "aa", content: "hi", method: .propagated,
+            failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
+            fileAttachments: nil, audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil)
+
+        if case .other = outcome {
+            // The failed durable append is surfaced as a send failure.
+        } else {
+            XCTFail("durable admission failure must not be reported as queued: \(outcome)")
+        }
+    }
 }
