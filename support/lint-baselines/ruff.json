@@ -1,0 +1,450 @@
+[
+  {
+    "file": "Tests/static/test_ci_artifact_isolation.py",
+    "line": 621,
+    "column": 28,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `original_run`"
+  },
+  {
+    "file": "Tests/static/test_ci_artifact_isolation.py",
+    "line": 672,
+    "column": 49,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `payload`"
+  },
+  {
+    "file": "Tests/static/test_ci_artifact_isolation.py",
+    "line": 673,
+    "column": 28,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `base_run`"
+  },
+  {
+    "file": "Tests/static/test_ios_ble_bridge_contract.py",
+    "line": 147,
+    "column": 50,
+    "rule": "E741",
+    "message": "Ambiguous variable name: `l`"
+  },
+  {
+    "file": "Tests/static/test_ios_ble_bridge_contract.py",
+    "line": 162,
+    "column": 50,
+    "rule": "E741",
+    "message": "Ambiguous variable name: `l`"
+  },
+  {
+    "file": "Tests/static/test_ios_ble_bridge_contract.py",
+    "line": 269,
+    "column": 9,
+    "rule": "F841",
+    "message": "Local variable `app` is assigned to but never used"
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 37,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 38,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 39,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 40,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 48,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 49,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 50,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 55,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "line": 56,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_low_memory_resource_receive.py",
+    "line": 266,
+    "column": 24,
+    "rule": "E701",
+    "message": "Multiple statements on one line (colon)"
+  },
+  {
+    "file": "Tests/static/test_low_memory_resource_receive.py",
+    "line": 267,
+    "column": 37,
+    "rule": "E701",
+    "message": "Multiple statements on one line (colon)"
+  },
+  {
+    "file": "Tests/static/test_map_interface_layer.py",
+    "line": 28,
+    "column": 8,
+    "rule": "F401",
+    "message": "`re` imported but unused"
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "line": 384,
+    "column": 21,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `clock`"
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "line": 385,
+    "column": 24,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `clock`"
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "line": 390,
+    "column": 21,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `samples`"
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "line": 390,
+    "column": 36,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `clock`"
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "line": 395,
+    "column": 21,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `emitted`"
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "line": 404,
+    "column": 77,
+    "rule": "B023",
+    "message": "Function definition does not bind loop variable `clock`"
+  },
+  {
+    "file": "Tests/static/test_ne_sampler_retention.py",
+    "line": 205,
+    "column": 47,
+    "rule": "B905",
+    "message": "`zip()` without an explicit `strict=` parameter"
+  },
+  {
+    "file": "Tests/static/test_nomadnet_request_payload.py",
+    "line": 130,
+    "column": 9,
+    "rule": "B010",
+    "message": "Do not call `setattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_onboarding_interface_selection.py",
+    "line": 2,
+    "column": 8,
+    "rule": "F401",
+    "message": "`re` imported but unused"
+  },
+  {
+    "file": "Tests/static/test_qr_contact_send_path_contract.py",
+    "line": 274,
+    "column": 34,
+    "rule": "B009",
+    "message": "Do not call `getattr` with a constant attribute value. It is not any safer than normal property access."
+  },
+  {
+    "file": "Tests/static/test_rns_bridge_persistence.py",
+    "line": 23,
+    "column": 8,
+    "rule": "F401",
+    "message": "`sys` imported but unused"
+  },
+  {
+    "file": "Tests/static/test_rns_memory_limits.py",
+    "line": 293,
+    "column": 41,
+    "rule": "B905",
+    "message": "`zip()` without an explicit `strict=` parameter"
+  },
+  {
+    "file": "Tests/static/test_tag_version_stamp.py",
+    "line": 72,
+    "column": 27,
+    "rule": "E741",
+    "message": "Ambiguous variable name: `l`"
+  },
+  {
+    "file": "Tests/static/test_tag_version_stamp.py",
+    "line": 145,
+    "column": 27,
+    "rule": "E741",
+    "message": "Ambiguous variable name: `l`"
+  },
+  {
+    "file": "Tests/static/test_theme_selection_navigation_contract.py",
+    "line": 1,
+    "column": 8,
+    "rule": "F401",
+    "message": "`re` imported but unused"
+  },
+  {
+    "file": "app/ble/IOSBLEDriver.py",
+    "line": 46,
+    "column": 5,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "app/ble/IOSBLEInterface.py",
+    "line": 40,
+    "column": 1,
+    "rule": "E402",
+    "message": "Module level import not at top of file"
+  },
+  {
+    "file": "app/ble/IOSBLEInterface.py",
+    "line": 43,
+    "column": 1,
+    "rule": "E402",
+    "message": "Module level import not at top of file"
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "line": 615,
+    "column": 21,
+    "rule": "F541",
+    "message": "f-string without any placeholders"
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "line": 619,
+    "column": 25,
+    "rule": "F541",
+    "message": "f-string without any placeholders"
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "line": 1438,
+    "column": 23,
+    "rule": "E702",
+    "message": "Multiple statements on one line (semicolon)"
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "line": 1443,
+    "column": 23,
+    "rule": "E702",
+    "message": "Multiple statements on one line (semicolon)"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 24,
+    "column": 8,
+    "rule": "F401",
+    "message": "`math` imported but unused"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 47,
+    "column": 34,
+    "rule": "E701",
+    "message": "Multiple statements on one line (colon)"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 84,
+    "column": 1,
+    "rule": "E402",
+    "message": "Module level import not at top of file"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 87,
+    "column": 1,
+    "rule": "E402",
+    "message": "Module level import not at top of file"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 88,
+    "column": 1,
+    "rule": "E402",
+    "message": "Module level import not at top of file"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 94,
+    "column": 1,
+    "rule": "E402",
+    "message": "Module level import not at top of file"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 3937,
+    "column": 20,
+    "rule": "E741",
+    "message": "Ambiguous variable name: `l`"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 5723,
+    "column": 41,
+    "rule": "E701",
+    "message": "Multiple statements on one line (colon)"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 5788,
+    "column": 29,
+    "rule": "F841",
+    "message": "Local variable `e` is assigned to but never used"
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "line": 5804,
+    "column": 29,
+    "rule": "F841",
+    "message": "Local variable `e` is assigned to but never used"
+  },
+  {
+    "file": "engine/columba_node/_rns_nodes.py",
+    "line": 17,
+    "column": 8,
+    "rule": "F401",
+    "message": "`tempfile` imported but unused"
+  },
+  {
+    "file": "engine/columba_node/canonical.py",
+    "line": 29,
+    "column": 8,
+    "rule": "F401",
+    "message": "`json` imported but unused"
+  },
+  {
+    "file": "engine/columba_node/control.py",
+    "line": 24,
+    "column": 47,
+    "rule": "F401",
+    "message": "`typing.Tuple` imported but unused"
+  },
+  {
+    "file": "engine/columba_node/tests/test_control.py",
+    "line": 19,
+    "column": 8,
+    "rule": "F401",
+    "message": "`json` imported but unused"
+  },
+  {
+    "file": "engine/columba_node/tests/test_control.py",
+    "line": 31,
+    "column": 5,
+    "rule": "F401",
+    "message": "`engine.columba_node.control.framing_error` imported but unused"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 47,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 97,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 124,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 140,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 153,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 235,
+    "column": 17,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 312,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 477,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "line": 639,
+    "column": 9,
+    "rule": "B904",
+    "message": "Within an `except` clause, raise exceptions with `raise ... from err` or `raise ... from None` to distinguish them from errors in exception handling"
+  }
+]

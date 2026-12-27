@@ -1,6 +1,10 @@
 SHELL := /bin/sh
 
 PYTHON ?= python3
+RUFF ?= ruff
+SHELLCHECK ?= shellcheck
+ACTIONLINT ?= actionlint
+SWIFTLINT ?= swiftlint
 DEVICE_UDID ?=
 DEVICE_BUNDLE_ID ?= network.columba.Columba
 DEVICE_APP_GROUP ?= group.network.columba.Columba
@@ -14,9 +18,15 @@ XCODEBUILD ?= xcodebuild
 IOS_DESTINATION ?= platform=iOS Simulator
 SIDEBAND_SRC ?= $(HOME)/repos/Sideband
 
+# The Linux SwiftLint binary may not have a loadable SourceKit. Keep the
+# sourcekit-independent correctness rules runnable; macOS CI runs the full set.
+ifeq ($(shell uname -s),Linux)
+SWIFTLINT_FLAGS += --disable-sourcekit
+endif
+
 DISCOVERY := $(PYTHON) support/python_test_discovery.py
 
-.PHONY: help check lint test-python test-swift test-memory test-contracts test-ios test-interop verify
+.PHONY: help check lint lint-tools lint-swift test-python test-swift test-memory test-contracts test-ios test-interop verify
 
 help:
 	@printf '%s\n' \
@@ -34,8 +44,26 @@ check:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
 	$(DISCOVERY) check
 
-lint: check
+lint: check lint-tools lint-swift
 	@$(PYTHON) -B -c 'import ast, pathlib; roots = ("app", "engine", "tests", "Tests/static"); files = [p for root in roots for p in pathlib.Path(root).rglob("*.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print(f"Python syntax OK: {len(files)} files")'
+
+lint-tools:
+	$(PYTHON) support/lint.py \
+	  --ruff "$(RUFF)" \
+	  --shellcheck "$(SHELLCHECK)" \
+	  --actionlint "$(ACTIONLINT)"
+
+lint-swift:
+	@if command -v "$(SWIFTLINT)" >/dev/null 2>&1; then \
+		$(SWIFTLINT) lint --quiet --strict --no-cache $(SWIFTLINT_FLAGS) \
+		  --reporter json \
+		  --baseline support/lint-baselines/swiftlint.json \
+		  Sources Tests Package.swift; \
+	elif [ "$$(uname -s)" = Darwin ]; then \
+		echo "error: SwiftLint is required on macOS (set SWIFTLINT)" >&2; exit 1; \
+	else \
+		echo "SKIP SwiftLint: not installed (set SWIFTLINT to run it on Linux)"; \
+	fi
 
 # The reference lane needs the host-compatible pinned RNS/LXMF environment;
 # use PYTHON to select the prepared virtual environment.
