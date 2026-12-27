@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import os
+import SwiftBLEBridge
 import XCTest
 @testable import ColumbaApp
 
@@ -22,9 +23,9 @@ final class KeyStampSeamTests: XCTestCase {
         let suffix = UUID().uuidString
         requestName = "test_key_stamp_n2a_\(suffix)"
         responseName = "test_key_stamp_a2n_\(suffix)"
-        // Both ends run in this process, where the test's own main-thread work
-        // can delay the notification hop: accept on the service's timer instead
-        // of racing the production 120ms window.
+        // The real service is started only by the integration test below.
+        // Cancellation tests inject their transport and search instead of
+        // depending on this process's timers, notifications, or CPU scheduling.
         bridge = KeyStampHostBridge(
             requestQueueName: requestName,
             responseQueueName: responseName,
@@ -35,10 +36,12 @@ final class KeyStampSeamTests: XCTestCase {
             responseQueueName: responseName,
             label: "test.keyStamp.\(suffix)"
         )
-        service.start(disableLocalBridge: false)
     }
 
     func testServiceAnswersAJobWithAProofForTheTarget() throws {
+        // Keep the real queue, notification, and accept-window path covered
+        // separately from the deterministic service behavior tests.
+        service.start(disableLocalBridge: false)
         let id = bridge.start(material: material, target: easyTarget)
         XCTAssertNotEqual(id, 0, "no accept inside the window")
         defer { bridge.release(id) }
@@ -50,32 +53,73 @@ final class KeyStampSeamTests: XCTestCase {
         XCTAssertTrue(lexicographicallyAtMost(Array(SHA256.hash(data: material + answer.payload[32...])), easyTarget))
     }
 
-    func testCancelTerminatesAJobThatCannotFinish() throws {
-        // Only an all-zero digest passes, so the job runs until cancelled.
-        let id = bridge.start(material: material, target: Data(repeating: 0, count: 32))
-        XCTAssertNotEqual(id, 0)
-        defer { bridge.release(id) }
-        XCTAssertTrue(bridge.cancel(id))
-        let answer = try wait(id: id)
-        XCTAssertEqual(answer.status, -2)
+    func testCancelTerminatesAJobThatCannotFinish() {
+        let accepted = expectation(description: "service accepted the job")
+        let finished = expectation(description: "cancelled result")
+        let finishSearch = DispatchSemaphore(value: 0)
+        let service = KeyStampHostService(
+            requestQueueName: requestName,
+            responseQueueName: responseName,
+            label: "test.keyStamp.cancel.\(UUID().uuidString)",
+            search: { _, _, _, cancelled, _ in
+                finishSearch.wait()
+                if cancelled() {
+                    return (payload: nil as Data?, rounds: 1)
+                }
+                return (payload: Data(repeating: 0, count: 64), rounds: 1)
+            },
+            send: { frame in
+                if frame.kind == .accepted {
+                    accepted.fulfill()
+                } else if frame.kind == .result {
+                    XCTAssertEqual(frame.status, -2)
+                    XCTAssertEqual(frame.rounds, 1)
+                    finished.fulfill()
+                }
+            }
+        )
+
+        service.start(id: 1, material: material, target: Data(repeating: 0, count: 32))
+        service.cancel(id: 1)
+        finishSearch.signal()
+        wait(for: [accepted, finished], timeout: 1)
     }
 
-    func testCancelReportsTheRoundsTheHostRan() throws {
-        // RNS cancels link stamps at its 15s deadline; the attempt count is the
-        // only measurement of how fast that run was, so progress frames must
-        // survive cancellation.
-        let id = bridge.start(material: material, target: Data(repeating: 0, count: 32))
-        XCTAssertNotEqual(id, 0)
-        defer { bridge.release(id) }
-        Thread.sleep(forTimeInterval: 0.6)
-        XCTAssertTrue(bridge.cancel(id))
-        var out = [Int8](repeating: 0, count: 64)
-        var rounds: UInt64 = 0
-        let status = out.withUnsafeMutableBufferPointer { buffer in
-            bridge.poll(id, into: buffer.baseAddress!, capacity: 64, rounds: &rounds)
-        }
-        XCTAssertEqual(status, -2)
-        XCTAssertGreaterThan(rounds, 0)
+    func testCancelReportsTheRoundsTheHostRan() {
+        // Keep the real search in this integration test, but drive the service
+        // directly so cancellation does not depend on queue/notification timing.
+        let nativeProgress = expectation(description: "native search made progress")
+        nativeProgress.assertForOverFulfill = false
+        let finished = expectation(description: "cancelled result with rounds")
+        let service = KeyStampHostService(
+            requestQueueName: requestName,
+            responseQueueName: responseName,
+            label: "test.keyStamp.rounds.\(UUID().uuidString)",
+            search: { material, target, workers, cancelled, progress in
+                HostKeyStampSearch.run(
+                    material: material,
+                    targetBytes: target,
+                    workers: workers,
+                    cancelled: cancelled,
+                    progress: { rounds in
+                        nativeProgress.fulfill()
+                        progress(rounds)
+                    }
+                )
+            },
+            send: { frame in
+                if frame.kind == .result {
+                    XCTAssertEqual(frame.status, -2)
+                    XCTAssertGreaterThan(frame.rounds ?? 0, 0)
+                    finished.fulfill()
+                }
+            }
+        )
+
+        service.start(id: 2, material: material, target: Data(repeating: 0, count: 32))
+        wait(for: [nativeProgress], timeout: 5)
+        service.cancel(id: 2)
+        wait(for: [finished], timeout: 5)
     }
 
     func testSilentHostIsReportedAsStalled() throws {

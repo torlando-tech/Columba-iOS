@@ -356,6 +356,10 @@ final class KeyStampHostService: @unchecked Sendable {
 
     static let shared = KeyStampHostService()
 
+    typealias Search = @Sendable (
+        Data, Data, Int, @escaping @Sendable () -> Bool, @escaping @Sendable (UInt64) -> Void
+    ) -> (payload: Data?, rounds: UInt64)
+
     private let state = OSAllocatedUnfairLock(
         initialState: [UInt64: CancelFlag]()
     )
@@ -363,6 +367,8 @@ final class KeyStampHostService: @unchecked Sendable {
     private let responses: SharedFrameQueue
     private let work: DispatchQueue
     private let pollQueue = DispatchQueue(label: "network.columba.keyStampHost.poll")
+    private let search: Search
+    private let send: (@Sendable (KeyStampSeamFrame) -> Void)?
     private var started = false
     private var pollTimer: DispatchSourceTimer?
 
@@ -371,11 +377,34 @@ final class KeyStampHostService: @unchecked Sendable {
     init(
         requestQueueName: String = SharedFrameQueueName.keyStampN2A,
         responseQueueName: String = SharedFrameQueueName.keyStampA2N,
-        label: String = "network.columba.keyStampHost"
+        label: String = "network.columba.keyStampHost",
+        search: Search? = nil,
+        send: (@Sendable (KeyStampSeamFrame) -> Void)? = nil
     ) {
         requests = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: requestQueueName)
         responses = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: responseQueueName)
         work = DispatchQueue(label: label, qos: .userInitiated)
+        if let search {
+            self.search = search
+        } else {
+            self.search = Self.defaultSearch
+        }
+        self.send = send
+    }
+
+    deinit {
+        pollTimer?.cancel()
+        KeyStampSeamNotify.remove(SharedDefaultsConstants.keyStampRequestNotificationName, owner: self)
+    }
+
+    private static let defaultSearch: Search = { material, target, workers, cancelled, progress in
+        HostKeyStampSearch.run(
+            material: material,
+            targetBytes: target,
+            workers: workers,
+            cancelled: cancelled,
+            progress: progress
+        )
     }
 
     /// Start answering NE requests. Called once at app launch. `disableLocalBridge`
@@ -409,27 +438,39 @@ final class KeyStampHostService: @unchecked Sendable {
             switch message.kind {
             case .start:
                 guard let material = message.material, let target = message.target else { continue }
-                begin(id: message.id, material: material, target: target)
+                start(id: message.id, material: material, target: target)
             case .cancel:
-                state.withLock { $0[message.id] }?.cancel()
+                cancel(id: message.id)
             case .accepted, .progress, .result:
                 continue
             }
         }
     }
 
-    private func begin(id: UInt64, material: Data, target: Data) {
+    func cancel(id: UInt64) {
+        state.withLock { $0[id] }?.cancel()
+    }
+
+    @discardableResult
+    private func emit(_ frame: KeyStampSeamFrame) -> Bool {
+        if let send {
+            send(frame)
+            return true
+        }
+        guard let encoded = frame.encoded() else { return false }
+        responses.append(frame: encoded, interfaceTag: FrameInterfaceTag.keyStamp.rawValue)
+        KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
+        return true
+    }
+
+    func start(id: UInt64, material: Data, target: Data) {
         let flag = CancelFlag()
         let accepted = state.withLock { state -> Bool in
             guard state[id] == nil else { return false }
             state[id] = flag
             return true
         }
-        guard accepted,
-              let ack = KeyStampSeamFrame(kind: .accepted, id: id).encoded()
-        else { return }
-        responses.append(frame: ack, interfaceTag: FrameInterfaceTag.keyStamp.rawValue)
-        KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
+        guard accepted, emit(KeyStampSeamFrame(kind: .accepted, id: id)) else { return }
 
         work.async { [self] in
             // Four workers: the kernel scaled to the cores iOS actually gives
@@ -439,23 +480,20 @@ final class KeyStampHostService: @unchecked Sendable {
             // Launch-time override so the worker count can be retuned on the
             // phone without a rebuild (devicectl passes environment variables).
             let workers = max(1, min(8, Int(ProcessInfo.processInfo.environment["COLUMBA_KEYSTAMP_WORKERS"] ?? "") ?? 4))
-            let answer = HostKeyStampSearch.run(
-                material: material,
-                targetBytes: target,
-                workers: workers,
-                cancelled: { flag.isCancelled },
-                progress: { rounds in
+            let answer = search(
+                material,
+                target,
+                workers,
+                { flag.isCancelled },
+                { rounds in
                     let now = CFAbsoluteTimeGetCurrent()
                     let due = throttle.withLock { last -> Bool in
                         guard now - last >= 0.25 else { return false }
                         last = now
                         return true
                     }
-                    guard due,
-                          let frame = KeyStampSeamFrame(kind: .progress, id: id, rounds: rounds).encoded()
-                    else { return }
-                    self.responses.append(frame: frame, interfaceTag: FrameInterfaceTag.keyStamp.rawValue)
-                    KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
+                    guard due else { return }
+                    self.emit(KeyStampSeamFrame(kind: .progress, id: id, rounds: rounds))
                 }
             )
             let status: Int32
@@ -469,11 +507,9 @@ final class KeyStampHostService: @unchecked Sendable {
                 payload = nil
             }
             state.withLock { $0.removeValue(forKey: id) }
-            guard let frame = KeyStampSeamFrame(
+            emit(KeyStampSeamFrame(
                 kind: .result, id: id, payload: payload, rounds: rounds, status: status
-            ).encoded() else { return }
-            responses.append(frame: frame, interfaceTag: FrameInterfaceTag.keyStamp.rawValue)
-            KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
+            ))
         }
     }
 }
