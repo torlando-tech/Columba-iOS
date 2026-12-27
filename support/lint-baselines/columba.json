@@ -22,7 +22,7 @@
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 973,
+    "line": 970,
     "column": 48,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; avoid payload-sized NE staging/log copies"
@@ -36,7 +36,7 @@
   },
   {
     "file": "Sources/RNSHost/PythonNodeEngine.swift",
-    "line": 566,
+    "line": 564,
     "column": 32,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; avoid payload-sized NE staging/log copies"
