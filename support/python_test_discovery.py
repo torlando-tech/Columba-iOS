@@ -55,6 +55,7 @@ REGISTRY = {
     "Tests/static/test_map_interface_layer.py": ("static", "unittest"),
     "Tests/static/test_map_peer_pin_tap.py": ("static", "unittest"),
     "Tests/static/test_memory_attribution.py": ("static", "unittest"),
+    "Tests/static/test_memory_scaling.py": ("startup-memory", "unittest"),
     "Tests/static/test_migration_export_flow.py": ("static", "unittest"),
     "Tests/static/test_native_stamp_reference.py": ("reference", "unittest"),
     "Tests/static/test_ne_sampler_retention.py": ("static", "unittest"),
