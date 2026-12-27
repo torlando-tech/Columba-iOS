@@ -39,10 +39,15 @@ help:
 	@printf '%s\n' \
 	  'make check          Validate Python test registration' \
 	  'make lint           Check registration and Python syntax' \
+	  'make swift-concurrency     Build and check Swift concurrency warnings' \
+	  'make swift-concurrency-check  Check an existing warning log' \
+	  'make swift-concurrency-capture  Rebaseline from a fresh build log' \
 	  'make test-python    Run static, reference, and pytest Python lanes' \
 	  'make test-swift     Run SwiftPM tests (macOS)' \
-	  'make test-memory    Run startup-memory and SQLite Python tests' \
+	  'make test-memory    Run startup-memory, SQLite, and scaling Python tests' \
+	  'make test-memory-device  Run real peer-driven NE footprint stress on a device' \
 	  'make test-contracts Run production host contracts (Linux/macOS)' \
+	  'make test-cross-language Run shared Swift/Python fixture and round-trip tests' \
 	  'make test-ios       Run hosted app tests on an iOS simulator' \
 	  'make test-interop   Run Sideband/lxmd/Maestro interoperability tests' \
 	  'make verify         Run all checks except external interop'
@@ -126,7 +131,7 @@ test-ios:
 	$(XCODEBUILD) test -project Columba.xcodeproj -scheme Columba -configuration Debug -sdk iphonesimulator -destination "$(IOS_DESTINATION)" -only-testing:ColumbaAppTests
 
 # This suite is deliberately not part of verify: it needs external peers and a
-# prepared simulator, just like the manually dispatched CI interop lane.
+# prepared simulator, just like the manual and nightly CI interop lanes.
 test-interop:
 	@test "$$(uname -s)" = Darwin || { echo "error: test-interop requires macOS and an iOS simulator" >&2; exit 1; }
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required for test-interop (set PYTHON)" >&2; exit 1; }

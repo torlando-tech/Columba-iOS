@@ -47,6 +47,6 @@ wheels-iphonesimulator/
 __pycache__/
 *.pyc
 
-# Swift concurrency warning gate
+# Swift concurrency warning capture
 swift-concurrency-warnings.log
 DerivedData-SwiftConcurrency/

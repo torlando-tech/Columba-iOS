@@ -33,7 +33,7 @@ Run from the repository root. See [Makefile](Makefile) for prerequisites and ove
 | Command | Purpose |
 | --- | --- |
 | `make check` | Validate Python test discovery/registration. |
-| `make lint` | Run registration and Python syntax checks without writing bytecode. |
+| `make lint` | Run registration plus targeted Ruff, ShellCheck, Actionlint, and SwiftLint checks with checked-in baselines. |
 | `make test-python` | Run static unittest, pinned reference unittest, and function-style pytest lanes; not interop. |
 | `make test-swift` | Run the SwiftPM suite on macOS. |
 | `make test-memory` | Run the startup-memory/SQLite Python lane. |

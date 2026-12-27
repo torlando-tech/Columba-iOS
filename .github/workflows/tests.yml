@@ -255,8 +255,8 @@ jobs:
 
   interop:
     # External-peer tests need a configured self-hosted macOS runner. Manual
-    # dispatch keeps this suite visible without pretending hosted runners have
-    # Sideband, lxmd, Maestro, ffmpeg, or an installed Debug app.
+    # dispatch and the nightly workflow use this suite without pretending hosted
+    # runners have Sideband, lxmd, Maestro, ffmpeg, or an installed Debug app.
     if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, macOS, interop]
     steps:
