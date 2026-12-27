@@ -50,8 +50,9 @@ jobs:
       - name: Exercise Python and native SQLite memory budgets
         run: |
           set -euo pipefail
-          python -m unittest -v \
-            $(python support/python_test_discovery.py modules --lane startup-memory --runner unittest)
+          module_list="$(python support/python_test_discovery.py modules --lane startup-memory --runner unittest)"
+          read -r -a modules <<< "${module_list//$'\n'/ }"
+          python -m unittest -v "${modules[@]}"
 
   static:
     # Host lane: source-text contracts + the complete SwiftPM suite. No app
@@ -95,9 +96,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stamp-reference-packages"
           cp -R "$RUNNER_TEMP/stamp-reference-wheels/RNS" \
             "$RUNNER_TEMP/stamp-reference-wheels/LXMF" "$RUNNER_TEMP/stamp-reference-packages/"
+          module_list="$(python3 support/python_test_discovery.py modules --lane reference --runner unittest)"
+          read -r -a modules <<< "${module_list//$'\n'/ }"
           PYTHONPATH="$RUNNER_TEMP/stamp-reference-packages" \
-            "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest -v \
-            $(python3 support/python_test_discovery.py modules --lane reference --runner unittest)
+            "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest -v "${modules[@]}"
 
       - name: Set up function-style Python contract runner
         run: |
@@ -108,14 +110,16 @@ jobs:
       - name: Run static host and entitlement contracts
         run: |
           set -euo pipefail
-          python3 -B -m unittest -v \
-            $(python3 support/python_test_discovery.py modules --lane static --runner unittest)
+          module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"
+          read -r -a modules <<< "${module_list//$'\n'/ }"
+          python3 -B -m unittest -v "${modules[@]}"
 
       - name: Run function-style Python contracts
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/python-contracts/bin/python" -m pytest -q \
-            $(python3 support/python_test_discovery.py paths --lane static --runner pytest)
+          path_list="$(python3 support/python_test_discovery.py paths --lane static --runner pytest)"
+          read -r -a paths <<< "${path_list//$'\n'/ }"
+          "$RUNNER_TEMP/python-contracts/bin/python" -m pytest -q "${paths[@]}"
 
   python:
     # macos-26 carries Xcode 26.x, which the embedded-Python shipping scheme
@@ -271,8 +275,9 @@ jobs:
         run: |
           set -euo pipefail
           PYTHON="${PYTHON:-python3}"
-          "$PYTHON" -m pytest -v -c Tests/interop/pytest.ini \
-            $(python3 support/python_test_discovery.py paths --lane interop --runner pytest)
+          path_list="$(python3 support/python_test_discovery.py paths --lane interop --runner pytest)"
+          read -r -a paths <<< "${path_list//$'\n'/ }"
+          "$PYTHON" -m pytest -v -c Tests/interop/pytest.ini "${paths[@]}"
 
   release-abi:
     # Release post-processing + embedded-Python C ABI export check. Fully
