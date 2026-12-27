@@ -128,6 +128,7 @@
 		3E7B46E8063BAB3DB597C37F /* PythonNodeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEC3 /* PythonNodeEngine.swift */; };
 		3F9FA949D941CBF04061C136 /* ColumbaNode in Frameworks */ = {isa = PBXBuildFile; productRef = 57110F986F2A3DFB3F95E483 /* ColumbaNode */; };
 		3FEFAA74378AE93ACCC2B0A2 /* OutboxReplayDedupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ORTF /* OutboxReplayDedupTests.swift */; };
+		SYNDF0002 /* SyntheticUserStateFailureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = SYNDF0001 /* SyntheticUserStateFailureTests.swift */; };
 		446B31F000793678357DDAC0 /* NodeHostingMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA496723275650AA3347CCB0 /* NodeHostingMode.swift */; };
 		44E108013920719ACDDC52AE /* RNodeSeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43A7FF6A056815712B1D13D9 /* RNodeSeam.swift */; };
 		45C9E9AFAC34D61BFB3797AA /* RNodeSeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43A7FF6A056815712B1D13D9 /* RNodeSeam.swift */; };
@@ -577,6 +578,7 @@
 		OGWFT1 /* OggOpusWaveformTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/OggOpusWaveformTests.swift; sourceTree = SOURCE_ROOT; };
 		ORCF /* OutboxReplayCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Shared/OutboxReplayCoordinator.swift; sourceTree = SOURCE_ROOT; };
 		ORTF /* OutboxReplayDedupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/OutboxReplayDedupTests.swift; sourceTree = SOURCE_ROOT; };
+		SYNDF0001 /* SyntheticUserStateFailureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/SyntheticUserStateFailureTests.swift; sourceTree = SOURCE_ROOT; };
 		PNT002 /* ColumbaLXSTTransport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ColumbaLXSTTransport.swift; path = Sources/ColumbaApp/Services/ColumbaLXSTTransport.swift; sourceTree = SOURCE_ROOT; };
 		PRB002 /* ProxyRnsBackend.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ProxyRnsBackend.swift; path = Sources/RNSBackendProxy/ProxyRnsBackend.swift; sourceTree = SOURCE_ROOT; };
 		PROD /* ColumbaApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ColumbaApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1156,6 +1158,7 @@
 				VTSU001 /* VoiceTestSupport.swift */,
 				RDRF01 /* ProxyDrainRaceTests.swift */,
 				ORTF /* OutboxReplayDedupTests.swift */,
+				SYNDF0001 /* SyntheticUserStateFailureTests.swift */,
 				FBDT /* BLESeamDriverTests.swift */,
 				EA0AA6C472B1D4EFA2896086 /* RNodeSeamTests.swift */,
 				0C625A513CF7628DC1512541 /* AutoAnnouncePolicyTests.swift */,
@@ -1659,6 +1662,7 @@
 				VTSU002 /* VoiceTestSupport.swift in Sources */,
 				773C73F2EB6E852B7B91C98F /* ProxyDrainRaceTests.swift in Sources */,
 				3FEFAA74378AE93ACCC2B0A2 /* OutboxReplayDedupTests.swift in Sources */,
+				SYNDF0002 /* SyntheticUserStateFailureTests.swift in Sources */,
 				B028EFF3B3954B91F4C2A5FB /* BLESeamDriverTests.swift in Sources */,
 				7CE3523F6D1459A0A5CE76BE /* RNodeSeamTests.swift in Sources */,
 				BB88CE246AEE328C3D7DAC99 /* AutoAnnouncePolicyTests.swift in Sources */,

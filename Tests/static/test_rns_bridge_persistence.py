@@ -30,8 +30,10 @@ from pathlib import Path
 
 try:
     from Tests.static.bridge_test_support import load_bridge
+    from Tests.static.synthetic_user_state import make_grdb_store
 except ModuleNotFoundError:  # Direct script invocation puts Tests/static on sys.path.
     from bridge_test_support import load_bridge
+    from synthetic_user_state import make_grdb_store
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -1382,27 +1384,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         ns["_store_ingress_retry_artifact"](fields)
 
     def _make_grdb(self, path):
-        conn = sqlite3.connect(str(path))
-        try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS messages ("
-                " message_id BLOB PRIMARY KEY, conversation_hash BLOB, destination_hash BLOB,"
-                " source_hash BLOB, signature BLOB, timestamp REAL, title BLOB, content BLOB,"
-                " fields BLOB, stamp BLOB, state INTEGER, method INTEGER, delivery_attempts INTEGER,"
-                " progress REAL, incoming INTEGER, rssi REAL, snr REAL, q REAL, ratchet_id BLOB,"
-                " packed_lxmf BLOB, receiving_interface TEXT, reply_to_id BLOB,"
-                " reactions_json TEXT, created_at REAL, updated_at REAL)"
-            )
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS conversations ("
-                " destination_hash BLOB, display_name TEXT, last_message_timestamp REAL,"
-                " last_message_preview TEXT, unread_count INTEGER, is_unread INTEGER,"
-                " is_favorite INTEGER, icon_name TEXT, icon_fg_color TEXT, icon_bg_color TEXT,"
-                " created_at REAL, updated_at REAL, is_pinned INTEGER NOT NULL DEFAULT 0)"
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        make_grdb_store(path, legacy=True)
 
     def _grdb_message_count(self, path):
         conn = sqlite3.connect(str(path))
