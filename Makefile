@@ -182,4 +182,19 @@ swift-concurrency:
 swift-concurrency-capture: SWIFT_CONCURRENCY_ACTION = capture
 swift-concurrency-capture: swift-concurrency
 
+.PHONY: test-cross-language
+
+test-cross-language:
+	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
+	@$(PYTHON) -B -m unittest -v Tests.static.test_swift_python_compatibility
+	@if [ "$$(uname -s)" = Darwin ]; then \
+	  command -v "$(XCODEBUILD)" >/dev/null 2>&1 || { echo "error: xcodebuild is required (set XCODEBUILD)" >&2; exit 1; }; \
+	  command -v xcrun >/dev/null 2>&1 || { echo "error: xcrun/simctl is required for test-cross-language" >&2; exit 1; }; \
+	  test -d Frameworks/Python.xcframework || { echo "error: missing Python.xcframework; run support/fetch-python.sh" >&2; exit 1; }; \
+	  test -d wheels-iphoneos && test -d wheels-iphonesimulator || { echo "error: missing iOS wheels; run support/fetch-wheels.sh" >&2; exit 1; }; \
+	  $(XCODEBUILD) test -project Columba.xcodeproj -scheme Columba -configuration Debug -sdk iphonesimulator -destination "$(IOS_DESTINATION)" -only-testing:ColumbaAppTests/SwiftPythonCompatibilityTests; \
+	else \
+	  echo "SKIP hosted SwiftPythonCompatibilityTests: requires macOS (run make test-ios on macOS)"; \
+	fi
+
 verify: check lint test-python test-swift test-memory test-contracts test-ios

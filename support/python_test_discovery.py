@@ -86,6 +86,7 @@ REGISTRY = {
     "Tests/static/test_sqlite_memory_budget.py": ("startup-memory", "unittest"),
     "Tests/static/test_streaming_validation_pin.py": ("reference", "unittest"),
     "Tests/static/test_swift_concurrency_warnings.py": ("static", "unittest"),
+    "Tests/static/test_swift_python_compatibility.py": ("static", "unittest"),
     "Tests/static/test_synthetic_user_state.py": ("startup-memory", "unittest"),
     "Tests/static/test_tag_version_stamp.py": ("static", "unittest"),
     "Tests/static/test_theme_selection_navigation_contract.py": ("static", "unittest"),
