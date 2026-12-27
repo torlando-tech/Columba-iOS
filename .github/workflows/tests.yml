@@ -341,7 +341,7 @@ jobs:
           python3 support/verify-flavor-artifact.py unified "$RELEASE_APP" --allow-empty-simulator-entitlements
 
   ui:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
