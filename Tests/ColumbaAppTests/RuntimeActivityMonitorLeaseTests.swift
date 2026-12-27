@@ -47,6 +47,25 @@ final class RuntimeActivityMonitorLeaseTests: XCTestCase {
         monitor.release(second)
         XCTAssertFalse(monitor.isRunningForTesting)
     }
+
+    func testLeaseCannotReleaseAnotherMonitorsGeneration() {
+        let firstMonitor = RuntimeActivityMonitor()
+        let secondMonitor = RuntimeActivityMonitor()
+        let firstLease = firstMonitor.acquire()
+        let secondLease = secondMonitor.acquire()
+
+        secondMonitor.release(firstLease)
+
+        XCTAssertTrue(firstMonitor.isRunningForTesting)
+        XCTAssertTrue(secondMonitor.isRunningForTesting)
+        XCTAssertEqual(firstMonitor.activeLeaseCountForTesting, 1)
+        XCTAssertEqual(secondMonitor.activeLeaseCountForTesting, 1)
+
+        firstMonitor.release(firstLease)
+        secondMonitor.release(secondLease)
+        XCTAssertFalse(firstMonitor.isRunningForTesting)
+        XCTAssertFalse(secondMonitor.isRunningForTesting)
+    }
 }
 
 final class AppServicesLifecycleGateTests: XCTestCase {

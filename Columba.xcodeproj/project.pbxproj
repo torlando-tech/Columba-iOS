@@ -33,6 +33,7 @@
 		SETR001 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = SETF001 /* Settings.bundle */; };
 		024 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = F024 /* AppServices.swift */; };
 		FEP002 /* FriendlyEndpointParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEP001 /* FriendlyEndpointParser.swift */; };
+		RAM002 /* RuntimeActivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = RAM001 /* RuntimeActivityMonitor.swift */; };
 		025 /* MessageRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = F025 /* MessageRepository.swift */; };
 		026 /* SettingsRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = F026 /* SettingsRepository.swift */; };
 		027 /* NotificationObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = F027 /* NotificationObserver.swift */; };
@@ -465,6 +466,7 @@
 		SETF001 /* Settings.bundle */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.plug-in; path = Settings.bundle; sourceTree = "<group>"; };
 		F024 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/AppServices.swift; sourceTree = SOURCE_ROOT; };
 		FEP001 /* FriendlyEndpointParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/FriendlyEndpointParser.swift; sourceTree = SOURCE_ROOT; };
+		RAM001 /* RuntimeActivityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/RuntimeActivityMonitor.swift; sourceTree = SOURCE_ROOT; };
 		F025 /* MessageRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/MessageRepository.swift; sourceTree = SOURCE_ROOT; };
 		F026 /* SettingsRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/SettingsRepository.swift; sourceTree = SOURCE_ROOT; };
 		F027 /* NotificationObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/NotificationObserver.swift; sourceTree = SOURCE_ROOT; };
@@ -982,6 +984,7 @@
 				F048 /* MapLibreMapView.swift */,
 				F024 /* AppServices.swift */,
 				FEP001 /* FriendlyEndpointParser.swift */,
+				RAM001 /* RuntimeActivityMonitor.swift */,
 				LNP002 /* LocalNetworkProbe.swift */,
 				BKF002 /* BackendFactory.swift */,
 				F025 /* MessageRepository.swift */,
@@ -1483,6 +1486,7 @@
 				048 /* MapLibreMapView.swift in Sources */,
 				024 /* AppServices.swift in Sources */,
 				FEP002 /* FriendlyEndpointParser.swift in Sources */,
+				RAM002 /* RuntimeActivityMonitor.swift in Sources */,
 				LNP003 /* LocalNetworkProbe.swift in Sources */,
 				BKF001 /* BackendFactory.swift in Sources */,
 				025 /* MessageRepository.swift in Sources */,
