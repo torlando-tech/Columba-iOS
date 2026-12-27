@@ -43,6 +43,7 @@ REGISTRY = {
     "Tests/static/test_image_quality_sheet_dynamic_size.py": ("static", "unittest"),
     "Tests/static/test_inbound_delivery_method.py": ("static", "unittest"),
     "Tests/static/test_inbound_signal_metrics.py": ("static", "unittest"),
+    "Tests/static/test_ingress_retry.py": ("startup-memory", "unittest"),
     "Tests/static/test_interface_connectivity_banner.py": ("static", "unittest"),
     "Tests/static/test_ios_ble_bridge_contract.py": ("static", "unittest"),
     "Tests/static/test_ios_ble_driver_callbacks.py": ("static", "unittest"),

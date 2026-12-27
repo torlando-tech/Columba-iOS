@@ -284,8 +284,6 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "_grdb_conn": None,
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
-            "_ingress_retry_lock": threading.Lock(),
-            "_retrying_ingress": False,
             "_NE_WIRE_MARKER_PREFIX": b"NE-WIRE-V1:",
             "_NE_WIRE_DIRECTORY_NAME": "ne-wire",
             "_local_info": lambda: {},
@@ -446,8 +444,6 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
             "_GRDB_STATE_DELIVERED": 0x08,
-            "_ingress_retry_lock": threading.Lock(),
-            "_retrying_ingress": False,
         }
         return load_bridge(ns)
 

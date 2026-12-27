@@ -7,7 +7,6 @@ an external peer.
 """
 from __future__ import annotations
 
-import ast
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
@@ -23,89 +22,7 @@ import types
 from typing import Iterator
 
 
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE_PATH = ROOT / "app" / "rns_bridge.py"
 FIXED_EPOCH = 1_700_000_000.0
-
-# Keep this list in one place: the existing persistence tests and the fixture
-# library both drive these real bridge functions through an isolated AST namespace.
-INGRESS_RETRY_FUNCTIONS = [
-    "_write_inbound_to_grdb",
-    "_write_inbound_to_grdb_impl",
-    "_open_grdb",
-    "_set_grdb_store",
-    "_is_telemetry_only_inbound",
-    "_ingress_retry_path",
-    "_packed_blob_view",
-    "_close_packed_blob_view",
-    "_ingress_retry_sidecar_dir",
-    "_GRDB_LARGE_WIRE_THRESHOLD",
-    "_GRDB_LARGE_WIRE_CHUNK",
-    "_NE_WIRE_MARKER_PREFIX",
-    "_NE_WIRE_DIRECTORY_NAME",
-    "_ne_wire_directory",
-    "_ne_wire_filename",
-    "_ne_wire_path",
-    "_ne_wire_marker",
-    "_write_view_to_file",
-    "_persist_ne_wire",
-    "_ingress_retry_sidecar_path",
-    "_delete_ingress_retry_sidecar",
-    "_wire_file_is_referenced",
-    "_delete_retained_wire",
-    "_is_ne_wire_filename",
-    "_ne_wire_filename_from_marker",
-    "_identity_store_dirs_for_ne_wire",
-    "_collect_sibling_wire_references",
-    "_committed_wire_references",
-    "_cleanup_ingress_retry_store",
-    "_reconcile_ingress_cleanup_record",
-    "_ingress_retry_fields",
-    "_store_ingress_retry_artifact",
-    "_reconstruct_ingress_message",
-    "_retry_pending_ingress",
-    "_ingress_retry_loop",
-    "_has_pending_ingress",
-    "_INGRESS_RETRY_PACKED_HEX_LIMIT",
-    "_retry_lines",
-    "_retry_line",
-    "_RETRY_LINE_LIMIT",
-    "_migrate_legacy_wires",
-    "_extract_legacy_wire",
-]
-
-INBOX_FUNCTIONS = [
-    "_set_inbox_path",
-    "_publish_durable",
-    "_queue_announce",
-    "_flush_announces",
-    "drain_inbox",
-    "ack_inbox",
-    "_put",
-]
-
-
-def extract_bridge(names: list[str] | tuple[str, ...]) -> list[ast.AST]:
-    """Extract function/constant definitions without importing iOS-only bridge code."""
-    tree = ast.parse(BRIDGE_PATH.read_text(encoding="utf-8"))
-    wanted = set(names)
-    if "_cleanup_ingress_retry_store" in wanted:
-        wanted.update({
-            "_retry_lines", "_retry_line", "_RETRY_LINE_LIMIT",
-            "_migrate_legacy_wires", "_extract_legacy_wire",
-        })
-    return [
-        node for node in tree.body
-        if (
-            isinstance(node, ast.FunctionDef) and node.name in wanted
-        ) or (
-            isinstance(node, ast.Assign)
-            and any(isinstance(target, ast.Name) and target.id in wanted for target in node.targets)
-        ) or (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name) and node.target.id in wanted
-        )
-    ]
 
 
 def make_grdb_store(path: str | Path, *, legacy: bool = False) -> Path:
@@ -393,7 +310,6 @@ def synthetic_message(identity: IdentityFixture, index: int = 900, *, packed: by
 
 def load_bridge_namespace(*, inbox: bool = False) -> dict:
     """Load real persistence functions with explicit, test-only dependencies."""
-    names = list(INGRESS_RETRY_FUNCTIONS) + (INBOX_FUNCTIONS if inbox else [])
     namespace = {
         "Any": object,
         "os": os,
@@ -411,16 +327,17 @@ def load_bridge_namespace(*, inbox: bool = False) -> dict:
         "_grdb_lock": threading.Lock(),
         "_block_unknown_senders": False,
         "_GRDB_STATE_DELIVERED": 0x08,
-        "_ingress_retry_lock": threading.Lock(),
-        "_retrying_ingress": False,
         "_ingress_retry_generation": 0,
         "_durable_mode": False,
         "_post_darwin": lambda *args: None,
         "_DARWIN_NEW_MESSAGE": "synthetic.newMessage",
         "_DARWIN_INBOUND_BANNER": "synthetic.inboundBanner",
     }
-    module = ast.Module(body=extract_bridge(names), type_ignores=[])
-    exec(compile(module, str(BRIDGE_PATH), "exec"), namespace)
+    try:
+        from Tests.static.bridge_test_support import load_bridge
+    except ModuleNotFoundError:  # Direct script invocation puts Tests/static on sys.path.
+        from bridge_test_support import load_bridge
+    namespace = load_bridge(namespace)
     if inbox:
         from app.inbound_persistence import InboxStore
         namespace["_inbox_store"] = InboxStore(
