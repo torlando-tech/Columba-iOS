@@ -12,9 +12,10 @@ contracts):
   the pinned `Reticulum.py`, asserting the resulting `Transport` state.
 
 The block is AST-extracted and exec'd against stubs instead of importing RNS
-whole because the iOS wheels' C extensions are not importable on the host
-(same seam style as the `rns_bridge` static tests). If the RNS pin changes
-the `[filter]` parsing, the extraction fails loudly here.
+whole because the iOS wheels' C extensions are not importable on the host.
+This is an architectural exception: it executes the pinned RNS parsing block
+rather than a host simulation. If the RNS pin changes the `[filter]` parsing,
+the extraction fails loudly here.
 """
 
 import ast

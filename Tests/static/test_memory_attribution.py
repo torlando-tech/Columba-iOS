@@ -1,9 +1,7 @@
-import ast
 from array import array
 from collections import deque
 import ctypes
 import os
-from pathlib import Path
 import queue
 import re
 import sys
@@ -13,18 +11,7 @@ import types
 import unittest
 from typing import Any
 
-
-BRIDGE = Path(__file__).resolve().parents[2] / "app" / "rns_bridge.py"
-FUNCTIONS = {
-    "_memory_children", "_bounded_graph_size", "_parse_pymalloc_stats",
-    "_pymalloc_stats", "_memory_attribution_roots", "_memory_attribution_lines",
-    "_start_census_thread",
-}
-CONSTANTS = {
-    "_MEMORY_ATTRIBUTION_ENV", "_MEMORY_ATTRIBUTION_SECONDS",
-    "_MEMORY_GRAPH_NODES", "_MEMORY_GRAPH_REFS", "_MEMORY_GRAPH_DEPTH",
-    "_MEMORY_GRAPH_SECONDS", "_MEMORY_SAMPLE_SECONDS", "_PYMALLOC_BUFFER_BYTES",
-}
+from Tests.static.bridge_test_support import load_bridge
 REPORT = b"""Small block threshold = 512, in 32 size classes.
 # arenas allocated current         =                    2
 2 arenas * 1048576 bytes/arena      =            2,097,152
@@ -35,22 +22,13 @@ REPORT = b"""Small block threshold = 512, in 32 size classes.
 
 
 def load_functions():
-    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-    nodes = [node for node in tree.body if (
-        isinstance(node, ast.FunctionDef) and node.name in FUNCTIONS
-    ) or (
-        isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id in CONSTANTS
-                for target in node.targets)
-    )]
     namespace = dict(Any=Any, array=array, deque=deque, ctypes=ctypes, re=re, sys=sys,
                      time=time, threading=threading, os=os,
                      _lock=threading.Lock(), _state={"router": None},
                      _events=queue.Queue(),
                      RNS=types.SimpleNamespace(Transport=types.SimpleNamespace(),
                                                Identity=types.SimpleNamespace()))
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(BRIDGE), "exec"), namespace)
-    return namespace
+    return load_bridge(namespace)
 
 
 class GraphSizeTests(unittest.TestCase):

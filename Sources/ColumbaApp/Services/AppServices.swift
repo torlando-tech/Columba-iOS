@@ -1452,6 +1452,13 @@ public final class AppServices {
     /// Call `initialize(tcpServerAddress:)` to set up all components.
     public init() {}
 
+    /// Create services around an existing canonical repository. This keeps the
+    /// inbound persistence path executable in hosted tests without starting a
+    /// network runtime.
+    init(messageRepository: MessageRepository) {
+        self.messageRepository = messageRepository
+    }
+
     /// Initialize all LXMF components.
     ///
     /// This async method sets up the complete LXMF stack:
@@ -3489,7 +3496,7 @@ public final class AppServices {
     /// run side-channel handling (reactions/replies/telemetry/icon/cease) through
     /// IncomingMessageHandler. Returns nil if blocked or persistence failed.
     @discardableResult
-    private func persistInboundFromPython(sourceHash: Data, messageHashHex: String, content: String, title: String, fields: [UInt8: Any]?, method: LXDeliveryMethod?, rssi: Double? = nil, snr: Double? = nil, timestamp: Date) async -> LXMessage? {
+    func persistInboundFromPython(sourceHash: Data, messageHashHex: String, content: String, title: String, fields: [UInt8: Any]?, method: LXDeliveryMethod?, rssi: Double? = nil, snr: Double? = nil, timestamp: Date) async -> LXMessage? {
         // Route Python-path inbound persistence through the GRDB canonical
         // store (the same one the UI reads and the Swift/NE path writes), via
         // the shared MessageRepository's RNSAPI-typed methods — NOT the

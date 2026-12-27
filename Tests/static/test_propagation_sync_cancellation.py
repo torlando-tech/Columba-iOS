@@ -1,14 +1,10 @@
-import ast
 import threading
 import time
 import types
 import unittest
-from pathlib import Path
 from typing import Any
 
-
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
+from Tests.static.bridge_test_support import load_bridge
 
 
 class FakeRouter:
@@ -43,18 +39,6 @@ class FakeRouter:
 
 class PropagationSyncCancellationTests(unittest.TestCase):
     def load_functions(self, router: FakeRouter):
-        tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-        functions: list[ast.stmt] = [
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in {
-                "propagation_sync",
-                "cancel_propagation_sync",
-                "_cancel_router_propagation_request",
-                "_propagation_state_name",
-            }
-        ]
         router_type = types.SimpleNamespace(
             PR_IDLE=0,
             PR_COMPLETE=5,
@@ -82,8 +66,7 @@ class PropagationSyncCancellationTests(unittest.TestCase):
             "_active_propagation_sync_cancellation": None,
             "_state": {"started": True, "router": router, "identity": object()},
         }
-        exec(compile(ast.Module(body=functions, type_ignores=[]), str(BRIDGE), "exec"), namespace)
-        return namespace
+        return load_bridge(namespace)
 
     def test_late_cancellation_after_completion_does_not_poison_next_sync(self):
         router = FakeRouter(state=5)

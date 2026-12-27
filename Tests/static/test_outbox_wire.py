@@ -1,5 +1,4 @@
 """Exercise the real file-backed send path with the pinned transport packages."""
-import ast
 import base64
 import hashlib
 import json
@@ -12,6 +11,8 @@ import tracemalloc
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
+
+from Tests.static.bridge_test_support import load_bridge
 
 APP = Path(__file__).resolve().parents[2] / "app"
 
@@ -117,10 +118,7 @@ class OutboxWireTests(unittest.TestCase):
         router.handle_outbound = enqueue
         ns = dict(_state=dict(started=True, router=router, destination=self.source),
                   _lock=threading.RLock(), RNS=w.RNS, LXMF=w.LXMF, threading=threading, Any=object)
-        tree = ast.parse((APP / "rns_bridge.py").read_text())
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-                 and n.name in ("outbox_header", "send_outbox_frame", "send_opportunistic")]
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), "rns_bridge.py", "exec"), ns)
+        ns = load_bridge(ns)
         args = self.frame(2 * 1024 * 1024, "text")
         self.assertEqual(ns["outbox_header"](*args), {"send_id": "abc"})
         with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
