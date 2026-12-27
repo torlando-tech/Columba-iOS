@@ -161,18 +161,26 @@ jobs:
           echo "Using simulator: $DEVICE_ID"
 
       # Verify a standalone production-layout app before xcodebuild test embeds
-      # ColumbaAppTests.xctest under PlugIns in its hosted test copy.
-      - name: Build shipping artifact (embedded Python)
+      # ColumbaAppTests.xctest under PlugIns in its hosted test copy. The same
+      # build also enforces the checked-in Swift concurrency warning baseline.
+      - name: Build shipping artifact and check Swift concurrency warnings
         run: |
           set -euo pipefail
-          xcodebuild build \
-            -project Columba.xcodeproj \
-            -scheme Columba \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination "id=${{ steps.sim.outputs.device_id }}" \
-            -derivedDataPath "$PWD/DerivedData-Python" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
+          make swift-concurrency \
+            PYTHON=python3 \
+            IOS_DESTINATION="id=${{ steps.sim.outputs.device_id }}" \
+            SWIFT_CONCURRENCY_LOG="$RUNNER_TEMP/swift-concurrency-warnings.log" \
+            SWIFT_CONCURRENCY_DERIVED_DATA="$PWD/DerivedData-Python" \
+            SWIFT_CONCURRENCY_XCODE_ARGS='CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""'
+
+      - name: Upload Swift concurrency warning log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: swift-concurrency-warnings
+          path: ${{ runner.temp }}/swift-concurrency-warnings.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify unified host capabilities
         run: |
