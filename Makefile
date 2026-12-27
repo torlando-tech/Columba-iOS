@@ -1,0 +1,76 @@
+SHELL := /bin/sh
+
+PYTHON ?= python3
+SWIFT ?= swift
+SWIFTC ?= swiftc
+XCODEBUILD ?= xcodebuild
+IOS_DESTINATION ?= platform=iOS Simulator
+SIDEBAND_SRC ?= $(HOME)/repos/Sideband
+
+DISCOVERY := $(PYTHON) support/python_test_discovery.py
+
+.PHONY: help check lint test-python test-swift test-memory test-contracts test-ios test-interop verify
+
+help:
+	@printf '%s\n' \
+	  'make check          Validate Python test registration' \
+	  'make lint           Check registration and Python syntax' \
+	  'make test-python    Run static, reference, and pytest Python lanes' \
+	  'make test-swift     Run SwiftPM tests (macOS)' \
+	  'make test-memory    Run startup-memory and SQLite Python tests' \
+	  'make test-contracts Run production host contracts (Linux/macOS)' \
+	  'make test-ios       Run hosted app tests on an iOS simulator' \
+	  'make test-interop   Run Sideband/lxmd/Maestro interoperability tests' \
+	  'make verify         Run all checks except external interop'
+
+check:
+	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
+	$(DISCOVERY) check
+
+lint: check
+	@$(PYTHON) -B -c 'import ast, pathlib; roots = ("app", "engine", "tests", "Tests/static"); files = [p for root in roots for p in pathlib.Path(root).rglob("*.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print(f"Python syntax OK: {len(files)} files")'
+
+# The reference lane needs the host-compatible pinned RNS/LXMF environment;
+# use PYTHON to select the prepared virtual environment.
+test-python:
+	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
+	@$(PYTHON) -c 'import cryptography, pytest, serial, RNS, LXMF' >/dev/null 2>&1 || { echo "error: test-python requires pytest, cryptography, pyserial, and pinned RNS/LXMF; set PYTHON to the prepared environment" >&2; exit 1; }
+	@$(PYTHON) -B -m unittest -v `$(DISCOVERY) modules --lane static --runner unittest`
+	@$(PYTHON) -B -m unittest -v `$(DISCOVERY) modules --lane reference --runner unittest`
+	@$(PYTHON) -B -m pytest -q `$(DISCOVERY) paths --lane static --runner pytest`
+
+test-swift:
+	@test "$$(uname -s)" = Darwin || { echo "error: test-swift requires macOS and the Apple SwiftPM targets" >&2; exit 1; }
+	@command -v "$(SWIFT)" >/dev/null 2>&1 || { echo "error: Swift is required (set SWIFT)" >&2; exit 1; }
+	$(SWIFT) test
+
+test-memory:
+	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
+	@$(PYTHON) -B -m unittest -v `$(DISCOVERY) modules --lane startup-memory --runner unittest`
+
+test-contracts:
+	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
+	@command -v "$(SWIFTC)" >/dev/null 2>&1 || { echo "error: test-contracts requires swiftc (set SWIFTC)" >&2; exit 1; }
+	@$(PYTHON) -B -m unittest -v Tests.static.test_unified_hosting.UnifiedHostingContracts.test_production_command_storage_and_ownership_contracts
+
+test-ios:
+	@test "$$(uname -s)" = Darwin || { echo "error: test-ios requires macOS, Xcode, and an iOS simulator" >&2; exit 1; }
+	@command -v "$(XCODEBUILD)" >/dev/null 2>&1 || { echo "error: xcodebuild is required (set XCODEBUILD)" >&2; exit 1; }
+	@command -v xcrun >/dev/null 2>&1 || { echo "error: xcrun/simctl is required for test-ios" >&2; exit 1; }
+	@test -d Frameworks/Python.xcframework || { echo "error: missing Python.xcframework; run support/fetch-python.sh" >&2; exit 1; }
+	@test -d wheels-iphoneos && test -d wheels-iphonesimulator || { echo "error: missing iOS wheels; run support/fetch-wheels.sh" >&2; exit 1; }
+	$(XCODEBUILD) test -project Columba.xcodeproj -scheme Columba -configuration Debug -sdk iphonesimulator -destination "$(IOS_DESTINATION)" -only-testing:ColumbaAppTests
+
+# This suite is deliberately not part of verify: it needs external peers and a
+# prepared simulator, just like the manually dispatched CI interop lane.
+test-interop:
+	@test "$$(uname -s)" = Darwin || { echo "error: test-interop requires macOS and an iOS simulator" >&2; exit 1; }
+	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required for test-interop (set PYTHON)" >&2; exit 1; }
+	@for tool in xcrun maestro lxmd ffmpeg; do command -v "$$tool" >/dev/null 2>&1 || { echo "error: test-interop requires $$tool" >&2; exit 1; }; done
+	@test -d "$(SIDEBAND_SRC)" || { echo "error: Sideband checkout not found at $(SIDEBAND_SRC); set SIDEBAND_SRC" >&2; exit 1; }
+	@$(PYTHON) -c 'import pytest, RNS, LXMF' >/dev/null 2>&1 || { echo "error: test-interop requires pytest, RNS, and LXMF; set PYTHON to the prepared environment" >&2; exit 1; }
+	@lxmd --status >/dev/null 2>&1 || { echo "error: lxmd is not running with the required transport status; see Tests/interop/README.md" >&2; exit 1; }
+	@xcrun simctl list devices booted | grep -q Booted || { echo "error: boot an iOS simulator and install the Debug app before test-interop" >&2; exit 1; }
+	@$(PYTHON) -m pytest -v -c Tests/interop/pytest.ini `$(DISCOVERY) paths --lane interop --runner pytest`
+
+verify: check lint test-python test-swift test-memory test-contracts test-ios
