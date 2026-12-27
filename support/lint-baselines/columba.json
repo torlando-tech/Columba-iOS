@@ -127,189 +127,189 @@
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1537,
+    "line": 1108,
     "column": 5,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1542,
+    "line": 1113,
     "column": 5,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1572,
+    "line": 1143,
     "column": 5,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1532,
+    "line": 1103,
     "column": 9,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1613,
+    "line": 1184,
     "column": 9,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1765,
+    "line": 1336,
     "column": 9,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1495,
+    "line": 1066,
     "column": 9,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1981,
+    "line": 1552,
     "column": 26,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1982,
+    "line": 1553,
     "column": 28,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1983,
+    "line": 1554,
     "column": 30,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1993,
+    "line": 1564,
     "column": 36,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 2821,
+    "line": 2392,
     "column": 26,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 4717,
+    "line": 4288,
     "column": 13,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1529,
+    "line": 1100,
     "column": 17,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1828,
+    "line": 1399,
     "column": 17,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1920,
+    "line": 1491,
     "column": 17,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1941,
+    "line": 1512,
     "column": 17,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 2203,
+    "line": 1774,
     "column": 13,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1727,
+    "line": 1298,
     "column": 17,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1525,
+    "line": 1096,
     "column": 21,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1900,
+    "line": 1471,
     "column": 21,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 3879,
+    "line": 3450,
     "column": 59,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1826,
+    "line": 1397,
     "column": 29,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1918,
+    "line": 1489,
     "column": 29,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1933,
+    "line": 1504,
     "column": 29,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1872,
+    "line": 1443,
     "column": 33,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1939,
+    "line": 1510,
     "column": 29,
     "rule": "ignored-durable-write-error",
     "message": "durable-write exception is silently ignored"

@@ -6,22 +6,23 @@ python3 -m unittest Tests.static.test_rns_bridge_inbox
 import json
 import sqlite3
 import threading
-import time
 import unittest
 from types import SimpleNamespace
-from typing import Any
 
 from Tests.static.bridge_test_support import load_bridge
+from app.inbound_persistence import InboxStore
 
 
 class InboxReplayTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
         self.db.execute('CREATE TABLE ne_inbox(seq INTEGER PRIMARY KEY, kind TEXT, payload TEXT, created_at REAL)')
-        self.ns = dict(json=json, time=__import__('time'), _inbox_lock=threading.RLock(),
-                       _open_inbox=lambda: None, _inbox_conn=self.db,
-                       RNS=SimpleNamespace(log=lambda *args: None, LOG_ERROR=1, LOG_WARNING=2))
-        self.ns = load_bridge(self.ns)
+        self.store = InboxStore(
+            post=lambda name: None,
+            log=lambda message, level: None,
+            connection=self.db,
+        )
+        self.ns = load_bridge({'_inbox_store': self.store})
         self.addCleanup(self.db.close)
 
     def add(self, payload, kind='announce'):
@@ -125,19 +126,20 @@ class AnnounceWritePathTests(unittest.TestCase):
         self.db.execute('CREATE TABLE ne_inbox(seq INTEGER PRIMARY KEY, kind TEXT, '
                         'payload TEXT, created_at REAL)')
         self.published, self.pings = [], []
-        self.ns = dict(
-            json=json, time=time, threading=threading, queue=__import__('queue'), Any=Any,
-            _inbox_path='<stub>', _inbox_conn=None, _inbox_bound_path=None,
-            _inbox_lock=threading.RLock(), _durable_mode=True,
-            _events=__import__('queue').Queue(),
-            _open_inbox=lambda: None,
-            _publish_durable=lambda kind, payload: self.published.append((kind, dict(payload))),
-            _coalesced_events_ping=lambda: self.pings.append(1),
-            RNS=SimpleNamespace(log=lambda *args: None, LOG_ERROR=1, LOG_WARNING=2),
-        )
-        self.ns = load_bridge(self.ns)
         self.conn = _CountingConnection(self.db)
-        self.ns['_inbox_conn'] = self.conn
+        self.store = InboxStore(
+            post=lambda name: self.pings.append(name),
+            log=lambda message, level: None,
+            connection=self.conn,
+            path='<stub>',
+        )
+        self.ns = load_bridge({
+            '_inbox_store': self.store,
+            '_durable_mode': True,
+            '_events': __import__('queue').Queue(),
+            '_publish_durable': lambda kind, payload: self.published.append((kind, dict(payload))),
+            'RNS': SimpleNamespace(log=lambda *args: None, LOG_ERROR=1, LOG_WARNING=2),
+        })
         self.addCleanup(self.db.close)
 
     def announce(self, i, dest=None):
@@ -152,9 +154,9 @@ class AnnounceWritePathTests(unittest.TestCase):
 
     def keep_buffering(self):
         """A flush window longer than the test: nothing is due by time."""
-        self.ns['_ANNOUNCE_FLUSH_INTERVAL'] = 600.0
-        self.ns['_ANNOUNCE_FLUSH_MAX'] = 10_000
-        self.ns['_announce_last_flush'] = float('inf')
+        self.store._announce_flush_interval = 600.0
+        self.store._announce_flush_max = 10_000
+        self.store._announce_last_flush = float('inf')
 
     def test_announces_are_buffered_not_committed_per_event(self):
         self.keep_buffering()
@@ -179,11 +181,11 @@ class AnnounceWritePathTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0][1])['app_data'], 'v4', 'newest wins')
 
     def test_retained_announce_rows_are_bounded(self):
-        self.ns['_ANNOUNCE_ROWS_MAX'] = 20
-        self.ns['_ANNOUNCE_FLUSH_INTERVAL'] = 0.0
+        self.store._announce_rows_max = 20
+        self.store._announce_flush_interval = 0.0
         for i in range(200):
             self.ns['_put']('announce', **self.announce(i))
-            self.ns['_announce_last_flush'] = 0.0
+            self.store._announce_last_flush = 0.0
         self.assertLessEqual(len(self.rows('announce')), 20,
                              'a suspended app must not grow announce rows without bound')
 
@@ -192,15 +194,15 @@ class AnnounceWritePathTests(unittest.TestCase):
         # DELETE removed EVERY row below it: at hub rates 1024 announces is ~18
         # minutes, and a delivery update that arrived while the app was suspended
         # could be deleted before the app ever drained it.
-        self.ns['_ANNOUNCE_ROWS_MAX'] = 20
-        self.ns['_INBOX_ROWS_MAX'] = 8192
-        self.ns['_ANNOUNCE_FLUSH_INTERVAL'] = 0.0
+        self.store._announce_rows_max = 20
+        self.store._inbox_rows_max = 8192
+        self.store._announce_flush_interval = 0.0
         self.db.execute("INSERT INTO ne_inbox (kind, payload, created_at) "
                         "VALUES ('delivery', '{\"kind\":\"delivery\"}', 1.0)")
         unread = self.db.execute('SELECT seq FROM ne_inbox').fetchone()[0]
         for i in range(200):
             self.ns['_put']('announce', **self.announce(i))
-            self.ns['_announce_last_flush'] = 0.0
+            self.store._announce_last_flush = 0.0
         self.assertLessEqual(len(self.rows('announce')), 20)
         self.assertEqual(
             self.db.execute('SELECT kind FROM ne_inbox WHERE seq=?', (unread,)).fetchone(),
@@ -209,12 +211,12 @@ class AnnounceWritePathTests(unittest.TestCase):
     def test_total_row_backstop_bounds_every_kind(self):
         # Exempting the other kinds must not make the store unbounded again: they
         # are drained by the app, but a long suspension still has to be capped.
-        self.ns['_ANNOUNCE_ROWS_MAX'] = 10_000   # so the backstop is what binds
-        self.ns['_INBOX_ROWS_MAX'] = 30
-        self.ns['_ANNOUNCE_FLUSH_INTERVAL'] = 0.0
+        self.store._announce_rows_max = 10_000   # so the backstop is what binds
+        self.store._inbox_rows_max = 30
+        self.store._announce_flush_interval = 0.0
         for i in range(200):
             self.ns['_put']('announce', **self.announce(i))
-            self.ns['_announce_last_flush'] = 0.0
+            self.store._announce_last_flush = 0.0
         self.assertLessEqual(len(self.rows()), 30,
                              'the all-kind backstop must bound the table')
 
@@ -223,12 +225,12 @@ class AnnounceWritePathTests(unittest.TestCase):
         self.ns['_put']('state', value='connected')
         self.ns['_put']('link_state', destination_hash='ab' * 16, state='established')
         self.assertEqual([kind for kind, _ in self.published], ['state', 'link_state'])
-        self.assertEqual(self.ns['_announce_buf'], {}, 'only announces are buffered')
+        self.assertEqual(self.store._announce_buf, {}, 'only announces are buffered')
 
     def test_inbound_events_are_not_enqueued_in_durable_mode(self):
         self.ns['_put']('inbound', message_hash='cd' * 16)
         self.assertEqual(self.published, [])
-        self.assertEqual(self.ns['_announce_buf'], {})
+        self.assertEqual(self.store._announce_buf, {})
 
     def test_arming_the_trailing_flush_does_not_deadlock(self):
         # `_ensure_announce_flusher` takes the buffer lock, so arming it while

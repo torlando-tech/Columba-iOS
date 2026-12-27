@@ -2,7 +2,7 @@
 durable inbox + GRDB store connections.
 
 Bug: `_set_inbox_path` / `_set_grdb_store` set the new per-identity path and then
-call `_open_inbox()` / `_open_grdb()`. But both openers early-return when a
+call `InboxStore.set_path()` / `_open_grdb()`. But both openers early-return when a
 connection already exists, so after an in-NE identity switch (A -> B, same process)
 the module keeps holding identity A's SQLite connection and writes identity B's
 durable events into A's database. This is a silent cross-identity data leak.
@@ -31,9 +31,11 @@ from pathlib import Path
 try:
     from Tests.static.bridge_test_support import load_bridge
     from Tests.static.synthetic_user_state import make_grdb_store
+    from app.inbound_persistence import InboxStore
 except ModuleNotFoundError:  # Direct script invocation puts Tests/static on sys.path.
     from bridge_test_support import load_bridge
     from synthetic_user_state import make_grdb_store
+    from app.inbound_persistence import InboxStore
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -65,17 +67,13 @@ class RnsBridgePersistenceTest(unittest.TestCase):
                 LOG_ERROR=0,
                 LOG_WARNING=0,
             ),
-            "_inbox_path": None,
-            "_inbox_conn": None,
-            "_inbox_bound_path": None,
-            "_inbox_lock": threading.Lock(),
+            "_inbox_store": InboxStore(post=lambda name: None, log=lambda message, level: None),
+            "_post_darwin": lambda *args: None,
             "_durable_mode": False,
             "_grdb_path": None,
             "_grdb_conn": None,
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
-            "_coalesced_events_ping": lambda: None,
-            "_post_link_events_ping": lambda: None,
         }
         self.ns = load_bridge(ns)
 
@@ -137,28 +135,25 @@ class RnsBridgePersistenceTest(unittest.TestCase):
             "A must NOT receive B's write (would be a cross-identity leak)",
         )
 
-    def test_open_inbox_rebinds_when_path_changes(self):
-        """`_open_inbox` must reopen when the path changed, not keep the old conn."""
+    def test_store_rebinds_when_path_changes(self):
+        """The extracted store must reopen when the identity path changes."""
         a = self._test_dir() / "a.db"
         b = self._test_dir() / "b.db"
         self._create_store(a)
         self._create_store(b)
 
-        self.ns["_inbox_path"] = str(a)
-        self.ns["_open_inbox"]()
-        self.assertIsNotNone(self.ns["_inbox_conn"], "should open a conn at A")
-
-        # Simulate the path being repointed (as _set_inbox_path does) then a re-open.
-        self.ns["_inbox_path"] = str(b)
-        self.ns["_open_inbox"]()
+        store = self.ns["_inbox_store"]
+        store.set_path(str(a))
+        self.assertIsNotNone(store.connection, "should open a conn at A")
+        store.set_path(str(b))
 
         # The live connection must now target B: writing through it lands in B.
-        with self.ns["_inbox_lock"]:
-            self.ns["_inbox_conn"].execute(
+        with store._lock:
+            store.connection.execute(
                 "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
                 ("state", json.dumps({"t": time.time()}), time.time()),
             )
-            self.ns["_inbox_conn"].commit()
+            store.connection.commit()
 
         self.assertEqual(
             1, self._inbox_count(b),
@@ -282,10 +277,8 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
                 "handler": None,
                 "config_dir": None,
             },
-            "_inbox_path": None,
-            "_inbox_conn": None,
-            "_inbox_bound_path": None,
-            "_inbox_lock": threading.Lock(),
+            "_inbox_store": InboxStore(post=lambda name: None, log=lambda message, level: None),
+            "_post_darwin": lambda *args: None,
             "_durable_mode": False,
             "_grdb_path": None,
             "_grdb_conn": None,
@@ -295,8 +288,6 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "_retrying_ingress": False,
             "_NE_WIRE_MARKER_PREFIX": b"NE-WIRE-V1:",
             "_NE_WIRE_DIRECTORY_NAME": "ne-wire",
-            "_coalesced_events_ping": lambda: None,
-            "_post_link_events_ping": lambda: None,
             "_local_info": lambda: {},
             "_uninstall_native_stamp_search": lambda: None,
         }
@@ -316,7 +307,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "default Python API start must NOT enter durable mode",
         )
         self.assertIsNone(
-            ns["_inbox_path"],
+            ns["_inbox_store"].path,
             "default start must not point the durable inbox at a store",
         )
         self.assertIsNone(
@@ -396,7 +387,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         )
         self.assertEqual(
             str(cfg / "ne-inbox.db"),
-            ns["_inbox_path"],
+            ns["_inbox_store"].path,
             "NE mode must point the inbox at <config_dir>/ne-inbox.db",
         )
         self.assertEqual(
@@ -1492,13 +1483,9 @@ class RnsBridgeInboxDrainTest(unittest.TestCase):
                 LOG_ERROR=0,
                 LOG_WARNING=0,
             ),
-            "_inbox_path": None,
-            "_inbox_conn": None,
-            "_inbox_bound_path": None,
-            "_inbox_lock": threading.Lock(),
+            "_inbox_store": InboxStore(post=lambda name: None, log=lambda message, level: None),
+            "_post_darwin": lambda *args: None,
             "_durable_mode": False,
-            "_coalesced_events_ping": lambda: None,
-            "_post_link_events_ping": lambda: None,
         }
         self.ns = load_bridge(ns)
 
