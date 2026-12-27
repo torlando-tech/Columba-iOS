@@ -14,7 +14,7 @@ public enum NodeHostingMode: String, CaseIterable, Sendable {
     private static let mirrorSeededKey = "rnsHostingModeSettingsMirrorSeeded"
     private static let activeKey = "rnsActiveHostingMode"
     private static var defaults: UserDefaults {
-        UserDefaults(suiteName: "group.network.columba.Columba") ?? .standard
+        UserDefaults(suiteName: appGroupIdentifier) ?? .standard
     }
     /// Saved Settings choice. The iOS Settings app writes the app's standard
     /// defaults domain, so prefer that mirror when valid and fall back to the

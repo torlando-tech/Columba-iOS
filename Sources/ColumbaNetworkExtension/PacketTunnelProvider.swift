@@ -96,7 +96,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 // the in-process RNS restart already ran but the NE was killed
                 // before the app re-sent .start. Idempotent: if the app sends
                 // .start later, engine.start() is a no-op restart.
-                let defaults = UserDefaults(suiteName: "group.network.columba.Columba")
+                let defaults = UserDefaults(suiteName: appGroupIdentifier)
                 if let name = defaults?.string(forKey: "rnsLastDisplayName") {
                     let configDir = (PythonNodeEngine.sharedConfigDir() as NSString).appendingPathComponent("config")
                     if FileManager.default.fileExists(atPath: configDir) {

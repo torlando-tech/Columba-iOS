@@ -86,7 +86,7 @@ enum NodeCommandDispatcher {
             // Persist the display name so the NE can auto-restart the node
             // after a relaunch (e.g. tunnel session reconnect) without waiting
             // for the app to re-send .start.
-            UserDefaults(suiteName: "group.network.columba.Columba")?
+            UserDefaults(suiteName: appGroupIdentifier)?
                 .set(displayName, forKey: "rnsLastDisplayName")
             guard let localInfoJSON = engine.start(displayName: displayName, host: host) else {
                 return .unsupported
@@ -99,7 +99,7 @@ enum NodeCommandDispatcher {
             // auto-start lever so a tunnel relaunch (startTunnel) does NOT
             // bring the node back up without a fresh .start (Issue 7). The next
             // explicit .start re-persists the display name.
-            UserDefaults(suiteName: "group.network.columba.Columba")?
+            UserDefaults(suiteName: appGroupIdentifier)?
                 .removeObject(forKey: "rnsLastDisplayName")
             return .ok(nil)
 

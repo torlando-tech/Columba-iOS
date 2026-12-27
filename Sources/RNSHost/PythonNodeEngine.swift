@@ -56,7 +56,7 @@ final class PythonNodeEngine: @unchecked Sendable {
 
     private static let keychainService = "com.columba.identity"
     private static let keychainAccount = "reticulum-identity"
-    private static let keychainGroupSuffix = "network.columba.Columba.shared"
+    private static let keychainGroupSuffix = sharedKeychainGroupSuffix
 
     /// Read the app's shared identity blob (raw private-key bytes), or nil when
     /// the app hasn't created one yet (first launch) - the caller treats that

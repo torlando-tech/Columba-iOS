@@ -117,3 +117,4 @@ project.targets.flat_map { |t| t.source_build_phase.files_references }.uniq.each
 obsolete_names = %w[ModelBBLEService.swift BackendPreference.swift PythonRuntime.swift PythonBridge.swift PythonBLECallbackBridge.swift PythonRNSBackend.swift ColumbaPython-Bridging-Header.h PyAnnounce.swift PyConversation.swift PyMessage.swift PyLocalIdentity.swift ColumbaModelBApp.app ColumbaModelBAppTests.xctest]
 project.files.to_a.each { |ref| ref.remove_from_project if obsolete_names.include?(File.basename(ref.path.to_s)) }
 project.save
+load File.expand_path('configure-startup-memory-test-targets.rb', __dir__)

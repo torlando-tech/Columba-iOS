@@ -86,6 +86,14 @@ public final class OutboxQueue: @unchecked Sendable {
     ///   - name: File name within the container. Defaults to `defaultFileName`
     ///     (`"outbox"`). Each name gets its own backing file + its own `.lock` file.
     public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) {
+        #if DEBUG
+        if let testDirectory = AppGroupPaths.startupMemoryTestDirectory,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
+            == AppGroupPaths.containerURL() {
+            self.fileURL = testDirectory.appendingPathComponent(name)
+            return
+        }
+        #endif
         guard let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) else {

@@ -833,7 +833,7 @@ public final class AppServices {
 
     /// Suffix of the shared keychain access group (app + Network Extension). The full
     /// group is `<team-id-prefix>.<suffix>` — see ColumbaApp.entitlements.
-    private static let keychainGroupSuffix = "network.columba.Columba.shared"
+    private static let keychainGroupSuffix = sharedKeychainGroupSuffix
 
     /// The shared keychain access group, resolved at runtime so the team-id prefix is
     /// NOT hardcoded in source (no deployment-identifying PII). Returns nil on unsigned /
@@ -1542,6 +1542,21 @@ public final class AppServices {
             DiagLog.log("[TUNNEL-GATE] no tunnel manager — skipping (degraded)")
             return
         }
+        #if DEBUG
+        if AppGroupPaths.isStartupMemoryTestActive {
+            // The smoke runner supplies its own disposable namespace. Do not
+            // prompt for, or rewrite, the user's saved background-delivery
+            // approval while bringing up the test tunnel.
+            try? await tunnel.install()
+            try? await tunnel.start()
+            if await tunnel.waitUntilConnected(timeoutMs: 20_000) {
+                DiagLog.log("[TEST-STARTUP-MEMORY] test tunnel connected")
+            } else {
+                DiagLog.log("[TEST-STARTUP-MEMORY] test tunnel connection failed")
+            }
+            return
+        }
+        #endif
         if SharedDefaults.suite.bool(forKey: Self.backgroundDeliveryEnabledKey) {
             // Returning user: bring the tunnel up without prompting. Tight
             // deadline: no approval prompt can appear here, so a lost

@@ -74,6 +74,14 @@ public final class SentIdStore: @unchecked Sendable {
     /// simulator (the app group is not present there).
     public init(appGroupIdentifier: String = appGroupIdentifier, name: String = SentIdStore.defaultFileName, maxCapacity: Int = SentIdStore.defaultMaxCapacity) {
         self.maxCapacity = maxCapacity
+        #if DEBUG
+        if let testDirectory = AppGroupPaths.startupMemoryTestDirectory,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
+            == AppGroupPaths.containerURL() {
+            self.fileURL = testDirectory.appendingPathComponent(name)
+            return
+        }
+        #endif
         if let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) {
