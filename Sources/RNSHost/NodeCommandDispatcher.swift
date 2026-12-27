@@ -3,9 +3,61 @@ import SwiftBLEBridge
 
 /// The single command implementation used by both process hosts.
 enum NodeCommandDispatcher {
+    // Keep live attachment input well below the NE's ~50 MB jetsam ceiling.
+    // Python and Swift both copy it in 64 KiB chunks; oversized requests are
+    // rejected here so the app can retain them in the durable file-backed outbox.
+    private static let maxLiveFieldsBytes = 16 * 1024 * 1024
+    private static let liveFieldsChunkBytes = 64 * 1024
+
     private static func bridgeResponse(_ json: String?) -> ProxyResponse {
         guard let json, let data = json.data(using: .utf8) else { return .error("node command failed") }
         return .ok(data)
+    }
+
+    /// Stage raw MessagePack fields in a temporary file. The returned
+    /// descriptor is borrowed only for the synchronous Python call; no hex or
+    /// base64 string is created on the NE live-send path.
+    private static func withLiveFieldsFile<T>(_ fields: Data, _ body: (Int32) throws -> T) throws -> T {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("live-fields-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard let handle = try? FileHandle(forUpdating: url) else {
+            try? FileManager.default.removeItem(at: url)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: url)
+        }
+        for index in stride(from: fields.startIndex, to: fields.endIndex, by: liveFieldsChunkBytes) {
+            try autoreleasepool {
+                let end = min(index + liveFieldsChunkBytes, fields.endIndex)
+                try handle.write(contentsOf: fields[index..<end])
+            }
+        }
+        try handle.synchronize()
+        return try body(handle.fileDescriptor)
+    }
+
+    private static func sendResponse(_ res: [String: Any]?, fileBacked: Bool = false) -> ProxyResponse {
+        if fileBacked {
+            guard let res else { return .error("send dispatch failed") }
+            if res["ok"] as? Bool != true,
+               let reason = res["reason"] as? String,
+               reason == "fields-too-large" || reason == "fields-unreadable" ||
+               reason == "invalid-fields" {
+                // These failures mean Python did not accept the message. Return
+                // a transport error so the proxy retains the stable send in its
+                // durable outbox instead of dropping the attachment.
+                return .error(reason)
+            }
+        }
+        guard let res else {
+            return .ok(try? JSONEncoder().encode(ProxySendOutcome(kind: .other, detail: "send dispatch failed")))
+        }
+        return .ok(try? JSONEncoder().encode(mapSendOutcome(res)))
     }
     static func dispatch(_ request: ProxyRequest, host: NodeHostingMode = .networkExtension) async -> ProxyResponse {
         let engine = PythonNodeEngine.shared
@@ -219,11 +271,28 @@ enum NodeCommandDispatcher {
         case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
             // P1 #6: thread the app's stable sendId into the NE so the engine
             // dedups (a lost live reply + outbox replay can't double-send).
-            guard let res = engine.lxmfSend(destHashHex: destHashHex, content: content, method: method, fieldsHex: OutboxEntry.hex(fieldsData), sendId: sendId, failureFallbackMethod: fallback) else {
-                return .ok(try? JSONEncoder().encode(ProxySendOutcome(kind: .other, detail: "send dispatch failed")))
+            guard fieldsData.count <= maxLiveFieldsBytes else {
+                return .error("live attachment exceeds NE memory budget")
             }
-            let outcome = Self.mapSendOutcome(res)
-            return .ok(try? JSONEncoder().encode(outcome))
+            if fieldsData.isEmpty {
+                return sendResponse(engine.lxmfSend(
+                    destHashHex: destHashHex, content: content, method: method,
+                    fieldsHex: "", sendId: sendId, failureFallbackMethod: fallback
+                ))
+            }
+            do {
+                return try withLiveFieldsFile(fieldsData) { descriptor in
+                    sendResponse(engine.lxmfSend(
+                        destHashHex: destHashHex, content: content, method: method,
+                        fieldsHex: "", sendId: sendId, failureFallbackMethod: fallback,
+                        fieldsDescriptor: descriptor, fieldsLength: fieldsData.count
+                    ), fileBacked: true)
+                }
+            } catch {
+                // The proxy treats this as a non-accepted send and appends the
+                // same stable sendId to its durable, file-backed outbox.
+                return .error("live attachment staging failed")
+            }
 
         case .nomadnetFetch(let destHashHex, let path, let timeoutSeconds, let formFields):
             // One-shot NomadNet page fetch: run the synchronous RNS-Link request

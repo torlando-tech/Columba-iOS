@@ -4616,10 +4616,66 @@ def send_outbox_frame(fd: int, offset: int, length: int) -> dict:
     )
 
 
+def send_fields_file(fd: int, offset: int, length: int,
+                     dest_hash_hex: str, content: str,
+                     method: str = "opportunistic",
+                     failure_fallback_method: str = "", replay: bool = False) -> dict[str, Any]:
+    """Send live fields borrowed from Swift without hex or base64 expansion.
+
+    Small field maps use the ordinary LXMF packet path. Large maps are copied
+    into a `Body`, whose temporary files FileMessage retains for packing and
+    propagation fallback. The descriptor is borrowed only for this synchronous
+    call; staging failures never fall back to an empty field map.
+    """
+    from outbox_wire import Body, LIVE_FIELDS_MAX_BYTES, LIVE_INLINE_FIELDS_MAX_BYTES
+    if (not isinstance(fd, int) or not isinstance(offset, int)
+            or not isinstance(length, int) or isinstance(length, bool)
+            or offset < 0 or length < 0 or not isinstance(content, str)):
+        return {"ok": False, "reason": "fields-unreadable"}
+    if length > LIVE_FIELDS_MAX_BYTES:
+        return {"ok": False, "reason": "fields-too-large"}
+
+    body = None
+    fields_data = None
+    try:
+        if os.fstat(fd).st_size < offset + length:
+            raise ValueError("truncated fields file")
+        if length <= LIVE_INLINE_FIELDS_MAX_BYTES:
+            # This bounded read preserves the ordinary small-message wire and
+            # representation without creating a hexadecimal string.
+            data = bytearray()
+            while len(data) < length:
+                chunk = os.pread(fd, min(64 * 1024, length - len(data)), offset + len(data))
+                if not chunk:
+                    raise ValueError("truncated fields file")
+                data.extend(chunk)
+            fields_data = bytes(data)
+        else:
+            body = Body()
+            body.copy_fields(fd, offset, length)
+            body.write_content(content)
+    except (OSError, ValueError, TypeError, OverflowError):
+        if body is not None:
+            body.content.close()
+            body.fields.close()
+        return {"ok": False, "reason": "fields-unreadable"}
+
+    result = send_opportunistic(
+        dest_hash_hex, content, method=method,
+        failure_fallback_method=failure_fallback_method,
+        replay=replay, fields_data=fields_data, body=body,
+    )
+    if not result.get("ok") and body is not None:
+        body.content.close()
+        body.fields.close()
+    return result
+
+
 def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                        method: str = "opportunistic",
                        failure_fallback_method: str = "", replay: bool = False,
-                       frame: tuple | None = None) -> dict[str, Any]:
+                       frame: tuple | None = None, body: Any | None = None,
+                       fields_data: bytes | None = None) -> dict[str, Any]:
     """Send an LXMF message and optionally retry an async failure once.
 
     `method` selects the initial LXMF desired method. When
@@ -4648,6 +4704,14 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         except ValueError:
             return {"ok": False, "reason": "bad-hash"}
 
+        fields = None
+        if fields_data is not None:
+            try:
+                from RNS.vendor import umsgpack
+                fields = umsgpack.unpackb(fields_data)
+            except Exception:
+                return {"ok": False, "reason": "invalid-fields"}
+
         peer_identity = RNS.Identity.recall(dest_hash)
         if peer_identity is None:
             try:
@@ -4663,7 +4727,6 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
             "lxmf",
             "delivery",
         )
-        fields = None
         if fields_hex:
             try:
                 from RNS.vendor import umsgpack
@@ -4689,14 +4752,17 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         ):
             return {"ok": False, "reason": "no-propagation-node"}
 
-        if frame:
+        if body is not None:
+            from outbox_wire import FileMessage
+            msg = FileMessage(peer_dest, local_dest, body, desired_method)
+        elif frame:
             from outbox_wire import Body, FileMessage, read_frame
-            body = Body()
+            frame_body = Body()
             try:
-                read_frame(*frame, body=body)
+                read_frame(*frame, body=frame_body)
             except (ValueError, TypeError, RecursionError):
                 return {"unreadable": True}
-            msg = FileMessage(peer_dest, local_dest, body, desired_method)
+            msg = FileMessage(peer_dest, local_dest, frame_body, desired_method)
         else:
             msg = LXMF.LXMessage(
                 peer_dest, local_dest, content, title="", fields=fields,

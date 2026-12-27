@@ -473,20 +473,38 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// `sentIds`, the send was already delivered (a lost live reply led the app to
     /// re-queue the same id) - skip it and return a "committed" dict so the caller
     /// treats it as sent. Otherwise send and, on a committed (`ok`) result, record
-    /// the id so a later drain/restart does not send it again.
-    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false) -> [String: Any]? {
+    /// the id so a later drain/restart does not send it again. When a fields
+    /// descriptor is supplied, live bytes are borrowed from that file instead of
+    /// being hex-encoded; replay callers keep the existing inline/frame paths.
+    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false, fieldsDescriptor: Int32? = nil, fieldsOffset: UInt64 = 0, fieldsLength: Int = 0) -> [String: Any]? {
         if let sendId, outboxReplay.sentIds.contains(sendId) {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
-        var res = Self.dict(from: call("send_opportunistic", kwargs: [
-            "dest_hash_hex": destHashHex,
-            "content": content,
-            "method": method,
-            "fields_hex": fieldsHex,
-            "replay": replay,
-            "failure_fallback_method": failureFallbackMethod ?? "",
-        ]))
+        let res: [String: Any]?
+        if let fieldsDescriptor {
+            // Live attachment bytes stay in a borrowed file. Python copies the
+            // range into its file-backed Body before this synchronous call ends.
+            res = Self.dict(from: call("send_fields_file", kwargs: [
+                "fd": Int(fieldsDescriptor),
+                "offset": fieldsOffset,
+                "length": fieldsLength,
+                "dest_hash_hex": destHashHex,
+                "content": content,
+                "method": method,
+                "replay": replay,
+                "failure_fallback_method": failureFallbackMethod ?? "",
+            ]))
+        } else {
+            res = Self.dict(from: call("send_opportunistic", kwargs: [
+                "dest_hash_hex": destHashHex,
+                "content": content,
+                "method": method,
+                "fields_hex": fieldsHex,
+                "replay": replay,
+                "failure_fallback_method": failureFallbackMethod ?? "",
+            ]))
+        }
         // Log every send outcome (success AND the failure reason) so the send
         // path is observable in ext-diag.log. Previously only dedup-skip and a
         // persist-warning were logged, so a plain send or a "requesting-path" /

@@ -1,5 +1,6 @@
 """Exercise the real file-backed send path with the pinned transport packages."""
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -44,6 +45,19 @@ class OutboxWireTests(unittest.TestCase):
         self.queue.flush()
         return self.queue.fileno(), 7, len(wire)
 
+    def live_send_namespace(self, router):
+        w = self.w
+        ns = dict(_state=dict(started=True, router=router, destination=self.source),
+                  _lock=threading.RLock(), RNS=w.RNS, LXMF=w.LXMF,
+                  threading=threading, Any=object, copy=copy, os=os,
+                  _runtime_teardown_requested=threading.Event(),
+                  _put=lambda kind, **payload: None)
+        tree = ast.parse((APP / "rns_bridge.py").read_text())
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in ("send_fields_file", "send_opportunistic")]
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "rns_bridge.py", "exec"), ns)
+        return ns
+
     def test_large_replay_matches_stock_direct_and_propagated(self):
         content = 'multibyte 你好 😀 \\"/\n' * 5000
         args = self.frame(8 * 1024 * 1024, content)
@@ -80,6 +94,103 @@ class OutboxWireTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(envelope[:-32]).digest(), transient)
         self.assertEqual(envelope[:16], self.target.hash)
         self.assertEqual(self.target.identity.decrypt(envelope[16:-32]), ordinary.packed[16:])
+
+    def test_live_fields_file_streams_large_attachment(self):
+        w = self.w
+        fields = {5: [["file.bin", bytes(range(256)) * (8 * 1024 * 1024 // 256)]]}
+        packed = w.mp.packb(fields)
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.write(packed)
+        source.flush()
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        tracemalloc.start()
+        try:
+            with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+                result = ns["send_fields_file"](
+                    source.fileno(), 0, len(packed), self.target.hash.hex(),
+                    "live", method="direct")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertTrue(result["ok"], result)
+        self.assertLess(peak, 2 * 1024 * 1024)
+        msg = router.pending_outbound[0]
+        self.assertIsInstance(msg, w.FileMessage)
+        ordinary = w.LXMF.LXMessage(self.target, self.source, "live", fields=fields,
+                                    desired_method=w.LXMF.LXMessage.DIRECT)
+        ordinary.timestamp = msg.timestamp
+        ordinary.pack()
+        self.assertEqual(msg.hash, ordinary.hash)
+        self.assertEqual(msg.packed_size, len(ordinary.packed))
+        for offset in range(0, len(ordinary.packed), w._CHUNK):
+            end = min(offset + w._CHUNK, len(ordinary.packed))
+            self.assertEqual(os.pread(msg.packed.fileno(), end - offset, offset),
+                             ordinary.packed[offset:end])
+
+    def test_live_fields_file_small_attachment_uses_stock_message(self):
+        w = self.w
+        fields = {5: [["file.bin", b"small attachment"]]}
+        packed = w.mp.packb(fields)
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.write(packed)
+        source.flush()
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+            result = ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(),
+                "live", method="direct")
+        self.assertTrue(result["ok"], result)
+        msg = router.pending_outbound[0]
+        self.assertNotIsInstance(msg, w.FileMessage)
+        ordinary = w.LXMF.LXMessage(self.target, self.source, "live", fields=fields,
+                                    desired_method=w.LXMF.LXMessage.DIRECT)
+        ordinary.timestamp = msg.timestamp
+        ordinary.pack()
+        self.assertEqual(msg.hash, ordinary.hash)
+        self.assertEqual(msg.packed, ordinary.packed)
+
+    def test_live_fields_file_rejects_oversize_and_truncated_input(self):
+        w = self.w
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+        router.handle_outbound = lambda msg: router.pending_outbound.append(msg)
+        ns = self.live_send_namespace(router)
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        oversized = ns["send_fields_file"](
+            source.fileno(), 0, w.LIVE_FIELDS_MAX_BYTES + 1,
+            self.target.hash.hex(), "live")
+        self.assertFalse(oversized["ok"])
+        self.assertEqual(oversized["reason"], "fields-too-large")
+        truncated = ns["send_fields_file"](
+            source.fileno(), 0, 1, self.target.hash.hex(), "live")
+        self.assertFalse(truncated["ok"])
+        self.assertEqual(truncated["reason"], "fields-unreadable")
+        invalid_source = tempfile.TemporaryFile()
+        self.addCleanup(invalid_source.close)
+        invalid_source.write(b"\xc1")
+        invalid_source.flush()
+        with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+            invalid = ns["send_fields_file"](
+                invalid_source.fileno(), 0, 1, self.target.hash.hex(), "live")
+        self.assertFalse(invalid["ok"])
+        self.assertEqual(invalid["reason"], "invalid-fields")
+        self.assertEqual([], router.pending_outbound)
 
     def test_padded_base64_ends_exactly_at_chunk_boundary(self):
         for padding in (1, 2):

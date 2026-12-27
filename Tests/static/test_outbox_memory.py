@@ -72,3 +72,11 @@ do {
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
         self.assertIn("outboxReplay.queue.replay(", engine)
         self.assertNotIn(".pendingReplays()", engine)
+
+    def test_live_dispatch_uses_bounded_file_fields(self):
+        dispatcher = (ROOT / "Sources/RNSHost/NodeCommandDispatcher.swift").read_text()
+        self.assertNotIn("OutboxEntry.hex(fieldsData)", dispatcher)
+        self.assertIn("withLiveFieldsFile(fieldsData)", dispatcher)
+        self.assertIn("maxLiveFieldsBytes", dispatcher)
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        self.assertIn('call("send_fields_file"', engine)
