@@ -26,7 +26,7 @@ endif
 
 DISCOVERY := $(PYTHON) support/python_test_discovery.py
 
-.PHONY: help check lint lint-tools lint-swift test-python test-swift test-memory test-contracts test-ios test-interop verify
+.PHONY: help check lint lint-tools lint-swift lint-columba test-python test-swift test-memory test-contracts test-ios test-interop verify
 
 help:
 	@printf '%s\n' \
@@ -44,7 +44,7 @@ check:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
 	$(DISCOVERY) check
 
-lint: check lint-tools lint-swift
+lint: check lint-tools lint-swift lint-columba
 	@$(PYTHON) -B -c 'import ast, pathlib; roots = ("app", "engine", "tests", "Tests/static"); files = [p for root in roots for p in pathlib.Path(root).rglob("*.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print(f"Python syntax OK: {len(files)} files")'
 
 lint-tools:
@@ -64,6 +64,10 @@ lint-swift:
 	else \
 		echo "SKIP SwiftLint: not installed (set SWIFTLINT to run it on Linux)"; \
 	fi
+
+lint-columba:
+	$(PYTHON) support/lint.py --columba-only
+	$(PYTHON) -B -m unittest Tests.static.test_columba_lint Tests.static.test_no_message_content_in_logs
 
 # The reference lane needs the host-compatible pinned RNS/LXMF environment;
 # use PYTHON to select the prepared virtual environment.
