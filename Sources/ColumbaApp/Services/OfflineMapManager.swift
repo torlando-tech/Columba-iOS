@@ -242,7 +242,9 @@ final class OfflineMapManager {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            self?.handleProgressChange(notification)
+            Task { @MainActor [weak self] in
+                self?.handleProgressChange(notification)
+            }
         }
         observers.append(progressObserver)
 
@@ -251,7 +253,9 @@ final class OfflineMapManager {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            self?.handlePackError(notification)
+            Task { @MainActor [weak self] in
+                self?.handlePackError(notification)
+            }
         }
         observers.append(errorObserver)
     }

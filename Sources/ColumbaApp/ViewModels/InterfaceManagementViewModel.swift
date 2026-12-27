@@ -707,10 +707,19 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
                     mpcPeerCount = await mpc.peerCount
                 }
 
+                let tcpUpdatesSnapshot = tcpUpdates
+                let autoStateSnapshot = autoState
+                let autoPeerCountSnapshot = autoPeerCount
+                let bleStateSnapshot = bleState
+                let blePeerCountSnapshot = blePeerCount
+                let rnodeStateSnapshot = rnodeState
+                let mpcStateSnapshot = mpcState
+                let mpcPeerCountSnapshot = mpcPeerCount
+
                 // Batch all UI mutations into single MainActor.run
                 await MainActor.run {
                     // Update TCP interface statuses
-                    for (id, status, err) in tcpUpdates {
+                    for (id, status, err) in tcpUpdatesSnapshot {
                         self.interfaceStatus[id] = status
                         if (status == .reconnecting || status == .error),
                            let e = err, self.errorMessage != e {
@@ -723,14 +732,14 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
 
                     // Track Auto interface status
                     if let autoEntity = enabledIfs.first(where: { $0.type == .autoInterface }) {
-                        if let state = autoState {
+                        if let state = autoStateSnapshot {
                             switch state {
                             case .connected:
                                 self.interfaceStatus[autoEntity.id] = .connected
                             case .connecting:
                                 self.interfaceStatus[autoEntity.id] = .connecting
                             default:
-                                if (autoPeerCount ?? 0) > 0 {
+                                if (autoPeerCountSnapshot ?? 0) > 0 {
                                     self.interfaceStatus[autoEntity.id] = .connected
                                 } else {
                                     self.interfaceStatus[autoEntity.id] = .disconnected
@@ -747,14 +756,14 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
 
                     // Track BLE interface status
                     if let bleEntity = enabledIfs.first(where: { $0.type == .ble }) {
-                        if let state = bleState {
+                        if let state = bleStateSnapshot {
                             switch state {
                             case .connected:
                                 self.interfaceStatus[bleEntity.id] = .connected
                             case .connecting:
                                 self.interfaceStatus[bleEntity.id] = .connecting
                             default:
-                                if (blePeerCount ?? 0) > 0 {
+                                if (blePeerCountSnapshot ?? 0) > 0 {
                                     self.interfaceStatus[bleEntity.id] = .connected
                                 } else {
                                     self.interfaceStatus[bleEntity.id] = .disconnected
@@ -777,7 +786,7 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
                                 let msg = "RNode \(rnodeEntity.name) couldn't connect"
                                 if self.errorMessage != msg { self.showError(msg) }
                             }
-                        } else if let state = rnodeState {
+                        } else if let state = rnodeStateSnapshot {
                             switch state {
                             case .connected:
                                 self.interfaceStatus[rnodeEntity.id] = .connected
@@ -803,10 +812,10 @@ public final class InterfaceManagementViewModel: TCPClientWizardSaveSink {
                     // Parent is always .connected once advertising — use peer count
                     // to distinguish "active with peers" from "browsing, no peers"
                     if let mpcEntity = enabledIfs.first(where: { $0.type == .multipeer }) {
-                        if let state = mpcState {
+                        if let state = mpcStateSnapshot {
                             switch state {
                             case .connected:
-                                if (mpcPeerCount ?? 0) > 0 {
+                                if (mpcPeerCountSnapshot ?? 0) > 0 {
                                     self.interfaceStatus[mpcEntity.id] = .connected
                                 } else {
                                     self.interfaceStatus[mpcEntity.id] = .connecting

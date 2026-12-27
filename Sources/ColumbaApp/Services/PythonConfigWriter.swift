@@ -119,17 +119,19 @@ enum PythonConfigWriter {
             lines.append("")
         }
 
+        // Section appenders leave a trailing empty element, so joining already
+        // provides the single terminal newline expected by the Python fixture.
         if interfaces.isEmpty {
             // No interfaces configured yet — the app starts in an offline
             // state. The Settings UI is the user's path to add some.
-            return lines.joined(separator: "\n") + "\n"
+            return lines.joined(separator: "\n")
         }
 
         lines.append("[interfaces]")
         for iface in interfaces {
             appendInterface(iface, to: &lines)
         }
-        return lines.joined(separator: "\n") + "\n"
+        return lines.joined(separator: "\n")
     }
 
     /// The ConfigObj section name written for an interface. This is also the

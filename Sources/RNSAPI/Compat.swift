@@ -1567,29 +1567,34 @@ public final class ReticulumTransport: @unchecked Sendable {
     }
 
     public func addInterface(_ interface: any NetworkInterface) async throws {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        registeredInterfaces[interface.id] = interface
-        registeredInterfaceTypes[interface.id] = .tcp
+        _interfaceLock.withLock {
+            registeredInterfaces[interface.id] = interface
+            registeredInterfaceTypes[interface.id] = .tcp
+        }
     }
     public func removeInterface(id: String) async {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        registeredInterfaces.removeValue(forKey: id)
-        registeredInterfaceTypes.removeValue(forKey: id)
+        _interfaceLock.withLock {
+            registeredInterfaces.removeValue(forKey: id)
+            registeredInterfaceTypes.removeValue(forKey: id)
+        }
     }
     public func addAutoInterface(_ autoInterface: AutoInterface) async throws {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        registeredInterfaces[autoInterface.id] = autoInterface
-        registeredInterfaceTypes[autoInterface.id] = .autoInterface
+        _interfaceLock.withLock {
+            registeredInterfaces[autoInterface.id] = autoInterface
+            registeredInterfaceTypes[autoInterface.id] = .autoInterface
+        }
     }
     public func addBLEInterface(_ bleInterface: BLEInterface) async throws {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        registeredInterfaces[bleInterface.id] = bleInterface
-        registeredInterfaceTypes[bleInterface.id] = .ble
+        _interfaceLock.withLock {
+            registeredInterfaces[bleInterface.id] = bleInterface
+            registeredInterfaceTypes[bleInterface.id] = .ble
+        }
     }
     public func addMPCInterface(_ mpcInterface: MPCInterface) async throws {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        registeredInterfaces[mpcInterface.id] = mpcInterface
-        registeredInterfaceTypes[mpcInterface.id] = .multipeerConnectivity
+        _interfaceLock.withLock {
+            registeredInterfaces[mpcInterface.id] = mpcInterface
+            registeredInterfaceTypes[mpcInterface.id] = .multipeerConnectivity
+        }
     }
     public func getInterface(id: String) -> (any NetworkInterface)? {
         _interfaceLock.lock(); defer { _interfaceLock.unlock() }
@@ -1605,82 +1610,84 @@ public final class ReticulumTransport: @unchecked Sendable {
     }
     public func listInterfaceIds() async -> [String] { interfaceIds }
     public func getInterfaceName(for interfaceId: String) async -> String? {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        // Exact match on Swift-side entity ID — that's what
-        // user-defined interfaces register under.
-        if let direct = registeredInterfaces[interfaceId]?.name { return direct }
-        // The Python side may pass us the RNS config section name
-        // (e.g. "Hub-FFB1F1"), which PythonConfigWriter formats as
-        // `<sanitized name>-<6 char entity id prefix>`. Strip that
-        // suffix and try matching by the sanitized name. Avoids the
-        // user seeing "Hub-FFB1F1" or "python-rns" in the UI.
-        if let dash = interfaceId.lastIndex(of: "-") {
-            let suffix = interfaceId[interfaceId.index(after: dash)...]
-            let suffixIsHexId = suffix.count == 6
-                && suffix.allSatisfy { $0.isHexDigit }
-            if suffixIsHexId {
-                let candidateName = String(interfaceId[..<dash])
-                // Match by sanitized iface name. Same sanitize rules as
-                // PythonConfigWriter so we don't accidentally false-match.
-                let target = candidateName
-                    .replacingOccurrences(of: "_", with: " ")
-                for iface in registeredInterfaces.values {
-                    let sanitized = iface.name
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .replacingOccurrences(of: " ", with: "_")
-                    if sanitized == candidateName || iface.name == target {
-                        return iface.name
+        return _interfaceLock.withLock {
+            // Exact match on Swift-side entity ID — that's what
+            // user-defined interfaces register under.
+            if let direct = registeredInterfaces[interfaceId]?.name { return direct }
+            // The Python side may pass us the RNS config section name
+            // (e.g. "Hub-FFB1F1"), which PythonConfigWriter formats as
+            // `<sanitized name>-<6 char entity id prefix>`. Strip that
+            // suffix and try matching by the sanitized name. Avoids the
+            // user seeing "Hub-FFB1F1" or "python-rns" in the UI.
+            if let dash = interfaceId.lastIndex(of: "-") {
+                let suffix = interfaceId[interfaceId.index(after: dash)...]
+                let suffixIsHexId = suffix.count == 6
+                    && suffix.allSatisfy { $0.isHexDigit }
+                if suffixIsHexId {
+                    let candidateName = String(interfaceId[..<dash])
+                    // Match by sanitized iface name. Same sanitize rules as
+                    // PythonConfigWriter so we don't accidentally false-match.
+                    let target = candidateName
+                        .replacingOccurrences(of: "_", with: " ")
+                    for iface in registeredInterfaces.values {
+                        let sanitized = iface.name
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .replacingOccurrences(of: " ", with: "_")
+                        if sanitized == candidateName || iface.name == target {
+                            return iface.name
+                        }
                     }
+                    // No match — return the human portion anyway (better than
+                    // the raw section name with hex suffix).
+                    return candidateName.replacingOccurrences(of: "_", with: " ")
                 }
-                // No match — return the human portion anyway (better than
-                // the raw section name with hex suffix).
-                return candidateName.replacingOccurrences(of: "_", with: " ")
             }
+            // Fall through: leave the caller's value (likely something like
+            // "AutoInterfacePeer[en0/fe80::xxxx]" which we want shown as-is).
+            return nil
         }
-        // Fall through: leave the caller's value (likely something like
-        // "AutoInterfacePeer[en0/fe80::xxxx]" which we want shown as-is).
-        return nil
     }
     public func getInterfaceSnapshots() async -> [InterfaceSnapshot] {
-        _interfaceLock.lock(); defer { _interfaceLock.unlock() }
-        var out: [InterfaceSnapshot] = registeredInterfaces.values.map { iface in
-            let wireType = registeredInterfaceTypes[iface.id] ?? .tcp
-            let label: String
-            switch wireType {
-            case .tcp: label = "TCPClient"
-            case .udp: label = "UDP"
-            case .i2p: label = "I2P"
-            case .autoInterface: label = "AutoInterface"
-            case .rnode: label = "RNode"
-            case .ble: label = "BLE"
-            case .multipeerConnectivity: label = "Multipeer"
+        return _interfaceLock.withLock {
+            var out: [InterfaceSnapshot] = registeredInterfaces.values.map { iface in
+                let wireType = registeredInterfaceTypes[iface.id] ?? .tcp
+                let label: String
+                switch wireType {
+                case .tcp: label = "TCPClient"
+                case .udp: label = "UDP"
+                case .i2p: label = "I2P"
+                case .autoInterface: label = "AutoInterface"
+                case .rnode: label = "RNode"
+                case .ble: label = "BLE"
+                case .multipeerConnectivity: label = "Multipeer"
+                }
+                // The `NetworkInterface` protocol only carries `online`. Derive
+                // a coarse state from that — `applyPythonInterfaceStatus` updates
+                // the concrete iface's `online` flag from Python's view, so
+                // `connected/disconnected` here lines up with the real picture.
+                let state: InterfaceState = iface.online ? .connected : .disconnected
+                return InterfaceSnapshot(
+                    id: iface.id,
+                    name: iface.name,
+                    online: iface.online,
+                    typeLabel: label,
+                    type: wireType,
+                    state: state,
+                    isAutoInterfacePeer: false,
+                    isBLEPeerInterface: false,
+                    peerAddress: nil,
+                    lastErrorDescription: nil,
+                    endpoint: (iface as? TCPInterface)?.endpoint,
+                    isAutoconnect: (iface as? TCPInterface)?.isAutoconnect ?? false
+                )
             }
-            // The `NetworkInterface` protocol only carries `online`. Derive
-            // a coarse state from that — `applyPythonInterfaceStatus` updates
-            // the concrete iface's `online` flag from Python's view, so
-            // `connected/disconnected` here lines up with the real picture.
-            let state: InterfaceState = iface.online ? .connected : .disconnected
-            return InterfaceSnapshot(
-                id: iface.id,
-                name: iface.name,
-                online: iface.online,
-                typeLabel: label,
-                type: wireType,
-                state: state,
-                isAutoInterfacePeer: false,
-                isBLEPeerInterface: false,
-                peerAddress: nil,
-                lastErrorDescription: nil,
-                endpoint: (iface as? TCPInterface)?.endpoint,
-                isAutoconnect: (iface as? TCPInterface)?.isAutoconnect ?? false
-            )
+            // Append python-discovered auxiliary interfaces (AutoInterfacePeer,
+            // BLEPeer, etc.) — these aren't user-configured rows so they don't
+            // get added via add*Interface, but they should still render so the
+            // user can see when LAN/BLE peer discovery is working.
+            out.append(contentsOf: pythonAuxiliarySnapshots)
+            return out
         }
-        // Append python-discovered auxiliary interfaces (AutoInterfacePeer,
-        // BLEPeer, etc.) — these aren't user-configured rows so they don't
-        // get added via add*Interface, but they should still render so the
-        // user can see when LAN/BLE peer discovery is working.
-        out.append(contentsOf: pythonAuxiliarySnapshots)
-        return out
     }
 
     // ──────── Backend bridge hooks ────────
@@ -1884,43 +1891,42 @@ public final class PathTable: @unchecked Sendable {
     }
 
     public func lookup(destinationHash: Data) async -> PathEntry? {
-        lock.lock(); defer { lock.unlock() }
-        return entries[destinationHash]
+        lock.withLock { entries[destinationHash] }
     }
     public func size() async -> Int {
-        lock.lock(); defer { lock.unlock() }
-        return entries.count
+        lock.withLock { entries.count }
     }
     public func allEntries() async -> [PathEntry] {
-        lock.lock(); defer { lock.unlock() }
-        return Array(entries.values)
+        lock.withLock { Array(entries.values) }
     }
     public func remove(_ destinationHash: Data) async {
-        lock.lock(); defer { lock.unlock() }
-        entries.removeValue(forKey: destinationHash)
-        execWithBlob("DELETE FROM path_entries WHERE hash = ?", destinationHash)
+        lock.withLock {
+            entries.removeValue(forKey: destinationHash)
+            execWithBlob("DELETE FROM path_entries WHERE hash = ?", destinationHash)
+        }
     }
     public func removeAll() async {
-        lock.lock(); defer { lock.unlock() }
-        entries.removeAll()
-        sqlite3_exec(db, "DELETE FROM path_entries", nil, nil, nil)
+        lock.withLock {
+            entries.removeAll()
+            sqlite3_exec(db, "DELETE FROM path_entries", nil, nil, nil)
+        }
     }
 
     /// Insert or update a path entry. Keyed by `destinationHash`; replacing
     /// an existing entry yields the new copy to all live `pathUpdates`
     /// subscribers so the UI re-renders.
     public func insert(_ entry: PathEntry) async -> PathInsertMetrics {
-        lock.lock()
-        entries[entry.destinationHash] = entry
-        let persistStart = DispatchTime.now().uptimeNanoseconds
-        persist(entry)
-        let persistEnd = DispatchTime.now().uptimeNanoseconds
-        let continuationsCopy = continuations.values
-        lock.unlock()
+        let (continuationsCopy, persistenceDurationMilliseconds) = lock.withLock {
+            entries[entry.destinationHash] = entry
+            let persistStart = DispatchTime.now().uptimeNanoseconds
+            persist(entry)
+            let persistEnd = DispatchTime.now().uptimeNanoseconds
+            let duration = Double(persistEnd - persistStart) / 1_000_000
+            return (continuations.values, duration)
+        }
         for continuation in continuationsCopy {
             continuation.yield(entry)
         }
-        let persistenceDurationMilliseconds = Double(persistEnd - persistStart) / 1_000_000
         return PathInsertMetrics(
             persistenceDurationMilliseconds: persistenceDurationMilliseconds
         )
@@ -1933,18 +1939,18 @@ public final class PathTable: @unchecked Sendable {
     public var pathUpdates: AsyncStream<PathEntry> {
         AsyncStream { continuation in
             let id = UUID()
-            lock.lock()
-            continuations[id] = continuation
             // Replay current entries so a late subscriber doesn't miss
             // announces that arrived before it started listening.
-            let snapshot = Array(entries.values)
-            lock.unlock()
+            let snapshot = lock.withLock {
+                continuations[id] = continuation
+                return Array(entries.values)
+            }
             for entry in snapshot { continuation.yield(entry) }
             continuation.onTermination = { [weak self] _ in
                 guard let self else { return }
-                self.lock.lock()
-                self.continuations.removeValue(forKey: id)
-                self.lock.unlock()
+                self.lock.withLock {
+                    _ = self.continuations.removeValue(forKey: id)
+                }
             }
         }
     }

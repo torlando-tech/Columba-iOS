@@ -454,7 +454,7 @@ final class KeyStampHostService: @unchecked Sendable {
                     guard due,
                           let frame = KeyStampSeamFrame(kind: .progress, id: id, rounds: rounds).encoded()
                     else { return }
-                    responses.append(frame: frame, interfaceTag: FrameInterfaceTag.keyStamp.rawValue)
+                    self.responses.append(frame: frame, interfaceTag: FrameInterfaceTag.keyStamp.rawValue)
                     KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
                 }
             )
