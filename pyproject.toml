@@ -1,0 +1,4 @@
+[tool.ruff.lint]
+# Correctness and common-mistake checks only; formatting is intentionally not
+# enforced so this lint lane does not rewrite existing Python style.
+select = ["E4", "E7", "E9", "F", "B"]
