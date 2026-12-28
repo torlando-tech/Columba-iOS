@@ -22,6 +22,7 @@ SWIFT_CONCURRENCY_LOG ?= swift-concurrency-warnings.log
 SWIFT_CONCURRENCY_DERIVED_DATA ?= DerivedData-SwiftConcurrency
 SWIFT_CONCURRENCY_XCODE_ARGS ?=
 SWIFT_CONCURRENCY_ACTION ?= check
+SWIFT_CONCURRENCY_CLEAN ?= 1
 SWIFT_CONCURRENCY_FAIL_STALE ?= 0
 SIDEBAND_SRC ?= $(HOME)/repos/Sideband
 
@@ -169,9 +170,10 @@ swift-concurrency-check:
 	  --log "$(SWIFT_CONCURRENCY_LOG)" \
 	  --baseline "$(SWIFT_CONCURRENCY_BASELINE)" $$stale_flag
 
-# Every build cleans DerivedData first so the log contains the complete warning
-# inventory and a retry cannot hide a warning by reusing compiled files. Local
-# incremental checks can reuse swift-concurrency-check with a saved log.
+# Clean DerivedData by default so the log contains the complete warning
+# inventory and a retry cannot hide a warning by reusing compiled files.
+# Local incremental checks can reuse swift-concurrency-check with a saved log;
+# set SWIFT_CONCURRENCY_CLEAN=0 only for an explicit incremental capture.
 # Stale entries are allowed by default for Xcode-version subsets and
 # progressive fixes; set SWIFT_CONCURRENCY_FAIL_STALE=1 for an exact inventory.
 # The optional Xcode arguments carry the same signing overrides as the shipping
@@ -181,8 +183,10 @@ swift-concurrency:
 	@command -v "$(XCODEBUILD)" >/dev/null 2>&1 || { echo "error: xcodebuild is required (set XCODEBUILD)" >&2; exit 1; }
 	@log="$(SWIFT_CONCURRENCY_LOG)"; derived="$(SWIFT_CONCURRENCY_DERIVED_DATA)"; \
 	mkdir -p "$$(dirname "$$log")"; \
-	$(XCODEBUILD) clean -project Columba.xcodeproj -scheme Columba \
-	  -derivedDataPath "$$derived" || exit $$?; \
+	if [ "$(SWIFT_CONCURRENCY_CLEAN)" != "0" ]; then \
+	  $(XCODEBUILD) clean -project Columba.xcodeproj -scheme Columba \
+	    -derivedDataPath "$$derived" || exit $$?; \
+	fi; \
 	$(XCODEBUILD) build -project Columba.xcodeproj -scheme Columba \
 	  -configuration Debug -sdk iphonesimulator -destination "$(IOS_DESTINATION)" \
 	  -derivedDataPath "$$derived" $(SWIFT_CONCURRENCY_XCODE_ARGS) > "$$log" 2>&1; \
@@ -198,6 +202,7 @@ swift-concurrency:
 	    --log "$$log" --baseline "$(SWIFT_CONCURRENCY_BASELINE)" $$stale_flag; \
 	fi
 
+swift-concurrency-capture: SWIFT_CONCURRENCY_CLEAN = 1
 swift-concurrency-capture: SWIFT_CONCURRENCY_ACTION = capture
 swift-concurrency-capture: swift-concurrency
 
