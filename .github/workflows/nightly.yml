@@ -1,0 +1,40 @@
+name: Nightly interoperability and synthetic stress
+
+on:
+  schedule:
+    # Keep the external-peer and large-state suites off the PR critical path.
+    - cron: "17 3 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A cancelled external-peer run can leave its simulator or lxmd in a bad
+  # state. Let the next scheduled run start only after this one finishes.
+  cancel-in-progress: false
+
+jobs:
+  interop:
+    # Sideband, lxmd, Maestro, ffmpeg, a booted simulator with the Debug app,
+    # and the prepared RNS/LXMF environment must exist on this runner. There
+    # is deliberately no hosted-runner fallback that could report a false pass.
+    runs-on: [self-hosted, macOS, interop]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run full Sideband interoperability suite
+        run: make test-interop
+
+  synthetic-stress:
+    # Each workload runs in a fresh interpreter with a 120-second case
+    # timeout. The job bound also covers fixture setup and interpreter startup.
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run large synthetic user-state scaling workloads
+        run: python3 -m unittest -v Tests.static.test_memory_scaling.MemoryScalingTests

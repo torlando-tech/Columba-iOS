@@ -1,0 +1,64 @@
+name: Physical-device NE validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_udid:
+        description: Physical iPhone UDID attached to the self-hosted runner
+        required: true
+        type: string
+      traffic_command:
+        description: Real peer/app traffic driver; parsed without a shell
+        required: true
+        type: string
+      workload:
+        description: Workload name reported by the traffic driver
+        required: true
+        default: attachments
+        type: string
+      size:
+        description: Workload count or attachment byte size
+        required: true
+        default: "33554432"
+        type: string
+      timeout:
+        description: Traffic-driver timeout in seconds
+        required: true
+        default: "120"
+        type: string
+      bundle_id:
+        description: Installed Columba app bundle identifier
+        required: true
+        default: network.columba.Columba
+        type: string
+      app_group:
+        description: App group containing the NE memory ring
+        required: true
+        default: group.network.columba.Columba
+        type: string
+
+# This is a manual release gate, not a scheduled or hosted-simulator test.
+# The physical-device label must be attached to a Mac with devicectl and the
+# requested device; otherwise the job remains queued rather than faking a pass.
+jobs:
+  ne-memory:
+    runs-on: [self-hosted, macOS, physical-device]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify physical-device prerequisites
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          command -v xcrun
+          xcrun devicectl list devices
+      - name: Run peer-driven NE footprint validation
+        env:
+          DEVICE_UDID: ${{ inputs.device_udid }}
+          DEVICE_TRAFFIC_COMMAND: ${{ inputs.traffic_command }}
+          DEVICE_WORKLOAD: ${{ inputs.workload }}
+          DEVICE_SIZE: ${{ inputs.size }}
+          DEVICE_STRESS_TIMEOUT: ${{ inputs.timeout }}
+          DEVICE_BUNDLE_ID: ${{ inputs.bundle_id }}
+          DEVICE_APP_GROUP: ${{ inputs.app_group }}
+        run: make test-memory-device
