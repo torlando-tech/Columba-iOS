@@ -366,17 +366,52 @@ public final class OutboxQueue: @unchecked Sendable {
     }
 
     /// Stamp every entry that has no `sourceIdentityHashHex` with the given
-    /// identity, under the file lock, preserving order. Returns how many entries
-    /// were stamped. Already-owned entries are never re-owned.
+    /// identity, preserving order. Returns how many entries were stamped.
+    /// Already-owned entries are never re-owned. Streams one frame at a time
+    /// (never holding the whole queue in memory) so a backlog of attachments
+    /// cannot exhaust the Network Extension's memory budget.
     @discardableResult
     public func stampUnowned(sourceIdentityHashHex: String) -> Int {
         do {
-            return try withFileLock {
-                let all = readAllLocked()
-                var stamped = 0
-                let updated = all.map { entry -> OutboxEntry in
-                    guard entry.sourceIdentityHashHex == nil else { return entry }
-                    stamped += 1
+            let snapshot = try withFileLock { () -> (FileHandle, UInt64)? in
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+                let file = try FileHandle(forUpdating: fileURL)
+                return (file, try repairTailLocked(file))
+            }
+            guard let (input, end) = snapshot else { return 0 }
+            let temporary = fileURL.appendingPathExtension(UUID().uuidString)
+            var output: FileHandle?
+            defer {
+                try? input.close()
+                try? output?.close()
+                if output != nil { try? FileManager.default.removeItem(at: temporary) }
+            }
+            func writer() throws -> FileHandle {
+                if let output { return output }
+                guard FileManager.default.createFile(atPath: temporary.path, contents: nil)
+                else { throw CocoaError(.fileWriteUnknown) }
+                let file = try FileHandle(forWritingTo: temporary)
+                output = file
+                return file
+            }
+            var stamped = 0
+            var offset: UInt64 = 0
+            while offset + 4 <= end {
+                let length: Int = try autoreleasepool {
+                    try input.seek(toOffset: offset)
+                    guard let header = try input.read(upToCount: 4), header.count == 4 else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    return header.reduce(0) { ($0 << 8) | Int($1) }
+                }
+                let next = offset + 4 + UInt64(length)
+                guard next <= end else { throw CocoaError(.fileReadCorruptFile) }
+                // Decode at most one frame at a time; copy owned frames raw.
+                let stampedEntry: OutboxEntry? = try autoreleasepool {
+                    guard length > 0, let bytes = try input.read(upToCount: length),
+                          bytes.count == length,
+                          let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes),
+                          entry.sourceIdentityHashHex == nil else { return nil }
                     return OutboxEntry(
                         destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
                         fieldsData: entry.fieldsData, messageHashHex: entry.messageHashHex,
@@ -384,7 +419,34 @@ public final class OutboxQueue: @unchecked Sendable {
                         failureFallbackMethod: entry.failureFallbackMethod,
                         sourceIdentityHashHex: sourceIdentityHashHex)
                 }
-                if stamped > 0 { try? writeLocked(updated) }
+                if let stampedEntry {
+                    stamped += 1
+                    let out = try writer()
+                    guard let payload = try? JSONEncoder().encode(stampedEntry) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    let length32 = UInt32(payload.count)
+                    var header = Data(count: Self.headerSize)
+                    header[0] = UInt8((length32 >> 24) & 0xFF)
+                    header[1] = UInt8((length32 >> 16) & 0xFF)
+                    header[2] = UInt8((length32 >> 8) & 0xFF)
+                    header[3] = UInt8(length32 & 0xFF)
+                    try out.write(contentsOf: header)
+                    try out.write(contentsOf: payload)
+                } else {
+                    // Copy the raw frame (header + payload) without decoding.
+                    try copy(input, offset..<next, to: writer())
+                }
+                offset = next
+            }
+            if stamped == 0 { return 0 }
+            return try withFileLock {
+                let currentEnd = try input.seekToEnd()
+                if let output {
+                    try copy(input, end..<currentEnd, to: output)
+                    try output.synchronize()
+                    _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
+                }
                 return stamped
             }
         } catch {

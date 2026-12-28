@@ -46,7 +46,7 @@ do {
         check(frame.length > data.count, "wrong frame size")
         seen += 1
         return seen % 2 == 0 ? .confirmed : .retry
-    }, confirm: { _ in check(false, "large frame decoded in Swift"); return false })
+        }, confirm: { _ in check(false, "large frame decoded in Swift"); return .retry })
     check(pending, "failed records must remain retryable")
     let delta = peak() - before
     print("frames:", seen, "peak growth in bytes:", delta)
@@ -54,7 +54,7 @@ do {
     check(delta < 24 * 1024 * 1024, "outbox peak grew by \(delta) bytes")
     var survivors = 0
     let again = try queue.replay(large: { _ in survivors += 1; return .confirmed },
-                                 confirm: { _ in false })
+                                 confirm: { _ in .retry })
     check(!again && survivors == 96, "bad survivor count: \(survivors)")
 } catch {
     check(false, "outbox replay failed: \(error)")

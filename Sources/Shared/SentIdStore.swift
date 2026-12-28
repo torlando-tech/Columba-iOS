@@ -136,7 +136,9 @@ public final class SentIdStore: @unchecked Sendable {
         withFileLock {
             ensureCacheLocked()
             // Idempotency: already recorded is a success (keeps the file a set).
-            if cachedIds.contains(payload) { return }
+            // Legacy records were written under the bare id before scoping.
+            if cachedIds.contains(payload)
+                || (sourceIdentityHashHex != nil && cachedIds.contains(Data(id.utf8))) { return }
             let fh: FileHandle
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 guard let h = try? FileHandle(forWritingTo: fileURL) else { recorded = false; return }
@@ -161,10 +163,15 @@ public final class SentIdStore: @unchecked Sendable {
     }
 
     /// True if the id has been recorded (already sent), scoped by source identity.
+    /// Legacy records written before scoping used the bare id; those still
+    /// count, so a stamped legacy entry is not sent twice after an upgrade.
     public func contains(_ id: String, sourceIdentityHashHex: String? = nil) -> Bool {
         withFileLock {
             ensureCacheLocked()
-            return cachedIds.contains(Data(Self.scopedKey(id, sourceIdentityHashHex: sourceIdentityHashHex).utf8))
+            if cachedIds.contains(Data(Self.scopedKey(id, sourceIdentityHashHex: sourceIdentityHashHex).utf8)) {
+                return true
+            }
+            return sourceIdentityHashHex != nil && cachedIds.contains(Data(id.utf8))
         }
     }
 
