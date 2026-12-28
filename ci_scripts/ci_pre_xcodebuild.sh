@@ -30,7 +30,7 @@ fi
 
 # Accept v0.0.5 and 0.0.5 forms.
 VERSION="${CI_TAG#v}"
-if ! echo "$VERSION" | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+$"; then
+if ! grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+$" <<< "$VERSION"; then
     echo "error: tag '$CI_TAG' is not a release tag (expected vMAJOR.MINOR.PATCH, e.g. v0.0.5)" >&2
     exit 1
 fi
