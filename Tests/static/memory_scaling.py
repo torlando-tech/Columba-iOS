@@ -270,7 +270,7 @@ def _prepare_pending_messages(root: Path, size: int):
     make_inbox_store(identity.inbox_database)
     namespace = load_bridge_namespace(inbox=True)
     namespace["_set_inbox_path"](str(identity.inbox_database))
-    connection = namespace["_inbox_conn"]
+    connection = namespace["_inbox_store"].connection
     if connection is None:
         raise RuntimeError("could not open the durable inbox")
     # Keep CI bounded and deterministic.  This changes only the synthetic
@@ -307,7 +307,7 @@ def _prepare_pending_messages(root: Path, size: int):
     def cleanup() -> None:
         holder.clear()
         connection.close()
-        namespace["_inbox_conn"] = None
+        namespace["_inbox_store"]._conn = None
 
     return invoke, cleanup, {
         "backend": "calibration-synthetic-pending-router+ne_inbox", "workload_size": size,

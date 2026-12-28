@@ -223,7 +223,7 @@ class SwiftPythonCompatibilityTests(unittest.TestCase):
                 )
             })
             bridge["_set_inbox_path"](str(path))
-            connection = bridge["_inbox_conn"]
+            connection = bridge["_inbox_store"].connection
             for event in self.manifest["inbox"]["events"]:
                 connection.execute(
                     "INSERT INTO ne_inbox(seq, kind, payload, created_at) VALUES(?,?,?,?)",

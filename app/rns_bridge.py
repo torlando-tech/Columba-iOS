@@ -34,8 +34,10 @@ from typing import Any
 
 if __package__:
     from . import heap_sampler
+    from .inbound_persistence import EVENTS_NOTIFICATION, InboxStore
 else:
     import heap_sampler
+    from inbound_persistence import EVENTS_NOTIFICATION, InboxStore
 
 import importlib
 import platform as _platform
@@ -521,7 +523,7 @@ def _put(kind: str, **payload: Any) -> None:
             # budget before the extension's own storage writes are counted. On
             # device the NE wrote 2136 MB in 12 h. Buffer instead: only the
             # newest announce per destination is kept, and the buffer is flushed
-            # in ONE transaction per _ANNOUNCE_FLUSH_INTERVAL.
+            # in ONE transaction per InboxStore announce flush interval.
             _queue_announce(payload)
         elif kind != "inbound":
             _publish_durable(kind, payload)
@@ -534,98 +536,17 @@ def _put(kind: str, **payload: Any) -> None:
 
 # ── Shared durable inbox (NE → app event bus, cross-process) ──
 #
-# The NE owns RNS in-process in background hosting; the app can't observe delivery directly.
-# Instead of the app polling the NE over IPC, the NE durably appends each event
-# to this shared App-Group SQLite store and posts a Darwin notification. The app
-# drains the store in response to the ping (or on launch / foreground) and feeds
-# the same `backend.events` stream the in-process path uses, so the app consumer
-# (persistInboundFromPython / applyDeliveryProof) is unchanged. The store is the
-# durable event log: rows persist while the app is suspended and are caught up on
-# the next drain, so nothing is lost to a missed ping.
-_inbox_path: str | None = None
-_inbox_conn: "sqlite3.Connection | None" = None
-# The path the live inbox connection is bound to. When an in-NE identity switch
-# re-points `_inbox_path`, `_open_inbox` compares this to detect a stale (old
-# identity's) connection and re-binds, instead of keeping the old conn and
-# writing the new identity's events into the old identity's store.
-_inbox_bound_path: str | None = None
-_inbox_lock = threading.Lock()
-# The Darwin notification name the app's ProxyRnsBackend / NotificationObserver
-# observe (must match `network.columba.newMessage` in NotificationObserver.swift).
-_DARWIN_NEW_MESSAGE = "network.columba.newMessage"
-# Durable mode is used only for the NE in background hosting: events go to the shared inbox and
-# the Darwin ping is posted. The in-process backend (Python runtime) leaves this
-# off and keeps the in-memory `_events` queue.
+# The implementation lives in inbound_persistence.py.  These wrappers are the
+# bridge's compatibility surface: Swift and existing Python callers keep the
+# same entry points while the store owns SQLite, replay, and announce batching.
 _durable_mode = False
-# Distinct ping for the non-inbound IPC drain (announce → path table → Network
-# screen, delivery proofs, state, link). Kept SEPARATE from `newMessage` because
-# `newMessage` is observed by ChatsViewModel to reload the Chats list - announces
-# must NOT reload the Chats list (they belong to the Contacts → Network screen,
-# which reads the path table via pathUpdates and never uses `newMessage`). The
-# delivery callback posts `newMessage` directly only for a real inbound message.
-_DARWIN_EVENTS = "network.columba.events"
-# Cached CoreFoundation handle (loaded once; the NE's sandbox permits it - the
-# app already uses the same mechanism).
+_DARWIN_NEW_MESSAGE = "network.columba.newMessage"
+_DARWIN_EVENTS = EVENTS_NOTIFICATION
 _cf_handle: Any = None
 
 
-def _set_inbox_path(path: str) -> None:
-    """Point the durable inbox at `path` (the shared per-identity dir) and switch
-    to durable mode. Called from start() once the config dir is known. Idempotent."""
-    global _inbox_path, _inbox_conn, _durable_mode
-    with _inbox_lock:
-        _inbox_path = path
-        _durable_mode = True
-        _open_inbox()
-
-
-def _open_inbox() -> None:
-    """Open + migrate the inbox store (WAL for cross-process app/NE access).
-
-    Re-binds (closes the old connection and opens the new file) when `_inbox_path`
-    was re-pointed since the last open, so an in-NE identity switch (A -> B, same
-    process) stops writing into the old identity's store. Called from
-    `_set_inbox_path` (which re-points the path first), and from `_publish_durable`
-    / `drain_inbox` (which re-open if the path was set in a prior incarnation)."""
-    global _inbox_conn, _inbox_bound_path
-    if _inbox_path is None:
-        return
-    if _inbox_conn is not None:
-        if _inbox_bound_path != _inbox_path:
-            # Path changed under a live connection: rebind.
-            try:
-                _inbox_conn.close()
-            except Exception:  # noqa: BLE001
-                pass
-            _inbox_conn = None
-            _inbox_bound_path = None
-        else:
-            return
-    try:
-        conn = sqlite3.connect(_inbox_path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS ne_inbox (
-                   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                   kind TEXT NOT NULL,
-                   payload TEXT NOT NULL,
-                   created_at REAL NOT NULL
-               )"""
-        )
-        conn.commit()
-        _inbox_conn = conn
-        _inbox_bound_path = _inbox_path
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: inbox open failed: {e}", RNS.LOG_ERROR)
-
-
 def _post_darwin(name: str) -> None:
-    """Post a system-wide Darwin notification of `name`. Used for both the
-    `newMessage` ping (app drains the store / inbox) and the `inboundBanner` ping
-    (NE Swift posts the user banner). No-op when CoreFoundation can't be loaded.
-    Never raises."""
+    """Post a Darwin notification without raising into an RNS callback."""
     global _cf_handle
     try:
         if _cf_handle is None:
@@ -654,388 +575,38 @@ def _post_darwin(name: str) -> None:
         RNS.log(f"rns_bridge: darwin post failed (best-effort): {e}", RNS.LOG_DEBUG)
 
 
-# ── Ping coalescing (anti-flood) ─────────────────────────────────────────────
-# The NE posts a `newMessage` ping on every non-inbound event (announce,
-# delivery, state, link). A hub mesh floods ~1+ announce/sec, so an unthrottled
-# ping means the app drains + refreshes its lists every second - a visible
-# flicker (worse than the 2.5s poller this replaced). Coalesce the
-# non-inbound pings to at most one per _PING_COALESCE_S using a trailing-edge
-# throttle: a quiet event posts immediately; a burst settles to exactly one
-# trailing post. Inbound messages are unaffected - the delivery callback posts
-# its own ping directly (immediately), so a real message never waits for the
-# throttle. (Announce/delivery/state events arriving ≤1.2s late is strictly
-# better than the old 2.5s poller.)
-_PING_COALESCE_S = 1.2
-_ping_lock = threading.Lock()
-_last_ping_ts = 0.0
-_ping_trailing_scheduled = False
+def _inbox_log(text: str, level: str) -> None:
+    if RNS is not None:
+        RNS.log(text, getattr(RNS, level, 0))
 
 
-def _coalesced_events_ping() -> None:
-    """Trailing-edge throttle around the `events` drain ping. At most one ping per
-    _PING_COALESCE_S, and the last event in a burst is always posted (the
-    trailing post). Called from `_publish_durable` for every non-inbound event
-    (announce / delivery / state / link). Never raises. This posts
-    `_DARWIN_EVENTS`, NOT `newMessage` - so it wakes the IPC drain (path table →
-    Network screen) without reloading the Chats list."""
-    global _last_ping_ts, _ping_trailing_scheduled
-    try:
-        now = time.time()
-        with _ping_lock:
-            elapsed = now - _last_ping_ts
-            if elapsed >= _PING_COALESCE_S:
-                # Quiet enough: post immediately.
-                _last_ping_ts = now
-                _ping_trailing_scheduled = False
-                _post_darwin(_DARWIN_EVENTS)
-                return
-            if not _ping_trailing_scheduled:
-                _ping_trailing_scheduled = True
-                delay = _PING_COALESCE_S - elapsed
-                threading.Thread(target=_trailing_events_ping, args=(delay,), daemon=True).start()
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: ping coalesce failed (best-effort): {e}", RNS.LOG_DEBUG)
+_inbox_store = InboxStore(post=lambda name: _post_darwin(name), log=_inbox_log)
 
 
-def _trailing_events_ping(delay: float) -> None:
-    """Fire the coalesced `events` drain ping at the trailing edge of the throttle
-    window. If more events arrive after this fires, they start a new window."""
-    global _last_ping_ts, _ping_trailing_scheduled
-    try:
-        time.sleep(max(0.0, delay))
-        with _ping_lock:
-            _last_ping_ts = time.time()
-            _ping_trailing_scheduled = False
-        _post_darwin(_DARWIN_EVENTS)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _post_link_events_ping() -> None:
-    """Immediate drain ping for voice link events (link_state / link_packet /
-    link_identified). Bypasses the trailing-edge coalesce so inbound audio frames
-    are delivered with minimal latency - the 1.2s coalesce window would batch a
-    whole second of voice into one drain, producing an unusable echo. Posts
-    `_DARWIN_EVENTS` (NOT `newMessage`), so it wakes the IPC drain without
-    reloading the Chats list. Updates `_last_ping_ts` so a coalesced announce that
-    follows restarts its own window instead of firing an immediate extra ping.
-    Never raises. The APP side already burst-coalesces its drains, so a stream of
-    per-frame pings collapses into one in-flight drain + trailing re-drain."""
-    global _last_ping_ts, _ping_trailing_scheduled
-    try:
-        with _ping_lock:
-            _last_ping_ts = time.time()
-            _ping_trailing_scheduled = False
-        _post_darwin(_DARWIN_EVENTS)
-    except Exception:  # noqa: BLE001
-        pass
+def _set_inbox_path(path: str) -> None:
+    global _durable_mode
+    _durable_mode = True
+    _inbox_store.set_path(path)
 
 
 def _publish_durable(kind: str, payload: dict) -> None:
-    """Append `payload` (kind + t included) to the durable inbox + post the ping.
-    Best-effort; never raises (the caller is an RNS/LXMF callback thread)."""
-    if _inbox_path is None:
-        return
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return
-        try:
-            _inbox_conn.execute(
-                "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
-                (kind, json.dumps(payload), float(payload.get("t") or time.time())),
-            )
-            _inbox_conn.commit()
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: inbox append failed: {e}", RNS.LOG_ERROR)
-            return
-    # Coalesce the drain ping: a hub mesh floods ~1 announce/sec. Posting one
-    # ping per event made the app drain every second. Posts `_DARWIN_EVENTS` (not
-    # `newMessage`), so it wakes the IPC drain (path table → Network screen)
-    # WITHOUT reloading the Chats list. Inbound messages post their own
-    # `newMessage` ping directly (immediate), so a real message never waits.
-    #
-    # Voice link events (link_state / link_packet / link_identified) bypass the
-    # coalesce and post an IMMEDIATE ping: the 1.2s trailing-edge window would
-    # batch a full second of inbound audio into one drain, producing an
-    # unusable echo. The app's drain is itself burst-coalesced, so the per-frame
-    # pings collapse into one in-flight drain + a trailing re-drain.
-    if kind in ("link_state", "link_packet", "link_identified"):
-        _post_link_events_ping()
-    else:
-        _coalesced_events_ping()
-
-
-# ── Announce event coalescing (NE write budget) ──────────────────────────────
-#
-# A hub-connected leaf receives ~1 announce/s. `_publish_durable` appends one row
-# with its own WAL commit per event; a suspended app then lets those rows pile up
-# (20k+ over a night) and every checkpoint rewrites the grown b-tree. Measured
-# against the real functions: 12.5 kB written per announce, versus ~0.4 kB for a
-# batched row. The NE's disk counter (its own rusage) read 2136 MB over 12 h,
-# about 4x iOS' ~1 GB/day disk-writes budget.
-#
-# So announces are coalesced, batched and bounded:
-#   * one entry per destination (the Network tab only ever shows the newest
-#     announce for a destination, and the app dedups by destination+time anyway),
-#   * ONE transaction per _ANNOUNCE_FLUSH_INTERVAL instead of one per announce,
-#   * at most _ANNOUNCE_ROWS_MAX rows retained, so a suspended app cannot grow
-#     the store without bound (the RNS path table remains the source of truth).
-_ANNOUNCE_FLUSH_INTERVAL = 10.0   # seconds between batched announce commits
-_ANNOUNCE_FLUSH_MAX = 512         # buffered destinations that force an early flush
-_ANNOUNCE_ROWS_MAX = 1024         # announce rows retained in `ne_inbox`
-# Backstop for every OTHER kind (delivery / state / link_*): those are drained by
-# the app, but a long suspension must not grow the store without bound. Sized well
-# above the announce cap so ordinary announce volume never evicts an unread event.
-_INBOX_ROWS_MAX = 8192
-_announce_buf: "dict[str, dict]" = {}
-_announce_buf_lock = threading.Lock()
-_announce_last_flush = 0.0
-_announce_flusher_started = False
+    _inbox_store.publish(kind, payload)
 
 
 def _queue_announce(payload: dict) -> None:
-    """Buffer one announce event, flushing coalesced rows when due.
-
-    Called from RNS' announce-handler threads (one per announce), so it must stay
-    cheap: the JSON encoding and the SQLite work happen in `_append_announces`,
-    outside this lock. Never raises."""
-    global _announce_last_flush
-    try:
-        key = payload.get("dest_hash") or ""
-        batch = None
-        with _announce_buf_lock:
-            _announce_buf[key] = payload
-            due = (
-                len(_announce_buf) >= _ANNOUNCE_FLUSH_MAX
-                or time.time() - _announce_last_flush >= _ANNOUNCE_FLUSH_INTERVAL
-            )
-            if due:
-                _announce_last_flush = time.time()
-                batch = list(_announce_buf.values())
-                _announce_buf.clear()
-        # Arm the trailing flush OUTSIDE the buffer lock: it takes the same
-        # lock, and a plain Lock is not reentrant - arming while holding it
-        # wedged the announce-handler thread and stalled every announce.
-        if batch is None:
-            _ensure_announce_flusher()
-            return
-        _append_announces(batch)
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: announce queue failed: {e}", RNS.LOG_ERROR)
-
-
-def _ensure_announce_flusher() -> None:
-    """Start the single trailing-flush timer thread (once). Without it, the tail
-    announce of a burst would sit in the buffer until the NEXT announce arrives."""
-    global _announce_flusher_started
-    with _announce_buf_lock:
-        if _announce_flusher_started:
-            return
-        _announce_flusher_started = True
-    threading.Thread(
-        target=_announce_flusher_loop, name="announce-flush", daemon=True
-    ).start()
-
-
-def _announce_flusher_loop() -> None:
-    """Flush the buffered announce batch once its window has elapsed.
-
-    1 s tick only; the batch itself is at most _ANNOUNCE_FLUSH_MAX destinations,
-    so this never competes with delivery work."""
-    while True:
-        try:
-            time.sleep(1.0)
-            if _announce_buf and (
-                time.time() - _announce_last_flush >= _ANNOUNCE_FLUSH_INTERVAL
-            ):
-                _flush_announces()
-        except Exception:  # noqa: BLE001
-            pass
+    _inbox_store.queue_announce(payload)
 
 
 def _flush_announces() -> None:
-    """Flush any buffered announces. Called on stop() so a clean teardown does not
-    drop the newest announce batch."""
-    global _announce_last_flush
-    with _announce_buf_lock:
-        if not _announce_buf:
-            return
-        _announce_last_flush = time.time()
-        batch = list(_announce_buf.values())
-        _announce_buf.clear()
-    _append_announces(batch)
-
-
-def _append_announces(batch: "list[dict]") -> None:
-    """Append a batch of announce events in one transaction, then bound retention."""
-    if _inbox_path is None or not batch:
-        return
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return
-        try:
-            _inbox_conn.executemany(
-                "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
-                [
-                    ("announce", json.dumps(p), float(p.get("t") or time.time()))
-                    for p in batch
-                ],
-            )
-            # Bound retention in the SAME transaction: no extra commit, no extra
-            # WAL frame. A NULL subquery (fewer rows than the cap) deletes nothing,
-            # because `seq <= NULL` is NULL.
-            #
-            # The announce cap is kind-scoped on BOTH sides. With the outer
-            # predicate left as `seq <= <announce cutoff>` over every row, a busy
-            # mesh (1024 announces ~ 18 min at hub rates) deleted unread
-            # delivery / state / link events the app had not drained yet, so a
-            # delivery update that arrived during a suspend could vanish before
-            # the app ever saw it.
-            _inbox_conn.execute(
-                "DELETE FROM ne_inbox WHERE kind = 'announce' AND seq <= ("
-                " SELECT seq FROM ne_inbox WHERE kind = 'announce'"
-                " ORDER BY seq DESC LIMIT 1 OFFSET ?)",
-                (_ANNOUNCE_ROWS_MAX,),
-            )
-            # Disk backstop across all kinds, oldest first.
-            _inbox_conn.execute(
-                "DELETE FROM ne_inbox WHERE seq <= ("
-                " SELECT seq FROM ne_inbox ORDER BY seq DESC LIMIT 1 OFFSET ?)",
-                (_INBOX_ROWS_MAX,),
-            )
-            _inbox_conn.commit()
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: inbox append failed: {e}", RNS.LOG_ERROR)
-            return
-    # One ping per batch (still trailing-edge coalesced inside).
-    _coalesced_events_ping()
-
-
-# Bound both Python objects and the JSON copied/decoded across the NE/app seam.
-_INBOX_BATCH_ROWS = 128
-_INBOX_BATCH_BYTES = 256 * 1024
-
-
-def _quarantine_inbox_event(seq: int, reason: str) -> dict:
-    """Preserve an unreadable/oversized row on disk, without loading its payload.
-
-    Return a small cursor-bearing marker. Normal ack removes the inbox copy;
-    the original remains in ne_inbox_quarantine for recovery/inspection.
-    """
-    _inbox_conn.execute(
-        "CREATE TABLE IF NOT EXISTS ne_inbox_quarantine ("
-        "seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, "
-        "reason TEXT NOT NULL)"
-    )
-    # Even INSERT ... SELECT payload (and some zeroblob layouts) can
-    # allocate the whole row. Keep small records in the existing schema.
-    # Oversized rows have an empty payload and ordered, lossless byte chunks.
-    with _inbox_conn:
-        if not _inbox_conn.execute(
-            "SELECT 1 FROM ne_inbox_quarantine WHERE seq=?", (seq,)
-        ).fetchone():
-            with _inbox_conn.blobopen("ne_inbox", "payload", seq, readonly=True) as src:
-                oversized = len(src) > _INBOX_BATCH_BYTES
-                _inbox_conn.execute(
-                    "INSERT INTO ne_inbox_quarantine(seq,kind,payload,reason) "
-                    "SELECT seq,kind,?,? FROM ne_inbox WHERE seq=?",
-                    ("" if oversized else src.read().decode("utf-8", "replace"), reason, seq),
-                )
-                if oversized:
-                    _inbox_conn.execute(
-                        "CREATE TABLE IF NOT EXISTS ne_inbox_quarantine_chunks ("
-                        "seq INTEGER, offset INTEGER, bytes BLOB NOT NULL, "
-                        "PRIMARY KEY(seq, offset)) WITHOUT ROWID"
-                    )
-                    while chunk := src.read(64 * 1024):
-                        _inbox_conn.execute(
-                            "INSERT INTO ne_inbox_quarantine_chunks VALUES(?,?,?)",
-                            (seq, src.tell() - len(chunk), chunk),
-                        )
-    RNS.log(f"rns_bridge: inbox row {seq} quarantined: {reason}", RNS.LOG_WARNING)
-    return {"kind": "inbox_error", "t": 0, "seq": seq, "reason": reason}
+    _inbox_store.flush()
 
 
 def drain_inbox() -> list:
-    """Read an ordered, bounded page WITHOUT advancing the durable cursor.
-
-    The app acknowledges the highest seq after yielding the page, then requests
-    another page until empty. Lost replies and app death leave rows replayable.
-    Count default json.dumps wire bytes, including ASCII escaping, array brackets
-    and separators. Inspect sizes in SQLite before fetching payloads so a single
-    oversized row cannot recreate the startup memory spike. Poison rows are
-    preserved in quarantine and represented by small ackable error markers.
-    """
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return []
-        try:
-            rows = _inbox_conn.execute(
-                "SELECT seq FROM ne_inbox "
-                "ORDER BY seq ASC LIMIT ?", (_INBOX_BATCH_ROWS,)
-            ).fetchall()
-            out = []
-            wire_bytes = 2  # JSON array brackets
-            for (seq,) in rows:
-                # blobopen works on TEXT, measures bytes without a CAST and
-                # does not require a particular iOS SQLite octet_length build.
-                with _inbox_conn.blobopen("ne_inbox", "payload", seq, readonly=True) as blob:
-                    payload = blob.read() if len(blob) <= _INBOX_BATCH_BYTES else None
-                if payload is None:
-                    event = _quarantine_inbox_event(seq, "payload exceeds replay byte limit")
-                else:
-                    try:
-                        event = json.loads(payload)
-                        if not isinstance(event, dict):
-                            raise ValueError("event must be an object")
-                        event["seq"] = seq
-                    except (ValueError, TypeError, RecursionError):
-                        event = _quarantine_inbox_event(seq, "invalid event JSON")
-                try:
-                    event_bytes = len(json.dumps(event, allow_nan=False).encode("utf-8"))
-                except (ValueError, TypeError, RecursionError):
-                    event = _quarantine_inbox_event(seq, "event cannot be encoded")
-                    event_bytes = len(json.dumps(event, allow_nan=False).encode("utf-8"))
-                if event_bytes + 2 > _INBOX_BATCH_BYTES:
-                    event = _quarantine_inbox_event(seq, "encoded event exceeds replay byte limit")
-                    event_bytes = len(json.dumps(event, allow_nan=False).encode("utf-8"))
-                added_bytes = event_bytes + (2 if out else 0)
-                if wire_bytes + added_bytes > _INBOX_BATCH_BYTES:
-                    break
-                out.append(event)
-                wire_bytes += added_bytes
-            return out
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: inbox drain failed: {e}", RNS.LOG_ERROR)
-            return []
+    return _inbox_store.drain()
 
 
 def ack_inbox(max_seq: int) -> bool:
-    """Advance the inbox cursor; return True only after a successful commit.
-
-    Called by the app over IPC AFTER it has processed a drained batch (the
-    highest `_seq` in that batch is the cursor). Rows above the cursor - i.e.
-    events appended after the drain or a later batch not yet acked - are left
-    intact. Idempotent and safe below the floor (re-acking an already-deleted
-    cursor deletes nothing). Contract §5: durable changes advance by explicit
-    ack/cursor, not by a destructive read."""
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return False
-        try:
-            _inbox_conn.execute(
-                "DELETE FROM ne_inbox WHERE seq <= ?", (int(max_seq),)
-            )
-            _inbox_conn.commit()
-            return True
-        except Exception as e:  # noqa: BLE001
-            _inbox_conn.rollback()
-            RNS.log(f"rns_bridge: inbox ack failed: {e}", RNS.LOG_ERROR)
-            return False
+    return _inbox_store.ack(max_seq)
 
 
 # ── Shared GRDB message store (NE → app, background hosting) ──
@@ -1056,7 +627,7 @@ def ack_inbox(max_seq: int) -> bool:
 # GRDB pool reads it fine.
 _grdb_path: str | None = None
 _grdb_conn: "sqlite3.Connection | None" = None
-# The path the live GRDB connection is bound to. Mirrors `_inbox_bound_path`:
+# The path the live GRDB connection is bound to. Mirrors the inbox store's bound path:
 # an in-NE identity switch re-points `_grdb_path`, and `_open_grdb` re-binds the
 # connection so the new identity's inbound is not written into the old
 # identity's message store.

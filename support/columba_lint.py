@@ -9,7 +9,8 @@ narrow:
 
 * NE file/database rules apply to extension/host sources and to shared sources
   that are actually members of the extension target. Python NE checks are
-  limited to node/inbox/wire/outbox functions in ``app/rns_bridge.py``.
+  limited to node/inbox/wire/outbox functions in the bridge and its durable
+  inbound-persistence module.
 * Payload hex rules ignore hashes, identities, random IDs, and other metadata.
 * Main-actor checking covers direct main-queue synchronous hops. The Xcode
   concurrency-warning gate remains responsible for compiler-detected actor
@@ -37,7 +38,7 @@ NE_SWIFT_DIRECTORIES = (
     "Sources/ColumbaNode",
 )
 NE_SHARED_DIRECTORY = "Sources/Shared"
-NE_PYTHON_FILE = "app/rns_bridge.py"
+NE_PYTHON_FILES = ("app/rns_bridge.py", "app/inbound_persistence.py")
 NE_PYTHON_FUNCTION = re.compile(
     r"(?:^|_)(?:ne|inbox|wire|outbox|durable|ingress|announce|drain|persist|send|receive)(?:_|$)",
     re.IGNORECASE,
@@ -819,7 +820,7 @@ def columba_findings(root: Path = ROOT) -> list[dict]:
         relative = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8")
         python_sources.append((relative, text))
-        findings.extend(analyze_python(relative, text, ne=relative == NE_PYTHON_FILE))
+        findings.extend(analyze_python(relative, text, ne=relative in NE_PYTHON_FILES))
     findings.extend(duplicate_persisted_constant_findings(python_sources, swift_sources))
     return _deduplicate(findings)
 

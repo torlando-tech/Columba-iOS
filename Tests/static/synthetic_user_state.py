@@ -76,8 +76,11 @@ INGRESS_RETRY_FUNCTIONS = [
 
 INBOX_FUNCTIONS = [
     "_set_inbox_path",
-    "_open_inbox",
     "_publish_durable",
+    "_queue_announce",
+    "_flush_announces",
+    "drain_inbox",
+    "ack_inbox",
     "_put",
 ]
 
@@ -411,19 +414,18 @@ def load_bridge_namespace(*, inbox: bool = False) -> dict:
         "_ingress_retry_lock": threading.Lock(),
         "_retrying_ingress": False,
         "_ingress_retry_generation": 0,
-        "_inbox_path": None,
-        "_inbox_conn": None,
-        "_inbox_bound_path": None,
-        "_inbox_lock": threading.Lock(),
         "_durable_mode": False,
-        "_coalesced_events_ping": lambda: None,
-        "_post_link_events_ping": lambda: None,
         "_post_darwin": lambda *args: None,
         "_DARWIN_NEW_MESSAGE": "synthetic.newMessage",
         "_DARWIN_INBOUND_BANNER": "synthetic.inboundBanner",
     }
     module = ast.Module(body=extract_bridge(names), type_ignores=[])
     exec(compile(module, str(BRIDGE_PATH), "exec"), namespace)
+    if inbox:
+        from app.inbound_persistence import InboxStore
+        namespace["_inbox_store"] = InboxStore(
+            post=namespace["_post_darwin"], log=lambda message, level: None
+        )
     return namespace
 
 
