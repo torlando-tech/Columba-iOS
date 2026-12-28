@@ -119,11 +119,13 @@
 		0E6A8465FF6C5B9B7A33CED6 /* PythonNodeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEC3 /* PythonNodeEngine.swift */; };
 		0FF6A5C5596A39C092AADA29 /* MigrationRoundTripTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 853F1E1C2B6E5305277FCB2A /* MigrationRoundTripTests.swift */; };
 		1027119B1EDC6326736A6725 /* MigrationCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05C /* MigrationCrypto.swift */; };
+		11DE1FB6043D54C11BAC203B /* AppGroupConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84EB31D793C3E8FE77BE9423 /* AppGroupConstants.swift */; };
 		125C38CAE183447A16978DC0 /* KeyStampHostSeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = 172724CF41981E2BDF26319A /* KeyStampHostSeam.swift */; };
 		13996E384743CB78FFF943CB /* DeviceDiscoveryStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = F055 /* DeviceDiscoveryStep.swift */; };
 		13E53B616ECF4F94287A7A40 /* WelcomePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04D /* WelcomePage.swift */; };
 		13F299C3C99F5D86B797FA11 /* SwiftBLEBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 5BE4B79EB452909EE61ACE6C /* SwiftBLEBridge */; };
 		14AA810A05112D118B8A2895 /* Codec2RawFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = V0CB0 /* Codec2RawFile.swift */; };
+		15A1EC9C2A941BB22B9B451B /* AppGroupConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84EB31D793C3E8FE77BE9423 /* AppGroupConstants.swift */; };
 		167B1C2588F79BA150D41CA1 /* BackgroundVPNExplainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E85BA5BB165924E702EB877C /* BackgroundVPNExplainer.swift */; };
 		169D078B94A8AAFC67CA9E54 /* RNodeWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F054 /* RNodeWizardView.swift */; };
 		16EA4E62DF1465A54A8FB1C2 /* OfflineMapManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F061 /* OfflineMapManager.swift */; platformFilter = ios; };
@@ -150,6 +152,7 @@
 		2752C81C37B1915D44ACB3FD /* LXSTSwift in Frameworks */ = {isa = PBXBuildFile; productRef = A49337EFC55C10979AEB702B /* LXSTSwift */; };
 		29A497AEA0ADAD19DFE63C93 /* SentIdStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = SIDSF /* SentIdStore.swift */; };
 		2A2C6DF1AB084EC4214ED7D0 /* KeyStampSeamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 594BCC31D253599859B2A975 /* KeyStampSeamTests.swift */; };
+		2A69778690FA6D4CF9E74410 /* AppGroupConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84EB31D793C3E8FE77BE9423 /* AppGroupConstants.swift */; };
 		2AC6A6F858713E4065636C14 /* BLEDriverSeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBDS /* BLEDriverSeam.swift */; };
 		2B33FF1D4E6E5FA5042E5FBF /* ProfileIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = F037 /* ProfileIcon.swift */; };
 		2B3A3E3FB59D1E22B424E109 /* AudioRingBufferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE307E24C72DBA41D76C9A6C /* AudioRingBufferTests.swift */; };
@@ -394,6 +397,7 @@
 		C679EE911003D41013541924 /* NEDiskCensus.swift in Sources */ = {isa = PBXBuildFile; fileRef = NDCF /* NEDiskCensus.swift */; };
 		C6A01CD94D215073DFB53120 /* CodecSelectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7529BF99835005DE07E1B65F /* CodecSelectionSheet.swift */; };
 		C74074E22F732F73FC64EDFE /* MessageDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F073 /* MessageDetailView.swift */; };
+		C803F83E8110D18CFB9A9C5B /* AppGroupConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84EB31D793C3E8FE77BE9423 /* AppGroupConstants.swift */; };
 		C804A7375525FCF6654C7167 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = C01110CA1100000000000001 /* Localizable.xcstrings */; };
 		C90443A6547C5A6184602662 /* NodeProcessLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD8EE59606022D596DB534DB /* NodeProcessLease.swift */; };
 		CAFFFAFCBE4E1EBA3B671EF9 /* Python.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3BEE6E339CC852C9BA8C5D75 /* Python.xcframework */; };
@@ -644,6 +648,7 @@
 		7529BF99835005DE07E1B65F /* CodecSelectionSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Call/CodecSelectionSheet.swift; sourceTree = SOURCE_ROOT; };
 		7CE6E7F6812429F902DB95E7 /* NodePythonBundleLayout.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NodePythonBundleLayout.swift; path = Sources/RNSHost/NodePythonBundleLayout.swift; sourceTree = SOURCE_ROOT; };
 		8080510781074E76A587DA31 /* TunnelTeardownTimeoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = TunnelTeardownTimeoutTests.swift; path = Tests/ColumbaAppTests/TunnelTeardownTimeoutTests.swift; sourceTree = SOURCE_ROOT; };
+		84EB31D793C3E8FE77BE9423 /* AppGroupConstants.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AppGroupConstants.swift; path = Sources/Shared/AppGroupConstants.swift; sourceTree = SOURCE_ROOT; };
 		853F1E1C2B6E5305277FCB2A /* MigrationRoundTripTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/MigrationRoundTripTests.swift; sourceTree = SOURCE_ROOT; };
 		86E428836698BA8A8973A92F /* CallManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Services/CallManager.swift; sourceTree = SOURCE_ROOT; };
 		894C730FEB9AE4CDB4B949F8 /* BackgroundDeliveryPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaApp/Views/Onboarding/BackgroundDeliveryPage.swift; sourceTree = SOURCE_ROOT; };
@@ -859,7 +864,7 @@
 		RFT001 /* RuntimeFlavorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/RuntimeFlavorTests.swift; sourceTree = SOURCE_ROOT; };
 		RMLT001 /* RuntimeActivityMonitorLeaseTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/RuntimeActivityMonitorLeaseTests.swift; sourceTree = SOURCE_ROOT; };
 		RQP01 /* ReplyQuoteParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/ReplyQuoteParityTests.swift; sourceTree = SOURCE_ROOT; };
-		SETF001 /* Settings.bundle */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
+		SETF001 /* Settings.bundle */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.plug-in; path = Settings.bundle; sourceTree = "<group>"; };
 		SIDSF /* SentIdStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Shared/SentIdStore.swift; sourceTree = SOURCE_ROOT; };
 		SYNDF0001 /* SyntheticUserStateFailureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/SyntheticUserStateFailureTests.swift; sourceTree = SOURCE_ROOT; };
 		TMP001 /* ThemeManagerPersistenceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/ThemeManagerPersistenceTests.swift; sourceTree = SOURCE_ROOT; };
@@ -1417,6 +1422,7 @@
 				A5716A12800CCDCFF9D903FB /* OutboxEntry.swift */,
 				7CE6E7F6812429F902DB95E7 /* NodePythonBundleLayout.swift */,
 				172724CF41981E2BDF26319A /* KeyStampHostSeam.swift */,
+				84EB31D793C3E8FE77BE9423 /* AppGroupConstants.swift */,
 				FE01 /* PacketTunnelProvider.swift */,
 				NDDI /* NERNodeDiagLogShim.swift */,
 				AB56A9C5F062142B6EF61DA2 /* PeerLocationRemovalTests.swift */,
@@ -1994,6 +2000,7 @@
 				63D5AD84D9A889C99976C78F /* OutboxEntry.swift in Sources */,
 				C57713BEFC2DA928D554ADFA /* NodePythonBundleLayout.swift in Sources */,
 				89653F458EEAE592FDF7B94C /* KeyStampHostSeam.swift in Sources */,
+				2A69778690FA6D4CF9E74410 /* AppGroupConstants.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2029,6 +2036,7 @@
 				CB517262B7ADAEB1F9EF2036 /* OutboxEntry.swift in Sources */,
 				559370B6AEF59EAC179302D7 /* NodePythonBundleLayout.swift in Sources */,
 				125C38CAE183447A16978DC0 /* KeyStampHostSeam.swift in Sources */,
+				15A1EC9C2A941BB22B9B451B /* AppGroupConstants.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2064,6 +2072,7 @@
 				4A79CB63588515E1BED1D0DB /* OutboxEntry.swift in Sources */,
 				B022C08EB951C1B8020202B5 /* NodePythonBundleLayout.swift in Sources */,
 				B66E485DA7E02423709E1E61 /* KeyStampHostSeam.swift in Sources */,
+				C803F83E8110D18CFB9A9C5B /* AppGroupConstants.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2259,6 +2268,7 @@
 				DA188CC9E79F6E5D5446F191 /* OutboxEntry.swift in Sources */,
 				E87EBCD3911AFA3690877E7B /* NodePythonBundleLayout.swift in Sources */,
 				1A49EAB62746CF02BF32BCD6 /* KeyStampHostSeam.swift in Sources */,
+				11DE1FB6043D54C11BAC203B /* AppGroupConstants.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

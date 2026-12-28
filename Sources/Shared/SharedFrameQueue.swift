@@ -31,19 +31,6 @@
 
 import Foundation
 
-/// App Group identifier shared between the main app and the Network Extension.
-/// Defined here because `Sources/Shared` is compiled into both targets.
-/// App Group and keychain suffix are selected per target at compile time.
-/// The startup-memory targets define COLUMBA_STARTUP_MEMORY_TEST so they cannot
-/// accidentally use production containers.
-#if COLUMBA_STARTUP_MEMORY_TEST
-public let appGroupIdentifier = "group.network.columba.Columba.startup-memory"
-public let sharedKeychainGroupSuffix = "network.columba.Columba.startup-memory.shared"
-#else
-public let appGroupIdentifier = "group.network.columba.Columba"
-public let sharedKeychainGroupSuffix = "network.columba.Columba.shared"
-#endif
-
 /// Identifiers shared between the Columba app target and the
 /// `ColumbaNetworkExtension` so both refer to the same notification
 /// names / UserDefaults keys without duplicating string literals.

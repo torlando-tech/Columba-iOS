@@ -57,7 +57,7 @@ project.files.each do |ref|
   ref.name = File.basename(path)
   ref.source_tree = 'SOURCE_ROOT'
 end
-shared_paths = Dir.glob('Sources/RNSHost/*.swift') + ['Sources/Shared/NodeHostingMode.swift', 'Sources/Shared/NodeStateMigration.swift', 'Sources/Shared/OutboxEntry.swift']
+shared_paths = Dir.glob('Sources/RNSHost/*.swift') + ['Sources/Shared/AppGroupConstants.swift', 'Sources/Shared/NodeHostingMode.swift', 'Sources/Shared/NodeStateMigration.swift', 'Sources/Shared/OutboxEntry.swift']
 shared_paths.each do |path|
   ref = project.files.find { |f| f.real_path.to_s == File.join(project.project_dir.to_s, path) } || project.main_group.new_file(path)
   add_source(app, ref)
