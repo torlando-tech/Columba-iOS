@@ -363,8 +363,6 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "_grdb_conn": None,
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
-            "_ingress_retry_lock": threading.Lock(),
-            "_retrying_ingress": False,
             "_NE_WIRE_MARKER_PREFIX": b"NE-WIRE-V1:",
             "_NE_WIRE_DIRECTORY_NAME": "ne-wire",
             "_local_info": lambda: {},
@@ -525,8 +523,6 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
             "_GRDB_STATE_DELIVERED": 0x08,
-            "_ingress_retry_lock": threading.Lock(),
-            "_retrying_ingress": False,
         }
         return load_bridge(ns)
 
@@ -608,6 +604,53 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         ns["_retry_pending_ingress"]()
         self.assertEqual(1, self._grdb_message_count(store),
                          "a retried message must be projected exactly once (idempotent)")
+
+    def test_retry_identity_switch_aborts_without_cross_identity_write(self):
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+        ns["_set_grdb_store"](str(a))
+
+        first = self._msg(content=b"first")
+        first.hash = b"\x11" * 32
+        second = self._msg(content=b"second")
+        second.hash = b"\x22" * 32
+        self._store_artifact_directly(ns, first)
+        self._store_artifact_directly(ns, second)
+
+        original_write = ns["_write_inbound_to_grdb_impl"]
+        writes = 0
+
+        def switch_after_first(message, **kwargs):
+            nonlocal writes
+            result = original_write(message, **kwargs)
+            writes += 1
+            if writes == 1:
+                ns["_set_grdb_store"](str(b))
+            return result
+
+        ns["_write_inbound_to_grdb_impl"] = switch_after_first
+        ns["_retry_pending_ingress"]()
+
+        with sqlite3.connect(str(a)) as conn:
+            a_ids = {row[0] for row in conn.execute("SELECT message_id FROM messages")}
+        with sqlite3.connect(str(b)) as conn:
+            b_ids = {row[0] for row in conn.execute("SELECT message_id FROM messages")}
+        self.assertEqual({first.hash}, a_ids)
+        self.assertEqual(set(), b_ids, "identity B must not receive A's retry pass")
+
+        queue = a_dir / "ingress-retry.jsonl"
+        retained = [json.loads(line) for line in queue.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(
+            {first.hash.hex(), second.hash.hex()},
+            {record["message_id_hex"] for record in retained},
+            "an aborted pass must retain every retry record",
+        )
 
     def test_single_legacy_wire_stays_bounded_through_retry(self):
         ns = self._build()
@@ -822,9 +865,9 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         real_impl = ns["_write_inbound_to_grdb_impl"]
         appended = False
 
-        def wrapper(message):
+        def wrapper(message, **kwargs):
             nonlocal appended
-            ok = real_impl(message)
+            ok = real_impl(message, **kwargs)
             if not appended:
                 appended = True
                 with open(queue_path, "a", encoding="utf-8") as fh:

@@ -16,6 +16,7 @@ sole signal for typing peers vs relays vs audio vs sites.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import gc
 import hashlib
 import json
@@ -35,9 +36,23 @@ from typing import Any
 if __package__:
     from . import heap_sampler
     from .inbound_persistence import EVENTS_NOTIFICATION, InboxStore
+    from .ingress_retry import (
+        IngressRetryStore,
+        RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
+        RetryOwnershipChanged,
+        retry_line as _retry_line,
+        retry_lines as _retry_lines,
+    )
 else:
     import heap_sampler
     from inbound_persistence import EVENTS_NOTIFICATION, InboxStore
+    from ingress_retry import (
+        IngressRetryStore,
+        RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
+        RetryOwnershipChanged,
+        retry_line as _retry_line,
+        retry_lines as _retry_lines,
+    )
 
 import importlib
 import platform as _platform
@@ -734,26 +749,56 @@ def _open_grdb() -> None:
 # `drain_inbox` never touches it), and the projection is idempotent (the message
 # row is INSERT OR REPLACE by message_id), so a retried message is not
 # double-inserted.
-_ingress_retry_lock = threading.Lock()
-# True while `_retry_pending_ingress` is projecting retained artifacts, so the
-# per-artifact `_write_inbound_to_grdb` call does not re-enter the retry (or
-# re-store a just-failed artifact as a new one).
-_retrying_ingress = False
 # Bumped on start()/stop() so a running ingress-retry loop (P1 #9) detects a
 # (re)start / teardown and stops itself. Mirrors `_announce_generation`.
 _ingress_retry_generation = 0
 
 
+def _ingress_retry_log(text: str, level: str) -> None:
+    if RNS is not None:
+        RNS.log(text, getattr(RNS, level, 0))
+
+
+def _project_ingress_retry(
+    fields: dict, database_path: str | None = None, generation: int | None = None
+) -> bool:
+    if database_path is not None:
+        with _grdb_lock:
+            if _grdb_path != database_path or _ingress_retry_generation != generation:
+                raise RetryOwnershipChanged
+    if fields.get("packed_file"):
+        _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
+    return _write_inbound_to_grdb_impl(
+        _reconstruct_ingress_message(fields),
+        database_path=database_path,
+        generation=generation,
+    )
+
+
+def _ingress_retry_projected(fields: dict) -> None:
+    _delete_ingress_retry_sidecar(fields)
+
+
+def _ingress_retry_append_failed(fields: dict) -> None:
+    _delete_retained_wire(fields)
+
+
+_ingress_retry_store = IngressRetryStore(
+    project=_project_ingress_retry,
+    on_projected=_ingress_retry_projected,
+    on_append_error=_ingress_retry_append_failed,
+    log=_ingress_retry_log,
+)
+
+
+def _sync_ingress_retry_store() -> IngressRetryStore:
+    _ingress_retry_store.set_path(_grdb_path)
+    return _ingress_retry_store
+
+
 def _has_pending_ingress() -> bool:
     """True when the NE-owned ingress-retry file exists and is non-empty."""
-    path = _ingress_retry_path()
-    if path is None:
-        return False
-    try:
-        with _ingress_retry_lock:
-            return os.path.isfile(path) and os.path.getsize(path) > 0
-    except Exception:  # noqa: BLE001
-        return False
+    return _sync_ingress_retry_store().has_pending()
 
 
 def _ingress_retry_loop(generation: int) -> None:
@@ -795,15 +840,7 @@ def _ingress_retry_loop(generation: int) -> None:
 def _ingress_retry_path() -> str | None:
     """The durable NE-owned artifact file, next to the GRDB store. None when the
     store path is unset (in-process backend, where inbound uses the legacy path)."""
-    if _grdb_path is None:
-        return None
-    try:
-        directory = os.path.dirname(_grdb_path)
-        if not directory:
-            return None
-        return os.path.join(directory, "ingress-retry.jsonl")
-    except Exception:  # noqa: BLE001
-        return None
+    return _sync_ingress_retry_store().path
 
 
 # Retained wires at or below this size stay inline as hex in the JSONL
@@ -1173,7 +1210,7 @@ def _delete_retained_wire(fields: dict) -> None:
     filename = os.path.basename(str(filename))
     # Durable wire files share `<message_id>.lxmf` across duplicate retries;
     # never delete one that an earlier retained artifact still references.
-    with _ingress_retry_lock:
+    with _ingress_retry_store.lock:
         if _wire_file_is_referenced(filename):
             return
         path = _ne_wire_path(filename)
@@ -1209,23 +1246,6 @@ def _cleanup_resource_staging(config_dir: str) -> None:
             RNS.log(f"rns_bridge: removed {removed} orphaned resource staging file(s)", RNS.LOG_DEBUG)
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: resource staging cleanup failed: {e}", RNS.LOG_WARNING)
-
-
-# Above the normal 128 KiB inline hex maximum, with room for metadata.
-# A failed conversion must never fall back to an unbounded read on retry.
-_RETRY_LINE_LIMIT = 512 * 1024
-
-
-def _retry_line(src):
-    line = src.readline(_RETRY_LINE_LIMIT + 1)
-    if len(line) > _RETRY_LINE_LIMIT:
-        raise ValueError("oversized ingress retry record needs migration")
-    return line
-
-
-def _retry_lines(src):
-    while line := _retry_line(src):
-        yield line
 
 
 def _extract_legacy_wire(src, first: bytes, directory: str, staged: list) -> bytes:
@@ -1352,14 +1372,13 @@ def _cleanup_ingress_retry_store() -> None:
     oversized retained queue cannot blow the NE's memory limit during startup.
     Best-effort; never raises.
     """
-    global _retrying_ingress
-    if _grdb_path is None or _retrying_ingress:
+    if _grdb_path is None or _ingress_retry_store.retrying:
         return
     path = _ingress_retry_path()
     if path is None:
         return
     try:
-        with _ingress_retry_lock:
+        with _ingress_retry_store.lock:
             # On upgrade there may be years of inline messages and no
             # sidecars at all. Queue reconciliation still runs in that case.
             wire_dir = _ne_wire_directory()
@@ -1577,21 +1596,8 @@ def _ingress_retry_fields(message: Any) -> dict | None:
 
 
 def _store_ingress_retry_artifact(fields: dict) -> None:
-    """Append one retained inbound artifact to the durable JSONL file. Best-effort;
-    never raises (called from the LXMF delivery callback). Deletes the retained
-    wire if the JSONL append fails so an orphaned sidecar is not left behind."""
-    path = _ingress_retry_path()
-    if path is None:
-        _delete_retained_wire(fields)
-        return
-    try:
-        with _ingress_retry_lock:
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(fields) + "\n")
-        RNS.log(f"rns_bridge: inbound retained for ingress retry id={fields['message_id_hex'][:8]}", RNS.LOG_ERROR)
-    except Exception as e:  # noqa: BLE001
-        _delete_retained_wire(fields)
-        RNS.log(f"rns_bridge: ingress-retry store failed: {e}", RNS.LOG_ERROR)
+    """Append one retained inbound artifact to the durable JSONL file."""
+    _sync_ingress_retry_store().append(fields)
 
 
 def _reconstruct_ingress_message(fields: dict) -> Any:
@@ -1634,152 +1640,28 @@ def _reconstruct_ingress_message(fields: dict) -> Any:
     )
 
 
-def _retry_pending_ingress() -> int:
-    """Project retained inbound artifacts into the GRDB store now that it is
-    reachable. Idempotent (INSERT OR REPLACE by message_id). Returns the number
-    successfully projected. Best-effort; never raises.
+@contextmanager
+def _ingress_retry_rewrite_guard(database_path: str, generation: int):
+    """Hold the database lock while retaining or removing this pass's records."""
+    with _grdb_lock:
+        if _grdb_path != database_path or _ingress_retry_generation != generation:
+            raise RetryOwnershipChanged
+        yield
 
-    P1 #8: the rewrite is MERGE-AWARE. We snapshot the file size (under the lock)
-    and stream it line-by-line, projecting each record and hashing canonical
-    line keys instead of retaining payloads. When any snapshot record projected
-    or invalid line was dropped, we re-read the snapshot and append any line
-    added after `snapshot_end` (a delivery that FAILED during our pass and
-    appended while we held the flag). A naive "write only remaining" would drop
-    that just-appended failure and could also erase an artifact appended between
-    our read and rewrite. The union keeps new failures saved until they reach
-    the store, and drops only the ones that successfully projected. If nothing
-    projected or was dropped, the on-disk queue is left untouched."""
-    global _retrying_ingress
-    if _retrying_ingress:
+
+def _retry_pending_ingress() -> int:
+    """Project retained artifacts through the extracted retry store."""
+    with _grdb_lock:
+        database_path = _grdb_path
+        generation = _ingress_retry_generation
+    if database_path is None:
         return 0
-    path = _ingress_retry_path()
-    if path is None or not os.path.isfile(path):
-        return 0
-    try:
-        with _ingress_retry_lock:
-            if not os.path.isfile(path):
-                return 0
-            snapshot_end = os.path.getsize(path)
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: ingress-retry read failed: {e}", RNS.LOG_ERROR)
-        return 0
-    if snapshot_end <= 0:
-        return 0
-    # Canonical digest per line (json round-trip, sorted keys) so a line appended
-    # with the same content as one we read is deduped without retaining payload
-    # strings. Hashing bounds the dedupe sets' memory independently of wire size.
-    def _key(line: str) -> bytes:
-        try:
-            canonical = json.dumps(json.loads(line), sort_keys=True, separators=(",", ":"))
-        except Exception:  # noqa: BLE001
-            canonical = line
-        return hashlib.sha256(canonical.encode("utf-8")).digest()
-    _retrying_ingress = True
-    try:
-        projected = 0
-        snapshot_keys: set[bytes] = set()
-        drop_keys: set[bytes] = set()
-        dropped_invalid = False
-        completed: list[dict] = []
-        try:
-            with open(path, "rb") as src:
-                while src.tell() < snapshot_end:
-                    raw = _retry_line(src)
-                    if not raw:
-                        break
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        dropped_invalid = True
-                        continue
-                    key = _key(line)
-                    snapshot_keys.add(key)
-                    try:
-                        fields = json.loads(line)
-                    except Exception:  # noqa: BLE001
-                        dropped_invalid = True
-                        drop_keys.add(key)
-                        continue
-                    try:
-                        # A prior attempt may have moved the legacy wire before
-                        # its database write failed. Resolve the same validated
-                        # destination as startup cleanup, without rewriting the
-                        # durable record until the projection commits.
-                        if fields.get("packed_file"):
-                            _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
-                        projected_ok = _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields))
-                    except Exception:  # noqa: BLE001
-                        projected_ok = False
-                    if projected_ok:
-                        projected += 1
-                        drop_keys.add(key)
-                        # Keep only the sidecar descriptor; a full fields dict can
-                        # carry a payload-sized packed_hex string.
-                        if fields.get("packed_file"):
-                            completed.append({"packed_file": fields.get("packed_file")})
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: ingress-retry read failed: {e}", RNS.LOG_ERROR)
-            return 0
-        if projected == 0 and not dropped_invalid:
-            # Every snapshot record is still pending and no line was dropped;
-            # the queue on disk (including concurrent appends) is unchanged.
-            # Skipping the rewrite avoids repeated 32 MB temp-file churn every
-            # 5s for a queue whose store rejects all records.
-            return 0
-        failure_path = path + ".tmp-" + os.urandom(8).hex()
-        rewrite_ok = False
-        try:
-            with _ingress_retry_lock:
-                with open(path, "rb") as src, open(failure_path, "w", encoding="utf-8") as out_fh:
-                    # Stream the snapshot again to copy only retained failures.
-                    while src.tell() < snapshot_end:
-                        raw = _retry_line(src)
-                        if not raw:
-                            break
-                        line = raw.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        if _key(line) in drop_keys:
-                            continue
-                        out_fh.write(line + "\n")
-                    # Append any NEW line appended since the snapshot (a concurrent
-                    # delivery that failed while we were projecting). Duplicates of
-                    # snapshot lines are already accounted for and skipped.
-                    try:
-                        with open(path, "rb") as disk_fh:
-                            disk_fh.seek(snapshot_end)
-                            while True:
-                                raw = _retry_line(disk_fh)
-                                if not raw:
-                                    break
-                                line = raw.decode("utf-8", errors="replace").strip()
-                                if not line:
-                                    continue
-                                if _key(line) in snapshot_keys:
-                                    continue  # already accounted for in the snapshot
-                                out_fh.write(line + "\n")
-                    except Exception as e:  # noqa: BLE001
-                        raise RuntimeError("ingress retry tail unreadable") from e
-                    out_fh.flush()
-                    os.fsync(out_fh.fileno())
-                # Rewrite the queue atomically before deleting obsolete legacy
-                # sidecars: a crash mid-rewrite must not leave a queue record whose
-                # sidecar has already been removed, and a failed rewrite keeps the
-                # old queue (and sidecars) intact for the next retry pass.
-                os.replace(failure_path, path)
-            rewrite_ok = True
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: ingress-retry rewrite failed: {e}", RNS.LOG_ERROR)
-            try:
-                os.unlink(failure_path)
-            except Exception:  # noqa: BLE001
-                pass
-        if not rewrite_ok:
-            return projected
-        for fields in completed:
-            _delete_ingress_retry_sidecar(fields)
-        return projected
-    finally:
-        _retrying_ingress = False
+    return _ingress_retry_store.retry(
+        database_path=database_path,
+        generation=generation,
+        project_at=_project_ingress_retry,
+        rewrite_guard=_ingress_retry_rewrite_guard,
+    )
 
 
 def _grdb_is_known_sender(source_hash: bytes) -> bool:
@@ -1806,7 +1688,9 @@ def _grdb_is_known_sender(source_hash: bytes) -> bool:
         return True
 
 
-def _write_inbound_to_grdb_impl(message: Any) -> bool:
+def _write_inbound_to_grdb_impl(
+    message: Any, *, database_path: str | None = None, generation: int | None = None
+) -> bool:
     """Persist one inbound message to the shared GRDB store, mirroring
     `MessageRecord(from:)` + `updateConversationForMessage`. Returns True on
     success. Best-effort; never raises (called from the LXMF delivery callback).
@@ -1822,9 +1706,15 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     owned_file = None
     try:
         with _grdb_lock:
+            if database_path is not None and (
+                _grdb_path != database_path or _ingress_retry_generation != generation
+            ):
+                raise RetryOwnershipChanged
             _open_grdb()
             conn = _grdb_conn
-            if conn is None:
+            if conn is None or (
+                database_path is not None and _grdb_bound_path != database_path
+            ):
                 return False
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
@@ -1997,6 +1887,8 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 raise
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
+    except RetryOwnershipChanged:
+        raise
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: grdb write failed: {e}", RNS.LOG_ERROR)
         return False
@@ -2011,12 +1903,11 @@ def _write_inbound_to_grdb(message: Any) -> bool:
     projects it into the store once the store is reachable again (P1 #4).
 
     P1 #8: a failing delivery is ALWAYS retained, including one that fails while
-    an ingress-retry pass is running (previously `and not _retrying_ingress`
-    suppressed the save, so a message that failed during the retry window was
-    dropped entirely). The retry pass's merge-aware rewrite (`_retry_pending_
-    ingress`) is safe against this: it re-reads the file after projecting and
-    keeps any line appended since its snapshot, so a just-appended failure is
-    picked up on the next pass rather than lost."""
+    an ingress-retry pass is running. A message that failed during the retry window
+    was previously dropped; retention is now unconditional. The retry pass's
+    merge-aware rewrite (`_retry_pending_ingress`) is safe against this: it re-reads
+    the file after projecting and keeps any line appended since its snapshot, so a
+    just-appended failure is picked up on the next pass rather than lost."""
     ok = _write_inbound_to_grdb_impl(message)
     if not ok:
         fields = _ingress_retry_fields(message)
