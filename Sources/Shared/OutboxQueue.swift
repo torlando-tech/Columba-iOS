@@ -412,13 +412,14 @@ public final class OutboxQueue: @unchecked Sendable {
                     header[3] = UInt8(length32 & 0xFF)
                     try out.write(contentsOf: header)
                     try out.write(contentsOf: payload)
+                    prefixStart = next
                 } else if output != nil {
                     // Copy the raw frame (header + payload) without decoding.
                     try copy(input, offset..<next, to: writer())
+                    prefixStart = next
                 }
-                // Advance past this frame so a later stamped entry never
-                // re-copies frames already written to the replacement.
-                prefixStart = next
+                // Frames skipped while no replacement exists keep prefixStart
+                // at their start, so the first stamped entry copies them.
                 offset = next
             }
             if stamped == 0 { return 0 }
