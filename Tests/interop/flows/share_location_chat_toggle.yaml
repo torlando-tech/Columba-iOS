@@ -12,9 +12,9 @@
 #     "Anonymous Peer" row in Contacts exists)
 #
 # Output:
-#   tests/interop/screenshots/loc-01-chat.png    — chat opened, toggle off
-#   tests/interop/screenshots/loc-02-sheet.png   — LocationShareSheet open
-#   tests/interop/screenshots/loc-03-after.png   — toggle on, sheet dismissed
+#   screenshots/loc-01-chat.png    — chat opened, toggle off
+#   screenshots/loc-02-sheet.png   — LocationShareSheet open
+#   screenshots/loc-03-after.png   — toggle on, sheet dismissed
 appId: network.columba.Columba
 env:
   PEER_DISPLAY: Anonymous Peer
