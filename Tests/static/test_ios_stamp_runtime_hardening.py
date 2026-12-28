@@ -5,15 +5,15 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import importlib.util
 from pathlib import Path
-import sys
 import types
 import unittest
 from unittest import mock
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+from Tests.static.bridge_test_support import load_bridge_module
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,17 +46,7 @@ def load_bridge():
     )
     rns.Reticulum = type("Reticulum", (), {})
     lxmf = types.ModuleType("LXMF")
-    name = f"rns_bridge_stamp_test_{id(rns)}"
-    spec = importlib.util.spec_from_file_location(name, BRIDGE)
-    module = importlib.util.module_from_spec(spec)
-    old_stdout = sys.stdout
-    try:
-        with mock.patch.dict(sys.modules, {"RNS": rns, "LXMF": lxmf}):
-            assert spec.loader is not None
-            spec.loader.exec_module(module)
-    finally:
-        sys.stdout = old_stdout
-    return module
+    return load_bridge_module({"RNS": rns, "LXMF": lxmf})
 
 
 class NativeJobFixture:

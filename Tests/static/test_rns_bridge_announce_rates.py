@@ -3,28 +3,14 @@
 `rns_bridge.status()` is the single source for Network Status rows in both
 hosts (in-process foreground and NE proxy), so a missing/misnamed key
 silently hides the "Announce In" / "Announce Out" rows or renders fabricated
-zeros. The whole module cannot be imported here (iOS-only top-level side
-effects), so the real `status` function is extracted and run in a seeded
-namespace against fake interfaces.
+zeros. These tests load the real import-safe bridge with fake interfaces.
 """
 
-import ast
 import threading
 import types
 import unittest
-from pathlib import Path
 
-
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
-
-
-def _extract_status():
-    tree = ast.parse(BRIDGE.read_text())
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == "status":
-            return node
-    raise AssertionError("status() not found in app/rns_bridge.py")
+from Tests.static.bridge_test_support import load_bridge
 
 
 class _FakeIface:
@@ -67,8 +53,7 @@ class RnsBridgeAnnounceRatesTest(unittest.TestCase):
                 )
             ),
         }
-        exec(compile(ast.Module(body=[_extract_status()], type_ignores=[]),
-                     str(BRIDGE), "exec"), ns)
+        ns = load_bridge(ns)
         return ns["status"]()
 
     def test_forwards_rate_metrics_per_interface(self):

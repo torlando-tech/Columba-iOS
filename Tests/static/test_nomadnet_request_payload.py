@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Behavioral regression for NomadNet request-data framing."""
 
-import ast
-from pathlib import Path
 import sys
 import threading
 import types
@@ -10,27 +8,11 @@ from typing import Any
 import unittest
 from unittest import mock
 
-
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app/rns_bridge.py"
+from Tests.static.bridge_test_support import load_bridge
 
 
 class NomadNetRequestPayloadTests(unittest.TestCase):
     def _load_fetch(self, *, initially_resolved: bool = True):
-        tree = ast.parse(BRIDGE.read_text())
-        resolve_function = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "resolve_path"
-        )
-        function = next(
-            node
-            for node in tree.body
-            # The retry wrapper above this function needs module globals the
-            # harness does not stub, so exercise the single attempt body.
-            if isinstance(node, ast.FunctionDef) and node.name == "_fetch_nomadnet_page_once"
-        )
-
         resolution = {"ready": initially_resolved}
 
         class FakeIdentity:
@@ -114,14 +96,7 @@ class NomadNetRequestPayloadTests(unittest.TestCase):
             "_state": {"started": True, "identity": object()},
             "_balanced_runtime_teardown": lambda fn: fn,
         }
-        exec(
-            compile(
-                ast.Module(body=[resolve_function, function], type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            namespace,
-        )
+        namespace = load_bridge(namespace)
         return namespace["_fetch_nomadnet_page_once"], FakeLink, FakeTransport
 
     def test_link_request_receives_mapping_not_prepacked_bytes(self):

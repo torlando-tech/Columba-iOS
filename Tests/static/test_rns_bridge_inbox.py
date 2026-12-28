@@ -1,9 +1,8 @@
 """Exercise the real inbox functions with SQLite, without loading iOS/RNS.
 
-Only the named functions/constants are extracted; their SQL and replay logic run
-unchanged. Run: python3 -m unittest Tests.static.test_rns_bridge_inbox
+The import-safe bridge is loaded with an isolated SQLite connection. Run:
+python3 -m unittest Tests.static.test_rns_bridge_inbox
 """
-import ast
 import json
 import sqlite3
 import threading
@@ -13,20 +12,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from Tests.static.bridge_test_support import load_bridge
+
 
 class InboxReplayTests(unittest.TestCase):
     def setUp(self):
-        source = ast.parse((Path(__file__).resolve().parents[2] / 'app/rns_bridge.py').read_text())
-        names = {'drain_inbox', 'ack_inbox', '_quarantine_inbox_event'}
-        nodes = [n for n in source.body if
-                 isinstance(n, ast.FunctionDef) and n.name in names or
-                 isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith('_INBOX_BATCH_') for t in n.targets)]
         self.db = sqlite3.connect(':memory:')
         self.db.execute('CREATE TABLE ne_inbox(seq INTEGER PRIMARY KEY, kind TEXT, payload TEXT, created_at REAL)')
         self.ns = dict(json=json, time=__import__('time'), _inbox_lock=threading.RLock(),
                        _open_inbox=lambda: None, _inbox_conn=self.db,
                        RNS=SimpleNamespace(log=lambda *args: None, LOG_ERROR=1, LOG_WARNING=2))
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'rns_bridge.py', 'exec'), self.ns)
+        self.ns = load_bridge(self.ns)
         self.addCleanup(self.db.close)
 
     def add(self, payload, kind='announce'):
@@ -125,33 +121,7 @@ class AnnounceWritePathTests(unittest.TestCase):
     transaction — while every other event keeps the immediate path.
     """
 
-    WANTED_FUNCS = {
-        '_put', '_queue_announce', '_flush_announces', '_append_announces',
-        '_ensure_announce_flusher', '_announce_flusher_loop',
-    }
-
     def setUp(self):
-        self.source = (Path(__file__).resolve().parents[2] / 'app/rns_bridge.py').read_text()
-        tree = ast.parse(self.source)
-        nodes = [n for n in tree.body if (
-            isinstance(n, ast.FunctionDef) and n.name in self.WANTED_FUNCS
-        ) or (
-            isinstance(n, (ast.Assign, ast.AnnAssign))
-            and any(isinstance(t, ast.Name) and (
-                t.id.startswith('_ANNOUNCE_') or t.id.startswith('_announce_')
-                or t.id == '_INBOX_ROWS_MAX'
-            ) for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))
-        )]
-        found = set()
-        for node in nodes:
-            if isinstance(node, ast.FunctionDef):
-                found.add(node.name)
-            else:
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                found.update(t.id for t in targets if isinstance(t, ast.Name))
-        missing = self.WANTED_FUNCS - found
-        self.assertFalse(missing, f'app/rns_bridge.py no longer defines {sorted(missing)}')
-
         self.db = sqlite3.connect(':memory:')
         self.db.execute('CREATE TABLE ne_inbox(seq INTEGER PRIMARY KEY, kind TEXT, '
                         'payload TEXT, created_at REAL)')
@@ -166,7 +136,7 @@ class AnnounceWritePathTests(unittest.TestCase):
             _coalesced_events_ping=lambda: self.pings.append(1),
             RNS=SimpleNamespace(log=lambda *args: None, LOG_ERROR=1, LOG_WARNING=2),
         )
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'rns_bridge.py', 'exec'), self.ns)
+        self.ns = load_bridge(self.ns)
         self.conn = _CountingConnection(self.db)
         self.ns['_inbox_conn'] = self.conn
         self.addCleanup(self.db.close)
@@ -280,9 +250,23 @@ class AnnounceWritePathTests(unittest.TestCase):
         self.assertEqual(self.rows(), [], 'arming alone must not commit')
 
     def test_stop_flushes_the_pending_batch_before_teardown(self):
-        stop_body = self.source.split('def stop() -> None:', 1)[1].split('\n    with _lock:', 1)[0]
-        self.assertIn('_flush_announces()', stop_body,
-                      'a clean stop must persist the newest announce batch')
+        flushed = []
+        self.ns.update({
+            "_flush_announces": lambda: flushed.append(True),
+            "_uninstall_native_stamp_search": lambda: None,
+            "_clear_transport_class_state": lambda: None,
+            "clear_ble_callbacks": lambda: None,
+            "_put": lambda *args, **kwargs: None,
+            "_state": {"handler": None, "router": None, "reticulum": None},
+            "_lock": threading.RLock(),
+            "_links": {},
+            "RNS": SimpleNamespace(
+                Transport=SimpleNamespace(),
+                Reticulum=type("Reticulum", (), {}),
+            ),
+        })
+        self.ns["stop"]()
+        self.assertEqual([True], flushed)
 
 
 if __name__ == '__main__':

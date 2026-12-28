@@ -34,6 +34,8 @@ import tracemalloc
 import types
 from typing import Any
 
+import importlib
+import platform as _platform
 import sys
 
 # Redirect Python stdout/stderr to NSLog via os.write to the simulator's stderr fd,
@@ -57,35 +59,52 @@ class _SysLogStream:
             sys.__stderr__.flush()
             self.buf = ""
 
-sys.stdout = _SysLogStream("py-stdout")
-# stderr is left raw so Python tracebacks remain unfiltered.
+# Importing this module must be safe for host-side Python tests and tools.  The
+# iOS stdout and platform patches, and the RNS/LXMF imports, belong to runtime
+# startup rather than module import.  In particular, importing RNS on iOS can
+# call platform.system(), which is not safe before the Darwin compatibility
+# patch has been installed.
+RNS = None
+LXMF = None
 
-# Patch platform.system() to return "Darwin" on iOS before RNS imports.
-#
-# RNS.Interfaces.util.netinfo branches on `platform.system() == "Darwin" or
-# "BSD" in platform.system()` to pick the right sockaddr ctypes struct
-# layout. iOS' Python returns `platform.system() == "iOS"`, so netinfo
-# falls through to the Linux layout (sa_family at offset 0, 2 bytes wide)
-# and misreads every address. iOS is Darwin under the hood (sa_len at
-# byte 0, sa_family at byte 1, confirmed via raw getifaddrs probe), so the
-# Darwin path is the correct one — we just have to make netinfo take it.
-# No upstream RNS code branches on "iOS" specifically, so nothing else
-# cares about this rename.
-#
-# The replacement is UNCONDITIONAL and must never call the real
-# platform.system(): on a real device (unlike the simulator) the bundled
-# CPython's `platform.uname()` -> `ios_ver()` -> `_ios_support.get_platform_ios()`
-# raises `AttributeError: 'NoneType' object has no attribute 'decode'`
-# inside the C helper, so delegating to the original would crash the
-# import chain on every device start. It also makes the patch idempotent:
-# a failed `import rns_bridge` leaves this lambda installed, and the NE's
-# start-retry loop re-executes the module - a delegating wrapper would
-# wrap itself once per retry (observed: 118-deep lambda recursion).
-import platform as _platform
-_platform.system = lambda *a, **kw: "Darwin"
 
-import RNS
-import LXMF
+def initialize_ios_runtime() -> None:
+    """Install iOS process compatibility and load the network runtime.
+
+    Swift's bridge dispatcher calls this explicitly after importing the module;
+    direct Python users of ``start()`` get the same initialization there.  Keep
+    this separate from import so business logic and persistence helpers can be
+    exercised on Linux without UIKit or an RNS installation.
+    """
+    global RNS, LXMF
+    if RNS is not None and LXMF is not None:
+        return
+
+    sys.stdout = _SysLogStream("py-stdout")
+    # stderr is left raw so Python tracebacks remain unfiltered.
+
+    # RNS.Interfaces.util.netinfo branches on `platform.system() == "Darwin" or
+    # "BSD" in platform.system()` to pick the right sockaddr ctypes struct
+    # layout. iOS' Python returns `platform.system() == "iOS"`, so netinfo
+    # falls through to the Linux layout (sa_family at offset 0, 2 bytes wide)
+    # and misreads every address. iOS is Darwin under the hood (sa_len at
+    # byte 0, sa_family at byte 1, confirmed via raw getifaddrs probe), so the
+    # Darwin path is the correct one — we just have to make netinfo take it.
+    # No upstream RNS code branches on "iOS" specifically, so nothing else
+    # cares about this rename.
+    #
+    # The replacement is UNCONDITIONAL and must never call the real
+    # platform.system(): on a real device (unlike the simulator) the bundled
+    # CPython's `platform.uname()` -> `ios_ver()` -> `_ios_support.get_platform_ios()`
+    # raises `AttributeError: 'NoneType' object has no attribute 'decode'`
+    # inside the C helper, so delegating to the original would crash the
+    # import chain on every device start. It also makes the patch idempotent:
+    # a failed runtime initialization leaves this lambda installed, and the NE's
+    # start-retry loop re-executes the initialization - a delegating wrapper
+    # would wrap itself once per retry (observed: 118-deep lambda recursion).
+    _platform.system = lambda *a, **kw: "Darwin"
+    RNS = importlib.import_module("RNS")
+    LXMF = importlib.import_module("LXMF")
 
 
 # Native hash search only. RNS owns workblock derivation, targets, validation,
@@ -3439,6 +3458,8 @@ def start(
       3. Neither — generate a fresh identity and persist to `identity_path` (PoC
          and CLI use; iOS production should never hit this branch since the
          Keychain entry is created on first launch by Swift)."""
+    initialize_ios_runtime()
+
     # Clear stale native work outside the bridge lock before a new startup.
     with _lock:
         if _state["started"]:

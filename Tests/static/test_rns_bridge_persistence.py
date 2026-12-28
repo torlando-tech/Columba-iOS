@@ -7,19 +7,17 @@ connection already exists, so after an in-NE identity switch (A -> B, same proce
 the module keeps holding identity A's SQLite connection and writes identity B's
 durable events into A's database. This is a silent cross-identity data leak.
 
-These tests load the persistence functions out of `app/rns_bridge.py` in an
-isolated namespace (the module has iOS-only top-level side effects, e.g. it
-replaces `sys.stdout`, so the whole module cannot be imported here - same pattern
-as `test_async_propagation_fallback.py`). They assert against rows in REAL temp
-files opened by an independent connection, not against the internals.
+These tests load fresh copies of the import-safe `app/rns_bridge.py` module with
+test-only runtime doubles. They assert against rows in REAL temp files opened by
+an independent connection, not against the internals.
 """
 
-import ast
 import json
 import mmap
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,8 +28,12 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+try:
+    from Tests.static.bridge_test_support import load_bridge
+except ModuleNotFoundError:  # Direct script invocation puts Tests/static on sys.path.
+    from bridge_test_support import load_bridge
+
 ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
 
 _INBOX_TABLE = """CREATE TABLE IF NOT EXISTS ne_inbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,24 +41,6 @@ _INBOX_TABLE = """CREATE TABLE IF NOT EXISTS ne_inbox (
     payload TEXT NOT NULL,
     created_at REAL NOT NULL
 )"""
-
-
-def _extract(names):
-    tree = ast.parse(BRIDGE.read_text())
-    wanted = set(names)
-    if "_cleanup_ingress_retry_store" in wanted:
-        wanted.update({"_retry_lines", "_retry_line", "_RETRY_LINE_LIMIT",
-                       "_migrate_legacy_wires", "_extract_legacy_wire"})
-    # Extract the real bounded-read dependencies as well as the functions.
-    # Omitting these makes drain_inbox catch NameError and return an empty page.
-    if "drain_inbox" in wanted:
-        wanted.update({"_quarantine_inbox_event", "_INBOX_BATCH_ROWS", "_INBOX_BATCH_BYTES"})
-    return [n for n in tree.body if
-            isinstance(n, ast.FunctionDef) and n.name in wanted or
-            isinstance(n, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id in wanted for t in n.targets) or
-            isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
-            and n.target.id in wanted]
 
 
 class RnsBridgePersistenceTest(unittest.TestCase):
@@ -91,19 +75,7 @@ class RnsBridgePersistenceTest(unittest.TestCase):
             "_coalesced_events_ping": lambda: None,
             "_post_link_events_ping": lambda: None,
         }
-        exec(
-            compile(
-                ast.Module(body=_extract([
-                    "_set_inbox_path", "_open_inbox",
-                    "_set_grdb_store", "_open_grdb",
-                    "_publish_durable", "_put",
-                ]), type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        self.ns = ns
+        self.ns = load_bridge(ns)
 
     # -- real-file helper ------------------------------------------------
 
@@ -277,27 +249,6 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
     router work. We then assert on `_durable_mode` + the inbox path globals.
     """
 
-    _PERSIST_FN_NAMES = [
-        "start",
-        "_set_inbox_path", "_open_inbox",
-        "_set_grdb_store", "_open_grdb",
-        # start() also applies the RNS memory caps and arms the [MEM] census
-        # thread; both are stubbed out here (RNS.Transport is absent, so the
-        # caps no-op) but their globals must exist for the module-level wiring.
-        "_apply_memory_limits", "_start_census_thread",
-        "_ne_diag_path", "_diag_append", "_startup_checkpoint", "_table_census", "_census_line",
-        "_MEMORY_LIMITS", "_MEMORY_LIMITS_DISABLED_ENV",
-        "_CENSUS_EVERY_SECONDS", "_CENSUS_STARTED", "_DIAG_PATH",
-        "_cleanup_resource_staging",
-        "_cleanup_ingress_retry_store", "_reconcile_ingress_cleanup_record",
-        "_ingress_retry_path", "_ingress_retry_sidecar_path",
-        "_ingress_retry_sidecar_dir", "_ne_wire_directory",
-        "_ne_wire_filename", "_ne_wire_path", "_ne_wire_marker",
-        "_is_ne_wire_filename", "_ne_wire_filename_from_marker",
-        "_identity_store_dirs_for_ne_wire", "_collect_sibling_wire_references", "_committed_wire_references",
-        "_NE_WIRE_MARKER_PREFIX", "_NE_WIRE_DIRECTORY_NAME",
-    ]
-
     class _StopAfterPersistence(Exception):
         """Sentinel raised by the stubbed RNS.Reticulum to stop start() right
         after the persistence globals are wired."""
@@ -318,6 +269,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
                     self._StopAfterPersistence()
                 ),
             ),
+            "LXMF": types.SimpleNamespace(),
             "_lock": threading.Lock(),
             "_state": {
                 "started": False,
@@ -346,17 +298,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "_local_info": lambda: {},
             "_uninstall_native_stamp_search": lambda: None,
         }
-        exec(
-            compile(
-                ast.Module(
-                    body=_extract(self._PERSIST_FN_NAMES), type_ignores=[]
-                ),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        return ns
+        return load_bridge(ns)
 
     def test_start_default_keeps_inprocess_mode(self):
         ns = self._build()
@@ -494,42 +436,6 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
     _PATTERN = bytes(((i % 251) + 1) for i in range(64 * 1024))
     _PATTERN_REPEATS = _PACKED_SIZE // len(_PATTERN)
 
-    _FN_NAMES = [
-        "_write_inbound_to_grdb",
-        "_write_inbound_to_grdb_impl",
-        "_open_grdb",
-        "_is_telemetry_only_inbound",
-        "_ingress_retry_path",
-        "_packed_blob_view",
-        "_close_packed_blob_view",
-        "_ingress_retry_sidecar_dir",
-        "_GRDB_LARGE_WIRE_THRESHOLD",
-        "_GRDB_LARGE_WIRE_CHUNK",
-        "_NE_WIRE_MARKER_PREFIX",
-        "_NE_WIRE_DIRECTORY_NAME",
-        "_ne_wire_directory",
-        "_ne_wire_filename",
-        "_ne_wire_path",
-        "_ne_wire_marker",
-        "_write_view_to_file",
-        "_persist_ne_wire",
-        "_ingress_retry_sidecar_path",
-        "_delete_ingress_retry_sidecar",
-        "_wire_file_is_referenced",
-        "_delete_retained_wire",
-        "_is_ne_wire_filename",
-        "_ne_wire_filename_from_marker",
-        "_identity_store_dirs_for_ne_wire",
-        "_collect_sibling_wire_references", "_committed_wire_references",
-        "_cleanup_ingress_retry_store",
-        "_reconcile_ingress_cleanup_record",
-        "_ingress_retry_fields",
-        "_store_ingress_retry_artifact",
-        "_reconstruct_ingress_message",
-        "_retry_pending_ingress",
-        "_INGRESS_RETRY_PACKED_HEX_LIMIT",
-    ]
-
     def _build(self):
         ns = {
             "Any": object,
@@ -550,11 +456,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "_ingress_retry_lock": threading.Lock(),
             "_retrying_ingress": False,
         }
-        exec(
-            compile(ast.Module(body=_extract(self._FN_NAMES), type_ignores=[]), str(BRIDGE), "exec"),
-            ns,
-        )
-        return ns
+        return load_bridge(ns)
 
     def _msg(self, *, src: bytes = b"aa" * 32, dst: bytes = b"bb" * 32, content: bytes = b"hello"):
         return types.SimpleNamespace(
@@ -1560,24 +1462,8 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
 class RnsBridgeIncomingSizeLimitTest(unittest.TestCase):
     """Incoming size-limit normalization for router construction and live updates."""
 
-    _FN_NAMES = [
-        "_bounded_incoming_message_size_limit_kb",
-        "_INCOMING_SIZE_LIMIT_DEFAULT_KB",
-        "_INCOMING_SIZE_LIMIT_MIN_KB",
-        "_INCOMING_SIZE_LIMIT_MAX_KB",
-    ]
-
     def _build(self):
-        ns = {"Any": object}
-        exec(
-            compile(
-                ast.Module(body=_extract(self._FN_NAMES), type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        return ns["_bounded_incoming_message_size_limit_kb"]
+        return load_bridge({"Any": object})["_bounded_incoming_message_size_limit_kb"]
 
     def test_none_and_invalid_inputs_return_default(self):
         bounded = self._build()
@@ -1632,19 +1518,7 @@ class RnsBridgeInboxDrainTest(unittest.TestCase):
             "_coalesced_events_ping": lambda: None,
             "_post_link_events_ping": lambda: None,
         }
-        exec(
-            compile(
-                ast.Module(body=_extract([
-                    "_set_inbox_path", "_open_inbox",
-                    "_publish_durable", "_put",
-                    "drain_inbox", "ack_inbox",
-                ]), type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        self.ns = ns
+        self.ns = load_bridge(ns)
 
     def _create_store(self, path):
         conn = sqlite3.connect(str(path))
@@ -1760,15 +1634,18 @@ class RnsBridgeNEImportHazardTest(unittest.TestCase):
     start. Sidecar names therefore use `os.urandom`; keep `uuid` out of the bridge."""
 
     def test_bridge_does_not_import_uuid(self):
-        tree = ast.parse(BRIDGE.read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                modules = [alias.name.split(".", 1)[0] for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                modules = [(node.module or "").split(".", 1)[0]]
-            else:
-                continue
-            self.assertNotIn("uuid", modules)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys; import app.rns_bridge; assert 'uuid' not in sys.modules",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
 
 
 class ResourceStagingCleanupTests(unittest.TestCase):
@@ -1778,11 +1655,6 @@ class ResourceStagingCleanupTests(unittest.TestCase):
     touching sibling storage directories."""
 
     def _load_cleanup(self):
-        tree = ast.parse(BRIDGE.read_text())
-        node = next(
-            n for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "_cleanup_resource_staging"
-        )
         ns = {
             "os": os,
             "RNS": types.SimpleNamespace(
@@ -1791,8 +1663,7 @@ class ResourceStagingCleanupTests(unittest.TestCase):
                 LOG_WARNING=0,
             ),
         }
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(BRIDGE), "exec"), ns)
-        return ns["_cleanup_resource_staging"]
+        return load_bridge(ns)["_cleanup_resource_staging"]
 
     def test_startup_cleanup_removes_orphaned_resource_files_only(self):
         cleanup = self._load_cleanup()

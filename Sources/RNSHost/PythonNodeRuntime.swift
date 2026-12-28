@@ -399,6 +399,7 @@ final class PythonNodeRuntime: @unchecked Sendable {
                 # only report "bridge call failed to build/dispatch" with the
                 # traceback lost to stderr (invisible on device).
                 import rns_bridge
+                rns_bridge.initialize_ios_runtime()
                 _t1 = _time.perf_counter()
                 _res = getattr(rns_bridge, _fn)(*(_p.get('args') or []), **(_p.get('kwargs') or {}))
                 try:

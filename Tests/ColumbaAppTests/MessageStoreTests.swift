@@ -693,6 +693,54 @@ final class MessageRepositorySuspensionTests: XCTestCase {
     #endif
 }
 
+// MARK: - Python inbound persistence
+
+@MainActor
+final class PythonInboundPersistenceTests: XCTestCase {
+    func testUnknownPeerMessagePersistsConversationFields() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("columba-python-inbound-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let repository = try MessageRepository(
+            grdbPath: directory.appendingPathComponent("lxmf-swift.db").path
+        )
+        let services = AppServices(messageRepository: repository)
+        let source = Data(repeating: 0xAB, count: 32)
+        let messageID = Data(repeating: 0xCD, count: 32)
+        let messageHash = messageID.map { String(format: "%02x", $0) }.joined()
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let content = "hello from an unknown peer"
+        let previousPrivacySetting = UserDefaults.standard.object(forKey: "block_unknown_senders")
+        UserDefaults.standard.set(false, forKey: "block_unknown_senders")
+        defer {
+            if let previousPrivacySetting {
+                UserDefaults.standard.set(previousPrivacySetting, forKey: "block_unknown_senders")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "block_unknown_senders")
+            }
+        }
+
+        let message = await services.persistInboundFromPython(
+            sourceHash: source,
+            messageHashHex: messageHash,
+            content: content,
+            title: "",
+            fields: nil,
+            method: .opportunistic,
+            timestamp: timestamp
+        )
+
+        XCTAssertNotNil(message)
+        let conversation = try await repository.fetchConversation(source)
+        XCTAssertEqual(conversation?.lastMessagePreview, content)
+        let expectedDisplayName = "Peer " + source.prefix(4).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(conversation?.displayName, expectedDisplayName)
+        let lastMessageAt = try XCTUnwrap(conversation?.lastMessageAt)
+        XCTAssertEqual(lastMessageAt.timeIntervalSince1970, timestamp.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(conversation?.unreadCount, 1)
+    }
+}
+
 // MARK: - Schema introspection helpers (test-only)
 //
 // The store's `dbPool` is private and not reachable from a test extension, so

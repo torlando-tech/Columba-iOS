@@ -1,13 +1,8 @@
-import ast
 import sys
 import types
 import unittest
-from pathlib import Path
-from typing import Any
 
-
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
+from Tests.static.bridge_test_support import load_bridge
 
 
 class FakeMessage:
@@ -33,31 +28,7 @@ class FakeMessage:
 
 class InboundDeliveryMethodTests(unittest.TestCase):
     def load_callback(self, events, durable=False, durable_calls=None):
-        tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-        functions = {
-            node.name: node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in {
-                "_canonical_inbound_hash",
-                "_inbound_delivery_method_name",
-                "_receiving_interface",
-                "_signal_metrics",
-                "_delivery_callback",
-            }
-        }
-        self.assertEqual(
-            {
-                "_canonical_inbound_hash",
-                "_inbound_delivery_method_name",
-                "_receiving_interface",
-                "_signal_metrics",
-                "_delivery_callback",
-            },
-            set(functions),
-        )
         namespace = {
-            "Any": Any,
             "LXMF": types.SimpleNamespace(LXMessage=FakeMessage),
             "RNS": types.SimpleNamespace(
                 LOG_ERROR=1,
@@ -67,11 +38,11 @@ class InboundDeliveryMethodTests(unittest.TestCase):
             ),
             "_put": lambda kind, **payload: events.append((kind, payload)),
             "_durable_mode": durable,
+            "_block_unknown_senders": False,
         }
         if durable:
             calls = durable_calls
             namespace.update({
-                "_block_unknown_senders": False,
                 "_grdb_is_known_sender": lambda data: True,
                 "_write_inbound_to_grdb": lambda message: (
                     calls["persisted"].append(message) or True
@@ -82,18 +53,7 @@ class InboundDeliveryMethodTests(unittest.TestCase):
                 "_post_darwin": lambda name: calls["pings"].append(name),
                 "_DARWIN_NEW_MESSAGE": "network.columba.newMessage",
             })
-        module = ast.Module(
-            body=[
-                functions["_canonical_inbound_hash"],
-                functions["_inbound_delivery_method_name"],
-                functions["_receiving_interface"],
-                functions["_signal_metrics"],
-                functions["_delivery_callback"],
-            ],
-            type_ignores=[],
-        )
-        exec(compile(module, str(BRIDGE), "exec"), namespace)
-        return namespace["_delivery_callback"]
+        return load_bridge(namespace)["_delivery_callback"]
 
     def test_propagated_inbound_callback_preserves_delivery_method(self):
         events = []

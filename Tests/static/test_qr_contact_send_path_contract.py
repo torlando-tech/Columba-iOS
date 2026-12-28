@@ -1,10 +1,11 @@
-import ast
 import pathlib
 import re
 import threading
 import unittest
 from unittest import mock
 from typing import Any
+
+from Tests.static.bridge_test_support import load_bridge, load_bridge_module
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -21,13 +22,6 @@ class QRContactSendPathContractTests(unittest.TestCase):
         return source[start:end]
 
     def _load_resolve_path(self, *, resolves_after_sleep: bool):
-        source = self._read("app/rns_bridge.py")
-        tree = ast.parse(source)
-        function = next(
-            node for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "resolve_path"
-        )
-
         class FakeTransport:
             requests = 0
             path_known = False
@@ -69,7 +63,7 @@ class QRContactSendPathContractTests(unittest.TestCase):
             "_lock": threading.Lock(),
             "_state": {"started": True},
         }
-        exec(compile(ast.Module(body=[function], type_ignores=[]), "rns_bridge.py", "exec"), namespace)
+        namespace = load_bridge(namespace)
         return namespace["resolve_path"], FakeTransport
 
     def test_contact_add_and_details_do_not_request_paths(self) -> None:
@@ -259,7 +253,7 @@ class QRContactSendPathContractTests(unittest.TestCase):
     def test_python_remembered_identity_is_bound_to_delivery_destination(self) -> None:
         try:
             import RNS
-            import app.rns_bridge as bridge
+            bridge = load_bridge_module({"RNS": RNS})
         except ImportError as exc:
             self.skipTest(f"embedded RNS runtime unavailable: {exc}")
 
