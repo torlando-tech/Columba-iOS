@@ -1,5 +1,145 @@
 [
   {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 1615,
+    "column": 35,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 1926,
+    "column": 60,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4019,
+    "column": 35,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4329,
+    "column": 28,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4330,
+    "column": 29,
+    "kind": "SendableClosureCaptures",
+    "message": "mutation of captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4339,
+    "column": 39,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'errorDesc' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4339,
+    "column": 58,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4340,
+    "column": 29,
+    "kind": "SendableClosureCaptures",
+    "message": "mutation of captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/AppServices.swift",
+    "line": 4887,
+    "column": 39,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 286,
+    "column": 35,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 295,
+    "column": 27,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 308,
+    "column": 17,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 309,
+    "column": 17,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 320,
+    "column": 17,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 324,
+    "column": 29,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 324,
+    "column": 57,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 325,
+    "column": 31,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 326,
+    "column": 21,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 335,
+    "column": 27,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
+    "file": "Sources/ColumbaApp/Services/CallManager.swift",
+    "line": 371,
+    "column": 27,
+    "kind": "SendableClosureCaptures",
+    "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
+  },
+  {
     "file": "Sources/ColumbaApp/Services/IncomingMessageHandler.swift",
     "line": 111,
     "column": 44,
