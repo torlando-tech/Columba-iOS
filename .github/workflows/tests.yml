@@ -25,7 +25,7 @@ jobs:
           python3 -m pip install "ruff==0.17.8"
           brew install shellcheck actionlint swiftlint
       - name: Run targeted lint checks
-        run: make lint-tools lint-swift PYTHON=python3
+        run: make lint PYTHON=python3
 
   columba-lint:
     runs-on: macos-26
@@ -127,6 +127,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
       - name: Clone sibling packages
         run: |
           set -euo pipefail
@@ -174,6 +177,7 @@ jobs:
             IOS_DESTINATION="id=${{ steps.sim.outputs.device_id }}" \
             SWIFT_CONCURRENCY_LOG="$RUNNER_TEMP/swift-concurrency-warnings.log" \
             SWIFT_CONCURRENCY_DERIVED_DATA="$PWD/DerivedData-Python" \
+            SWIFT_CONCURRENCY_CLEAN=1 \
             SWIFT_CONCURRENCY_XCODE_ARGS='CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""'
 
       - name: Upload Swift concurrency warning log
@@ -184,6 +188,9 @@ jobs:
           path: ${{ runner.temp }}/swift-concurrency-warnings.log
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Run SwiftLint analyzer rules
+        run: make lint-swift-analyze PYTHON=python3 SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swift-concurrency-warnings.log"
 
       - name: Verify unified host capabilities
         run: |

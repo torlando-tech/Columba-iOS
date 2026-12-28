@@ -21,7 +21,7 @@ except ImportError:  # Direct execution: python3 support/lint.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / "support" / "lint-baselines"
-PYTHON_PATHS = ("app", "engine", "Tests/static", "support")
+PYTHON_PATHS = ("app", "engine", "tests", "Tests/static", "support")
 SHELL_DIRECTORIES = ("support", "ci_scripts")
 BASELINE_KEYS = ("file", "rule", "expression", "occurrence")
 
@@ -136,8 +136,35 @@ def run_json(command):
     return findings
 
 
+def python_files():
+    """Select Python files without case-aliased directory traversal."""
+    # On a case-insensitive filesystem, the `tests` directory argument can
+    # resolve to `Tests` and recursively lint interop tests. Git's pathspecs
+    # preserve the intended tracked paths instead of following that alias.
+    try:
+        result = subprocess.run(
+            [
+                "git", "ls-files", "-z", "--cached", "--others",
+                "--exclude-standard", "--", *PYTHON_PATHS,
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"could not run git ls-files: {exc}") from exc
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        raise RuntimeError("git ls-files failed while selecting Python files")
+    return [path for path in result.stdout.split("\0") if path.endswith(".py")]
+
+
 def ruff_findings(ruff):
-    raw = run_json([ruff, "check", *PYTHON_PATHS, "--output-format=json"])
+    files = python_files()
+    if not files:
+        raise RuntimeError("no Python files selected for Ruff")
+    raw = run_json([ruff, "check", *files, "--output-format=json"])
     return [
         make_finding(
             item["filename"],
