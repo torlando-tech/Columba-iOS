@@ -326,6 +326,11 @@ struct MessagingView: View {
                         onSend: sendMessage,
                         onImagePicker: { showPhotoPicker = true },
                         onAttachment: { showFilePicker = true },
+                        onAttachmentRemove: { attachment in
+                            if let fileURL = attachment.fileURL {
+                                AppGroupPaths.releaseOutboundDraft(fileURL)
+                            }
+                        },
                         onVoiceRecord: { showVoiceQualityPicker = true },
                         voiceRecorder: voicePanelOpen ? voiceRecorder : nil,
                         voicePlayer: voicePlayer,
@@ -476,6 +481,11 @@ struct MessagingView: View {
                             onSend: sendMessage,
                             onImagePicker: { showPhotoPicker = true },
                             onAttachment: { showFilePicker = true },
+                            onAttachmentRemove: { attachment in
+                                if let fileURL = attachment.fileURL {
+                                    AppGroupPaths.releaseOutboundDraft(fileURL)
+                                }
+                            },
                             onVoiceRecord: { showVoiceQualityPicker = true },
                             voiceRecorder: voicePanelOpen ? voiceRecorder : nil,
                             voicePlayer: voicePlayer,
@@ -783,8 +793,20 @@ struct MessagingView: View {
         } message: {
             Text(attachmentImportError ?? "")
         }
+        .onAppear {
+            for attachment in attachedFiles {
+                if let fileURL = attachment.fileURL {
+                    AppGroupPaths.retainOutboundDraft(fileURL)
+                }
+            }
+        }
         .onDisappear {
             flushDraft(for: .navigation)
+            for attachment in attachedFiles {
+                if let fileURL = attachment.fileURL {
+                    AppGroupPaths.releaseOutboundDraft(fileURL)
+                }
+            }
             NotificationService.activeConversationThreadId = nil
             exitAttachmentInteractionState()
             // Stop playback and release the audio session we may have taken
@@ -1227,6 +1249,11 @@ struct MessagingView: View {
                 // Keep security-scoped access active for the entire copy. No
                 // Data snapshot is made for the composer or the wire request.
                 try FileManager.default.copyItem(at: url, to: stagedURL)
+                // copyItem preserves the source date; the draft's age starts
+                // at import so an old source file is not immediately stale.
+                try? FileManager.default.setAttributes(
+                    [.modificationDate: Date()], ofItemAtPath: stagedURL.path
+                )
                 imported.append(RnsFileAttachment(name: url.lastPathComponent, fileURL: stagedURL))
             } catch {
                 failed = true
@@ -1241,6 +1268,11 @@ struct MessagingView: View {
             return
         }
         attachedFiles.append(contentsOf: imported)
+        for attachment in imported {
+            if let fileURL = attachment.fileURL {
+                AppGroupPaths.retainOutboundDraft(fileURL)
+            }
+        }
     }
 
     private func sendMessage() {
@@ -1269,6 +1301,15 @@ struct MessagingView: View {
             messageText = ""
         }
         attachedImage = nil
+        for attachment in files {
+            if let fileURL = attachment.fileURL {
+                // Transfer composer ownership to the in-flight send before
+                // clearing the composer; another window can now clean only
+                // after this send releases its reference.
+                AppGroupPaths.retainOutboundDraft(fileURL)
+                AppGroupPaths.releaseOutboundDraft(fileURL)
+            }
+        }
         attachedFiles = []
         // Clear the draft (also clears the recorder's selected recording and
         // its temp file via removeSelected()).
@@ -1309,6 +1350,13 @@ struct MessagingView: View {
                 for attachment in fileAttachments {
                     if let fileURL = attachment.fileURL {
                         AppGroupPaths.removeOutboundDraft(fileURL)
+                    }
+                }
+            }
+            if let fileAttachments {
+                for attachment in fileAttachments {
+                    if let fileURL = attachment.fileURL {
+                        AppGroupPaths.releaseOutboundDraft(fileURL)
                     }
                 }
             }

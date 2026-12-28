@@ -364,6 +364,13 @@ final class NodeHostContractTests: XCTestCase {
         let packed = staged.appendingPathComponent("packed.fields")
         try Data("packed".utf8).write(to: packed)
 
+        AppGroupPaths.retainOutboundDraft(oldDraft)
+        AppGroupPaths.cleanupStaleOutboundDrafts(
+            containerURL: root,
+            olderThan: Date().addingTimeInterval(-3_600)
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldDraft.path), "active composers own their drafts")
+        AppGroupPaths.releaseOutboundDraft(oldDraft)
         AppGroupPaths.cleanupStaleOutboundDrafts(
             containerURL: root,
             olderThan: Date().addingTimeInterval(-3_600)

@@ -4168,7 +4168,7 @@ def send_fields_file(fd: int, offset: int, length: int,
     propagation fallback. The descriptor is borrowed only for this synchronous
     call; staging failures never fall back to an empty field map.
     """
-    from outbox_wire import Body, LIVE_INLINE_FIELDS_MAX_BYTES
+    from outbox_wire import Body, LIVE_INLINE_FIELDS_MAX_BYTES, validate_msgpack_file
     if (not isinstance(fd, int) or not isinstance(offset, int)
             or not isinstance(length, int) or isinstance(length, bool)
             or offset < 0 or length < 0 or not isinstance(content, str)):
@@ -4189,6 +4189,10 @@ def send_fields_file(fd: int, offset: int, length: int,
                 data.extend(chunk)
             fields_data = bytes(data)
         else:
+            try:
+                validate_msgpack_file(fd, offset, length)
+            except ValueError:
+                return {"ok": False, "reason": "invalid-fields"}
             body = Body()
             body.copy_fields(fd, offset, length)
             body.write_content(content)

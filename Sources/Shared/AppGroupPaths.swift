@@ -38,6 +38,48 @@ import Foundation
 /// both targets.
 public enum AppGroupPaths {
 
+    private final class OutboundDraftOwnership: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [URL: Int] = [:]
+
+        func retain(_ url: URL) {
+            lock.lock()
+            defer { lock.unlock() }
+            let key = url.standardizedFileURL
+            counts[key] = (counts[key] ?? 0) + 1
+        }
+
+        func release(_ url: URL) {
+            lock.lock()
+            defer { lock.unlock() }
+            let key = url.standardizedFileURL
+            guard let count = counts[key] else { return }
+            if count == 1 {
+                counts.removeValue(forKey: key)
+            } else {
+                counts[key] = count - 1
+            }
+        }
+
+        func isActive(_ url: URL) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return counts[url.standardizedFileURL] != nil
+        }
+    }
+
+    private static let outboundDraftOwnership = OutboundDraftOwnership()
+
+    /// Keep a draft alive while any open composer or in-flight send owns it.
+    public static func retainOutboundDraft(_ url: URL) {
+        outboundDraftOwnership.retain(url)
+    }
+
+    /// Release one composer or pending-send ownership reference.
+    public static func releaseOutboundDraft(_ url: URL) {
+        outboundDraftOwnership.release(url)
+    }
+
     /// Subdirectory under the App-Group container holding all Columba state.
     private static let columbaDirectoryName = "Columba"
 
@@ -269,7 +311,7 @@ public enum AppGroupPaths {
             return
         }
         for url in urls {
-            if excludedURLs.contains(url.standardizedFileURL) { continue }
+            if excludedURLs.contains(url.standardizedFileURL) || outboundDraftOwnership.isActive(url) { continue }
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
                   values.isRegularFile == true,
                   let modified = values.contentModificationDate,
