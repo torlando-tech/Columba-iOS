@@ -83,6 +83,7 @@ REGISTRY = {
     "Tests/static/test_runtime_thermal_instrumentation.py": ("static", "unittest"),
     "Tests/static/test_sqlite_memory_budget.py": ("startup-memory", "unittest"),
     "Tests/static/test_streaming_validation_pin.py": ("reference", "unittest"),
+    "Tests/static/test_synthetic_user_state.py": ("startup-memory", "unittest"),
     "Tests/static/test_tag_version_stamp.py": ("static", "unittest"),
     "Tests/static/test_theme_selection_navigation_contract.py": ("static", "unittest"),
     "Tests/static/test_ui_screenshotter_readiness.py": ("static", "unittest"),
