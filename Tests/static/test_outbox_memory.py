@@ -129,6 +129,26 @@ check(delta < 24 * 1024 * 1024, "streaming writer retained payload-sized allocat
         self.assertIn("outboxReplay.queue.replay(", engine)
         self.assertNotIn(".pendingReplays()", engine)
 
+    def test_cleanup_collects_references_during_streaming(self):
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        # Cleanup must never materialize the whole queue to learn which
+        # staged files are still referenced.
+        self.assertNotIn("outboxReplay.queue.pending()", engine)
+        self.assertNotIn(".queue.pending()", engine)
+        # References are recorded as frames stream: from the Python header
+        # for large/staged frames and from decoded entries for confirm.
+        self.assertIn('header["staged_file"]', engine)
+        self.assertIn("entry.stagedFile?.fileName", engine)
+        self.assertIn("onStagedFile:", engine)
+        self.assertIn("onIncompleteScan:", engine)
+        # Cleanup runs only when the reference scan completed; a failed
+        # stream (catch) must not reach it.
+        self.assertIn("if referenceScanComplete {", engine)
+        self.assertIn("referencedFileNames: referencedFileNames", engine)
+        queue = (ROOT / "Sources/Shared/OutboxQueue.swift").read_text()
+        self.assertIn("onStagedFile?(stagedFile.fileName)", queue)
+        self.assertIn("onIncompleteScan?()", queue)
+
     def test_live_dispatch_uses_bounded_file_fields(self):
         dispatcher = (ROOT / "Sources/RNSHost/NodeCommandDispatcher.swift").read_text()
         self.assertNotIn("OutboxEntry.hex(fieldsData)", dispatcher)
