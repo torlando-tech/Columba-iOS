@@ -26,15 +26,16 @@ final class OutboxReplayDedupTests: XCTestCase {
         )
     }
 
-    private func entry(sendId: String?, content: String = "hi") -> OutboxEntry {
+    private func entry(sendId: String?, content: String = "hi", sourceIdentityHashHex: String? = nil, fieldsData: Data? = nil) -> OutboxEntry {
         OutboxEntry(
             destHashHex: "aa".padding(toLength: 64, withPad: "0", startingAt: 0),
             content: content,
             method: "opportunistic",
-            fieldsData: nil,
+            fieldsData: fieldsData,
             messageHashHex: nil,
             sendId: sendId,
-            createdAt: 1_700_000_000.0
+            createdAt: 1_700_000_000.0,
+            sourceIdentityHashHex: sourceIdentityHashHex
         )
     }
 
@@ -69,12 +70,12 @@ final class OutboxReplayDedupTests: XCTestCase {
         let retry = try queue.replay(large: { _ in .retry }) { item in
             seen.append(item)
             if seen.count == 1 { XCTAssertTrue(queue.append(later)) }
-            return seen.count == 1
+            return seen.count == 1 ? .confirmed : .retry
         }
         XCTAssertTrue(retry)
         XCTAssertEqual(seen, [legacy, failed, legacy])
         XCTAssertEqual(queue.pending(), [large, failed, legacy, later])
-        let again = try queue.replay(large: { _ in .confirmed }) { _ in true }
+        let again = try queue.replay(large: { _ in .confirmed }) { _ in .confirmed }
         XCTAssertFalse(again)
         XCTAssertFalse(queue.hasEntries)
     }
@@ -135,7 +136,7 @@ final class OutboxReplayDedupTests: XCTestCase {
             var seen: [OutboxEntry] = []
             XCTAssertTrue(try queue.replay(large: { _ in .retry }) {
                 seen.append($0)
-                return $0 == before
+                return $0 == before ? .confirmed : .retry
             })
             XCTAssertEqual(seen, [before, after])
             XCTAssertEqual(queue.pending(), [after])
@@ -152,13 +153,65 @@ final class OutboxReplayDedupTests: XCTestCase {
             try stream.seekToEnd()
             try stream.write(contentsOf: tail)
             try stream.close()
-            XCTAssertTrue(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
-            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in true }))
+            XCTAssertTrue(try queue.replay(large: { _ in .retry }, confirm: { _ in .retry }))
+            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in .confirmed }))
             XCTAssertEqual(try Data(contentsOf: url), tail.count == 5 && tail[3] == 1 ? tail : Data())
-            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
+            XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in .retry }))
             XCTAssertTrue(queue.append(entry(sendId: "after-repair")))
             XCTAssertEqual(queue.pending(), [entry(sendId: "after-repair")])
         }
+    }
+
+    /// Identity switching: pending entries owned by identity A must be retained
+    /// (not sent, not dropped) while identity B is active, and sent exactly once
+    /// when A is restored. Covers inline text, attachment (fieldsData) and
+    /// reaction (empty content + fields) shapes.
+    func testForeignIdentityEntriesAreHeldNotSentOrDropped() {
+        let coord = isolated()
+        let text = entry(sendId: "text-a", content: "hello", sourceIdentityHashHex: "aa")
+        let attachment = entry(sendId: "att-a", content: "photo", sourceIdentityHashHex: "aa", fieldsData: Data([1, 2, 3]))
+        let reaction = entry(sendId: "rxn-a", content: "", sourceIdentityHashHex: "aa", fieldsData: Data([4, 5]))
+        for item in [text, attachment, reaction] { XCTAssertTrue(coord.queue.append(item)) }
+        XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "bb").count, 0,
+                       "identity B must not replay identity A's pending sends")
+        XCTAssertEqual(coord.queue.pending().count, 3, "foreign entries must be retained, not dropped")
+        XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "aa").count, 3,
+                       "restoring identity A replays its pending sends")
+    }
+
+    /// Legacy entries (no sourceIdentityHashHex) are stamped with the
+    /// then-current identity on first replay attempt and thereafter owned by it.
+    func testLegacyEntryIsStampedOnceAndHeldAcrossSwitch() {
+        let coord = isolated()
+        XCTAssertTrue(coord.queue.append(entry(sendId: "legacy", content: "old")))
+        XCTAssertEqual(coord.stampUnowned(sourceIdentityHashHex: "aa"), 1)
+        XCTAssertEqual(coord.queue.pending().first?.sourceIdentityHashHex, "aa")
+        XCTAssertEqual(coord.stampUnowned(sourceIdentityHashHex: "bb"), 0,
+                       "an already-stamped entry must not be re-owned by another identity")
+        XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "bb").count, 0)
+        XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "aa").count, 1)
+    }
+
+    /// Dedup is scoped by (sourceIdentityHashHex, sendId): recording an id under
+    /// identity A must not suppress the same id under identity B.
+    func testDedupIsScopedBySourceIdentity() {
+        let coord = isolated()
+        XCTAssertTrue(coord.queue.append(entry(sendId: "shared", content: "from-a", sourceIdentityHashHex: "aa")))
+        XCTAssertTrue(coord.queue.append(entry(sendId: "shared", content: "from-b", sourceIdentityHashHex: "bb")))
+        XCTAssertTrue(coord.markSent("shared", sourceIdentityHashHex: "aa"))
+        XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "aa").count, 0)
+        XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "bb").count, 1,
+                       "the same sendId under another identity is a distinct send")
+    }
+
+    /// A held (foreign-identity) entry in the streaming replay must be retained
+    /// without keeping the retry loop alive.
+    func testStreamingReplayHeldEntryIsRetainedWithoutRetry() throws {
+        let queue = isolated().queue
+        XCTAssertTrue(queue.append(entry(sendId: "foreign", content: "held", sourceIdentityHashHex: "aa")))
+        let retry = try queue.replay(large: { _ in .retry }) { _ in .held }
+        XCTAssertFalse(retry, "held entries must not keep the retry loop alive")
+        XCTAssertEqual(queue.pending().count, 1, "held entries must be retained")
     }
 
     func testOutboxHexPreservesLeadingZerosAndSlicedData() {

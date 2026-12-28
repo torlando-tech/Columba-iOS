@@ -19,7 +19,7 @@ final class NodeHostContractTests: XCTestCase {
             switch request {
             case .resolvePath:
                 return ProxyIPC.encodeResponse(.ok(Data("{\"ok\":true}".utf8)))
-            case .lxmfSend(_, _, _, _, _, let fallback):
+            case .lxmfSend(_, _, _, _, _, let fallback, _):
                 XCTAssertEqual(fallback, "propagated")
                 return ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode(ProxySendOutcome(kind: .queued, detail: "hash"))))
             default:
@@ -208,7 +208,7 @@ final class NodeHostContractTests: XCTestCase {
     func testFallbackSurvivesCommandAndDurableOutboxRoundTrip() throws {
         let request = ProxyRequest.lxmfSend(destHashHex: "abc", content: "body", method: "direct", fieldsData: Data([1, 2]), sendId: "stable", failureFallbackMethod: "propagated")
         let wire = try ProxyIPC.encodeRequest(request)
-        guard case .lxmfSend(let hash, let body, let method, let fields, let id, let fallback) = try ProxyIPC.decodeRequest(wire) else {
+        guard case .lxmfSend(let hash, let body, let method, let fields, let id, let fallback, let source) = try ProxyIPC.decodeRequest(wire) else {
             return XCTFail("send did not survive framing")
         }
         XCTAssertEqual(hash, "abc")
@@ -217,7 +217,8 @@ final class NodeHostContractTests: XCTestCase {
         XCTAssertEqual(fields, Data([1, 2]))
         XCTAssertEqual(id, "stable")
         XCTAssertEqual(fallback, "propagated")
-        let entry = OutboxEntry(destHashHex: hash, content: body, method: method, fieldsData: fields, messageHashHex: nil, sendId: id, createdAt: 1, failureFallbackMethod: fallback)
+        XCTAssertNil(source)
+        let entry = OutboxEntry(destHashHex: hash, content: body, method: method, fieldsData: fields, messageHashHex: nil, sendId: id, createdAt: 1, failureFallbackMethod: fallback, sourceIdentityHashHex: source)
         XCTAssertEqual(try JSONDecoder().decode(OutboxEntry.self, from: JSONEncoder().encode(entry)), entry)
     }
 }

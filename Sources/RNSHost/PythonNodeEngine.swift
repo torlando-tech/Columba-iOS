@@ -24,6 +24,11 @@ final class PythonNodeEngine: @unchecked Sendable {
     private let outboxReplay: Result<OutboxReplayCoordinator, Error>
     private let replayLock = NSLock()
 
+    /// Identity hash of the node started by `start()` (from `local_info`).
+    /// Replay is scoped to this identity: entries owned by another identity are
+    /// held until that identity is active again.
+    private var currentSourceIdentityHashHex: String?
+
     /// The in-flight outbox-retry task (P1 #4). Non-nil while the node is up and
     /// the retry loop is armed. Guarded by `stateLock`; the task is cancelled in
     /// `stop()` so it can never outlive the node it is retrying for.
@@ -264,6 +269,11 @@ final class PythonNodeEngine: @unchecked Sendable {
             return nil
         }
         stateLock.lock(); isRunning = true; stateLock.unlock()
+        if let info = localInfo(),
+           let obj = Self.dict(from: info),
+           let hash = obj["identity_hash"] as? String, !hash.isEmpty {
+            currentSourceIdentityHashHex = hash
+        }
         ExtensionDiagLog.log("[NE-PY-RNS] start OK: \(result ?? "")")
         // Python-side stage breakdown (reticulum/identity/router/register) for
         // the [STARTUP] markers - localizes the low-RAM stall (issue #229).
@@ -476,12 +486,12 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// re-queue the same id) - skip it and return a "committed" dict so the caller
     /// treats it as sent. Otherwise send and, on a committed (`ok`) result, record
     /// the id so a later drain/restart does not send it again.
-    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false) -> [String: Any]? {
+    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false, sourceIdentityHashHex: String? = nil) -> [String: Any]? {
         guard let outboxReplay = try? self.outboxReplay.get() else {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend unavailable: durable outbox initialization failed")
             return ["ok": false, "reason": "durable-outbox-unavailable"]
         }
-        if let sendId, outboxReplay.sentIds.contains(sendId) {
+        if let sendId, outboxReplay.sentIds.contains(sendId, sourceIdentityHashHex: sourceIdentityHashHex) {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
@@ -513,7 +523,7 @@ final class PythonNodeEngine: @unchecked Sendable {
             // failure would make the app re-enqueue it and double-send, which is
             // strictly worse). Instead we surface it: mark the result so the send
             // path / operators can see the guard is degraded, and log loudly.
-            let persisted = outboxReplay.markSent(sendId)
+            let persisted = outboxReplay.markSent(sendId, sourceIdentityHashHex: sourceIdentityHashHex)
             if !persisted {
                 ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: sendId committed but NOT persisted to the sent-id store - lost-reply double-send guard is degraded for this send (id=\(sendId))")
                 res?["id_persisted"] = false
@@ -539,6 +549,9 @@ final class PythonNodeEngine: @unchecked Sendable {
             ExtensionDiagLog.log("[NE-PY-RNS] durable outbox initialization failed; retaining queue")
             return true
         }
+        if let current = currentSourceIdentityHashHex {
+            _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
+        }
         do {
             return try outboxReplay.queue.replay(large: { frame in
                 guard !Task.isCancelled else { return .retry }
@@ -547,23 +560,34 @@ final class PythonNodeEngine: @unchecked Sendable {
                 ]
                 guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else { return .retry }
                 if header["unreadable"] as? Bool == true { return .unreadable }
+                let source = header["source_identity_hash_hex"] as? String
+                if let source, let current = self.currentSourceIdentityHashHex, source != current {
+                    return .held
+                }
                 let id = header["send_id"] as? String
-                if let id, outboxReplay.sentIds.contains(id) { return .confirmed }
+                if let id, outboxReplay.sentIds.contains(id, sourceIdentityHashHex: source) { return .confirmed }
                 guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
                 if result["unreadable"] as? Bool == true { return .unreadable }
                 guard result["ok"] as? Bool == true else { return .retry }
-                return outboxReplay.markSent(id) ? .confirmed : .retry
+                return outboxReplay.markSent(id, sourceIdentityHashHex: source) ? .confirmed : .retry
             }, confirm: { entry in
-                guard !Task.isCancelled else { return false }
-                if let id = entry.sendId, outboxReplay.sentIds.contains(id) { return true }
+                guard !Task.isCancelled else { return .retry }
+                if let source = entry.sourceIdentityHashHex,
+                   let current = self.currentSourceIdentityHashHex, source != current {
+                    return .held
+                }
+                if let id = entry.sendId,
+                   outboxReplay.sentIds.contains(id, sourceIdentityHashHex: entry.sourceIdentityHashHex) {
+                    return .confirmed
+                }
                 let result = lxmfSend(
                     destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
                     fieldsHex: entry.fieldsData.map(OutboxEntry.hex) ?? "",
                     sendId: entry.sendId, failureFallbackMethod: entry.failureFallbackMethod,
-                    replay: true
+                    replay: true, sourceIdentityHashHex: entry.sourceIdentityHashHex
                 )
-                guard result?["ok"] as? Bool == true else { return false }
-                return result?["id_persisted"] as? Bool != false
+                guard result?["ok"] as? Bool == true else { return .retry }
+                return result?["id_persisted"] as? Bool != false ? .confirmed : .retry
             })
         } catch {
             ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")

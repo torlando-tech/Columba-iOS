@@ -26,12 +26,13 @@ final class ProxyDrainRaceTests: XCTestCase {
 
     private func makeBackend(
         send: @escaping @Sendable (Data) async -> Data?,
-        outboxQueue: OutboxQueue? = nil
+        outboxQueue: OutboxQueue? = nil,
+        sourceIdentityHashHexProvider: @escaping @Sendable () -> String? = { nil }
     ) -> ProxyRnsBackend {
         let queue = outboxQueue ?? OutboxQueue(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         )
-        return ProxyRnsBackend(send: send, outboxQueue: queue)
+        return ProxyRnsBackend(send: send, outboxQueue: queue, sourceIdentityHashHexProvider: sourceIdentityHashHexProvider)
     }
 
     // MARK: - IPC reply latch (control the drainEvents reply from the test)
@@ -406,6 +407,48 @@ extension ProxyDrainRaceTests {
         await backend.stop()
         lock.lock(); let finalReads = reads; lock.unlock()
         XCTAssertEqual(finalReads, 3)
+    }
+
+    /// Admission captures the app-side source identity even when the NE is down
+    /// (nil reply), and the live request carries the same identity.
+    func testAdmissionCapturesSourceIdentityWhenNEDown() async throws {
+        let identity = String(repeating: "a", count: 64)
+        let queue = OutboxQueue(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var seenSource: String?
+        let backend = makeBackend(send: { wire in
+            if let request = try? ProxyIPC.decodeRequest(wire),
+               case .lxmfSend(_, _, _, _, _, _, let source) = request {
+                seenSource = source
+            }
+            return nil
+        }, outboxQueue: queue, sourceIdentityHashHexProvider: { identity })
+        let outcome = try await backend.sendLxmfMessage(
+            destHashHex: "aa", content: "hi", method: .propagated,
+            failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
+            fileAttachments: nil, audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil)
+        XCTAssertEqual(seenSource, identity, "live request must carry the originating identity")
+        if case .queued = outcome {
+        } else {
+            XCTFail("NE down must queue durably: \(outcome)")
+        }
+        XCTAssertEqual(queue.pending().first?.sourceIdentityHashHex, identity,
+                       "admission must stamp the app-side identity, not the NE's cached localInfo")
+    }
+
+    /// Reaction admission is identity-scoped too (inline fieldsData path).
+    func testReactionAdmissionCapturesSourceIdentity() async throws {
+        let identity = String(repeating: "b", count: 64)
+        let queue = OutboxQueue(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let backend = makeBackend(send: { _ in nil }, outboxQueue: queue,
+                                  sourceIdentityHashHexProvider: { identity })
+        let outcome = try await backend.sendReaction(
+            destHashHex: "aa", targetMessageHashHex: String(repeating: "0", count: 64), emoji: "👍")
+        if case .queued = outcome {
+        } else {
+            XCTFail("reaction with NE down must queue durably: \(outcome)")
+        }
+        XCTAssertEqual(queue.pending().first?.sourceIdentityHashHex, identity)
     }
 
     func testDurableAdmissionFailureIsNotReportedAsQueued() async throws {

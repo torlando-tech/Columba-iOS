@@ -4596,7 +4596,10 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
     from outbox_wire import read_frame
     try:
         header = read_frame(fd, offset, length)
-        return {"send_id": header.get("sendId")}
+        result = {"send_id": header.get("sendId")}
+        if header.get("sourceIdentityHashHex") is not None:
+            result["source_identity_hash_hex"] = header["sourceIdentityHashHex"]
+        return result
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
 

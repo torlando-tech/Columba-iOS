@@ -216,10 +216,10 @@ enum NodeCommandDispatcher {
             }
             return .ok(try? JSONEncoder().encode([String]()))
 
-        case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
+        case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback, let sourceIdentityHashHex):
             // P1 #6: thread the app's stable sendId into the NE so the engine
             // dedups (a lost live reply + outbox replay can't double-send).
-            guard let res = engine.lxmfSend(destHashHex: destHashHex, content: content, method: method, fieldsHex: OutboxEntry.hex(fieldsData), sendId: sendId, failureFallbackMethod: fallback) else {
+            guard let res = engine.lxmfSend(destHashHex: destHashHex, content: content, method: method, fieldsHex: OutboxEntry.hex(fieldsData), sendId: sendId, failureFallbackMethod: fallback, sourceIdentityHashHex: sourceIdentityHashHex) else {
                 return .ok(try? JSONEncoder().encode(ProxySendOutcome(kind: .other, detail: "send dispatch failed")))
             }
             let outcome = Self.mapSendOutcome(res)

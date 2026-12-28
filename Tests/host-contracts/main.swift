@@ -36,11 +36,11 @@ require(!FileManager.default.fileExists(atPath: destination.appendingPathCompone
 
 let request = ProxyRequest.lxmfSend(destHashHex: "peer", content: "body", method: "direct", fieldsData: Data([1, 2]), sendId: "stable", failureFallbackMethod: "propagated")
 let decoded = try ProxyIPC.decodeRequest(ProxyIPC.encodeRequest(request))
-guard case .lxmfSend(let hash, let body, let method, let fields, let id, let fallback) = decoded else {
+guard case .lxmfSend(let hash, let body, let method, let fields, let id, let fallback, let source) = decoded else {
     fatalError("send command failed to round-trip")
 }
 require(hash == "peer" && body == "body" && method == "direct", "command must preserve send intent")
-require(fields == Data([1, 2]) && id == "stable" && fallback == "propagated", "command must retain fields, dedup, and fallback")
+require(fields == Data([1, 2]) && id == "stable" && fallback == "propagated" && source == nil, "command must retain fields, dedup, and fallback")
 let entry = OutboxEntry(destHashHex: hash, content: body, method: method, fieldsData: fields, messageHashHex: nil, sendId: id, createdAt: 1, failureFallbackMethod: fallback)
 let restored = try JSONDecoder().decode(OutboxEntry.self, from: JSONEncoder().encode(entry))
 require(restored == entry, "durable recovery must preserve the complete command")

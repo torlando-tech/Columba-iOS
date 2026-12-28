@@ -63,6 +63,14 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// NE-side at drain).
     public let createdAt: Double
 
+    /// Raw identity hash hex of the identity that originated this send
+    /// (`identity.hexHash`, the same key `AppGroupPaths.perIdentityDirectoryURL`
+    /// uses), captured app-side at admission. Replay is scoped to this identity:
+    /// an entry owned by another identity is held (retained, not sent) while a
+    /// different identity is active. `nil` on pre-migration entries; the first
+    /// replay attempt stamps the then-current identity before sending.
+    public let sourceIdentityHashHex: String?
+
     public init(
         destHashHex: String,
         content: String,
@@ -71,7 +79,8 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         messageHashHex: String?,
         sendId: String?,
         createdAt: Double,
-        failureFallbackMethod: String? = nil
+        failureFallbackMethod: String? = nil,
+        sourceIdentityHashHex: String? = nil
     ) {
         self.destHashHex = destHashHex
         self.content = content
@@ -81,6 +90,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         self.sendId = sendId
         self.createdAt = createdAt
         self.failureFallbackMethod = failureFallbackMethod
+        self.sourceIdentityHashHex = sourceIdentityHashHex
     }
 
     /// One allocation for the bridge string, including multi-MiB attachments.
@@ -108,7 +118,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// sibling that failed, which would lose the failed message forever.
     public var legacyKey: String {
         let fieldsHex = fieldsData.map(Self.hex) ?? ""
-        return [destHashHex, content, method, fieldsHex, createdAt.description].joined(separator: "\u{1F}")
+        return [destHashHex, content, method, fieldsHex, createdAt.description, sourceIdentityHashHex ?? ""].joined(separator: "\u{1F}")
     }
 
     /// Tolerant decode: an on-disk entry written before `sendId` existed (no key)
@@ -123,6 +133,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         fieldsData = try c.decodeIfPresent(Data.self, forKey: .fieldsData)
         messageHashHex = try c.decodeIfPresent(String.self, forKey: .messageHashHex)
         sendId = try c.decodeIfPresent(String.self, forKey: .sendId)
+        sourceIdentityHashHex = try c.decodeIfPresent(String.self, forKey: .sourceIdentityHashHex)
         createdAt = try c.decode(Double.self, forKey: .createdAt)
     }
 }
