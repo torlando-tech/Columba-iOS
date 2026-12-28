@@ -32,7 +32,6 @@ import types
 from typing import Any
 
 if __package__:
-    from . import heap_sampler
     from .inbound_persistence import EVENTS_NOTIFICATION, InboxStore
     from .ingress_retry import (
         IngressRetryStore,
@@ -42,7 +41,6 @@ if __package__:
         retry_lines as _retry_lines,
     )
 else:
-    import heap_sampler
     from inbound_persistence import EVENTS_NOTIFICATION, InboxStore
     from ingress_retry import (
         IngressRetryStore,
@@ -52,9 +50,38 @@ else:
         retry_lines as _retry_lines,
     )
 
-import importlib
+import importlib.util
 import platform as _platform
 import sys
+
+
+def _load_heap_sampler():
+    if __package__:
+        try:
+            from . import heap_sampler
+            return heap_sampler
+        except ModuleNotFoundError as exc:
+            if exc.name not in {__package__, f"{__package__}.heap_sampler"}:
+                raise
+    else:
+        try:
+            import heap_sampler
+            return heap_sampler
+        except ModuleNotFoundError as exc:
+            if exc.name != "heap_sampler":
+                raise
+
+    spec = importlib.util.spec_from_file_location(
+        "heap_sampler", os.path.join(os.path.dirname(__file__), "heap_sampler.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load heap_sampler")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+heap_sampler = _load_heap_sampler()
 
 # Redirect Python stdout/stderr to NSLog via os.write to the simulator's stderr fd,
 # which Xcode captures and `simctl spawn log stream` surfaces. Without this, RNS.log()
