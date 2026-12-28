@@ -61,13 +61,16 @@ def python_logical_expression(source, line, column):
         start = None
         end = None
         for token in tokens:
+            if token.type == tokenize.COMMENT:
+                if start is not None:
+                    end = token.end
+                continue
             if token.type in {
                 tokenize.ENCODING,
                 tokenize.ENDMARKER,
                 tokenize.INDENT,
                 tokenize.DEDENT,
                 tokenize.NL,
-                tokenize.COMMENT,
             }:
                 continue
             if token.type == tokenize.NEWLINE:
@@ -106,7 +109,7 @@ def python_logical_expression(source, line, column):
     return "\n".join(parts)
 
 
-def finding_expression(finding, root):
+def finding_expression(finding, root, logical_python=False):
     if finding.get("expression"):
         return normalized_expression(finding["expression"])
     path = Path(finding["file"])
@@ -117,7 +120,7 @@ def finding_expression(finding, root):
     line = int(finding["line"])
     if not 1 <= line <= len(lines):
         raise ValueError(f"{finding['file']}:{line}: finding location is outside the file")
-    if path.suffix == ".py":
+    if logical_python and path.suffix == ".py":
         expression = python_logical_expression(
             source, line, int(finding.get("column", 1))
         )
@@ -159,7 +162,7 @@ def actionlint_expression(item, root):
     return f"{expression} [SC{match.group('code')}]"
 
 
-def fingerprint_findings(findings, root=ROOT):
+def fingerprint_findings(findings, root=ROOT, logical_python=False):
     ordered = sorted(
         findings,
         key=lambda item: (
@@ -169,7 +172,7 @@ def fingerprint_findings(findings, root=ROOT):
     occurrences = {}
     result = []
     for finding in ordered:
-        expression = finding_expression(finding, root)
+        expression = finding_expression(finding, root, logical_python=logical_python)
         base = (finding["file"], finding["rule"], expression)
         occurrence = occurrences.get(base, 0) + 1
         occurrences[base] = occurrence
@@ -325,8 +328,13 @@ def main():
                 "shellcheck": shellcheck_findings(args.shellcheck),
                 "actionlint": actionlint_findings(args.actionlint, args.shellcheck),
             }
+        # Ruff points at the start of multiline expressions. Other tools keep
+        # physical-line identities, including Columba's inline noqa comments.
         current = {
-            tool: fingerprint_findings(findings) for tool, findings in current.items()
+            tool: fingerprint_findings(
+                findings, logical_python=(tool == "ruff")
+            )
+            for tool, findings in current.items()
         }
     except (KeyError, OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

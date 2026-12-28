@@ -267,13 +267,13 @@
     "file": "support/verify-flavor-artifact.py",
     "rule": "B904",
     "expression": "raise VerificationError( \"{} contains a non-UTF-8 @rpath dependency\".format(label) )",
-    "occurrence": 2
+    "occurrence": 1
   },
   {
     "file": "support/verify-flavor-artifact.py",
     "rule": "B904",
     "expression": "raise VerificationError( \"codesign returned malformed entitlements for {}: {}\".format(label, error) )",
-    "occurrence": 3
+    "occurrence": 1
   },
   {
     "file": "support/verify-flavor-artifact.py",
