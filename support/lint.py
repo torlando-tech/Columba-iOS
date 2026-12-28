@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run targeted Python, shell, and workflow lint checks with baselines.
+"""Run targeted Python, shell, workflow, and Columba lint checks with baselines.
 
 Baseline entries match the file, location, rule, and message. A finding is not
 suppressed merely because another finding has the same rule in the same file.
@@ -12,6 +12,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    from .columba_lint import columba_findings
+except ImportError:  # Direct execution: python3 support/lint.py
+    from columba_lint import columba_findings
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / "support" / "lint-baselines"
@@ -159,9 +164,14 @@ def parse_args():
     parser.add_argument("--shellcheck", default="shellcheck")
     parser.add_argument("--actionlint", default="actionlint")
     parser.add_argument(
+        "--columba-only",
+        action="store_true",
+        help="run only the Columba-specific correctness checks",
+    )
+    parser.add_argument(
         "--write-baseline",
         action="store_true",
-        help="review and replace all three JSON baselines with current findings",
+        help="review and replace the selected JSON baselines with current findings",
     )
     return parser.parse_args()
 
@@ -169,11 +179,14 @@ def parse_args():
 def main():
     args = parse_args()
     try:
-        current = {
-            "ruff": ruff_findings(args.ruff),
-            "shellcheck": shellcheck_findings(args.shellcheck),
-            "actionlint": actionlint_findings(args.actionlint, args.shellcheck),
-        }
+        if args.columba_only:
+            current = {"columba": columba_findings()}
+        else:
+            current = {
+                "ruff": ruff_findings(args.ruff),
+                "shellcheck": shellcheck_findings(args.shellcheck),
+                "actionlint": actionlint_findings(args.actionlint, args.shellcheck),
+            }
     except (KeyError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

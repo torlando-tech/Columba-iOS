@@ -33,6 +33,7 @@ REGISTRY = {
     "Tests/static/test_background_refresh_wiring.py": ("static", "unittest"),
     "Tests/static/test_ci_artifact_isolation.py": ("static", "unittest"),
     "Tests/static/test_collect_maestro_screenshots.py": ("static", "unittest"),
+    "Tests/static/test_columba_lint.py": ("static", "unittest"),
     "Tests/static/test_contacts_network_performance.py": ("static", "unittest"),
     "Tests/static/test_discovered_interfaces_contract.py": ("static", "unittest"),
     "Tests/static/test_explicit_destination_aspects.py": ("static", "unittest"),

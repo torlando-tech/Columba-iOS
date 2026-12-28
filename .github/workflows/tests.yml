@@ -26,7 +26,17 @@ jobs:
           python3 -m pip install "ruff==0.17.8"
           brew install shellcheck actionlint swiftlint
       - name: Run targeted lint checks
-        run: make lint PYTHON=python3
+        run: make lint-tools lint-swift PYTHON=python3
+
+  columba-lint:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run Columba correctness lint
+        run: make lint-columba PYTHON=python3
 
   startup-memory:
     runs-on: ubuntu-latest
