@@ -273,6 +273,15 @@ public final class TunnelManager: @unchecked Sendable {
         // applies on every interface (WiFi + cellular).
         mgr.isOnDemandEnabled = true
         mgr.onDemandRules = [NEOnDemandRuleConnect()]
+        #if DEBUG
+        if AppGroupPaths.isStartupMemoryTestActive {
+            // The runner starts and stops the NE explicitly between phases.
+            // Persistently disarm on-demand for this test install so killing
+            // the NE cannot create an unmeasured auto-restarted generation.
+            mgr.isOnDemandEnabled = false
+            mgr.onDemandRules = []
+        }
+        #endif
 
         let saveTask = Task { try await mgr.saveToPreferences() }
         guard await Self.awaitCompleted(saveTask, seconds: seconds) else {
@@ -288,7 +297,7 @@ public final class TunnelManager: @unchecked Sendable {
         manager = mgr
         isEnabled = true
         status = mgr.connection.status
-        logger.info("Tunnel config installed (on-demand connect enabled)")
+        logger.info("Tunnel config installed (on-demand enabled=\(mgr.isOnDemandEnabled))")
     }
 
     /// Start the tunnel extension. `seconds` bounds a fallback install (first
@@ -322,6 +331,16 @@ public final class TunnelManager: @unchecked Sendable {
     /// remains for transient internal stops where the auto-reconnect IS wanted.
     public func stop() {
         manager?.connection.stopVPNTunnel()
+        #if DEBUG
+        if AppGroupPaths.isStartupMemoryTestActive {
+            // Disarm only this in-memory configuration. The saved hosting
+            // selection remains untouched and a normal launch can reinstall it.
+            manager?.isOnDemandEnabled = false
+            manager?.onDemandRules = []
+            logger.info("Tunnel stopped for test (on-demand disarmed in memory)")
+            return
+        }
+        #endif
         logger.info("Tunnel stopped (on-demand still armed)")
     }
 

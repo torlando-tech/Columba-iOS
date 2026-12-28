@@ -100,7 +100,7 @@ final class NodeHostObservers: @unchecked Sendable {
     /// running node. No-op when Python isn't running (the value is still picked
     /// up at the next node `start`, which reads it from the same suite).
     private func refreshBlockUnknownSendersFilter() {
-        let value = UserDefaults(suiteName: "group.network.columba.Columba")?
+        let value = UserDefaults(suiteName: appGroupIdentifier)?
             .bool(forKey: "block_unknown_senders") ?? false
         PythonNodeEngine.shared.invoke(
             "set_block_unknown_senders",

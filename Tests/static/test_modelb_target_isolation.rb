@@ -16,13 +16,41 @@ class UnifiedHostingProjectTest < Minitest::Test
     target.source_build_phase.files_references.map { |r| r.real_path.relative_path_from(@project.project_dir).to_s }
   end
   def test_single_app_and_test_host
-    assert_equal %w[ColumbaApp ColumbaAppTests ColumbaNetworkExtension], @project.targets.map(&:name).sort
+    assert_equal %w[ColumbaApp ColumbaAppTests ColumbaNetworkExtension ColumbaStartupMemoryDebug ColumbaStartupMemoryDebugNetworkExtension], @project.targets.map(&:name).sort
     %w[ColumbaApp ColumbaAppTests].each do |name|
       @project.targets.find { |t| t.name == name }.build_configurations.each do |c|
         refute_match(/COLUMBA_RUNTIME_|COLUMBA_BACKEND_|ENABLE_NETWORK_EXTENSION/, c.build_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'].to_s)
       end
     end
   end
+  def test_startup_memory_targets_are_debug_only_and_isolated
+    app = @project.targets.find { |t| t.name == 'ColumbaStartupMemoryDebug' }
+    ne = @project.targets.find { |t| t.name == 'ColumbaStartupMemoryDebugNetworkExtension' }
+    refute_nil app
+    refute_nil ne
+    assert_equal 'network.columba.Columba.startup-memory', app.common_resolved_build_setting('PRODUCT_BUNDLE_IDENTIFIER')
+    assert_equal 'network.columba.Columba.startup-memory.tunnel', ne.common_resolved_build_setting('PRODUCT_BUNDLE_IDENTIFIER')
+    [app, ne].each do |target|
+      assert_equal ['Debug'], target.build_configurations.map(&:name)
+      assert_includes target.build_configurations.first.build_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'].to_s.split, 'COLUMBA_STARTUP_MEMORY_TEST'
+    end
+    assert_equal 'Sources/ColumbaApp/Resources/ColumbaStartupMemoryDebug.entitlements', app.build_configurations.first.build_settings['CODE_SIGN_ENTITLEMENTS']
+    assert_equal 'Sources/ColumbaNetworkExtension/ColumbaStartupMemoryDebugNetworkExtension.entitlements', ne.build_configurations.first.build_settings['CODE_SIGN_ENTITLEMENTS']
+    assert app.dependencies.any? { |dependency| dependency.target == ne }
+    embed = app.copy_files_build_phases.find { |phase| phase.name == 'Embed App Extensions' }
+    assert embed.files.any? { |file| file.file_ref == ne.product_reference }
+  end
+
+  def test_startup_memory_scheme_is_debug_only_and_not_archivable
+    scheme = File.read(File.join(ROOT, 'Columba.xcodeproj/xcshareddata/xcschemes/ColumbaStartupMemoryDebug.xcscheme'))
+    assert_includes scheme, 'buildForArchiving = "NO"'
+    assert_includes scheme, 'buildForProfiling = "NO"'
+    assert_includes scheme, 'buildConfiguration = "Debug"'
+    refute_includes scheme, 'buildConfiguration = "Release"'
+    production_scheme = File.read(File.join(ROOT, 'Columba.xcodeproj/xcshareddata/xcschemes/Columba.xcscheme'))
+    refute_includes production_scheme, 'ColumbaStartupMemoryDebug'
+  end
+
   def test_python_hosts_use_the_same_single_simulator_architecture
     %w[ColumbaApp ColumbaNetworkExtension].each do |name|
       @project.targets.find { |t| t.name == name }.build_configurations.each do |c|

@@ -77,6 +77,68 @@ public enum AppGroupPaths {
         )
     }
 
+    #if DEBUG
+    /// DEBUG-only startup-memory smoke-test namespace. The host writes a run
+    /// token to this marker; app and NE resolve the same token to an isolated
+    /// App-Group directory. No live identity database or outbox is touched.
+    private static let startupMemoryTestMarkerName = "startup-memory-test-active"
+    private static let startupMemoryTestRootName = "startup-memory-test"
+
+    private static func startupMemoryTestToken() -> String? {
+        guard let container = containerURL(),
+              let data = try? Data(contentsOf: container
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent(startupMemoryTestMarkerName)),
+              let token = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty,
+              token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" })
+        else { return nil }
+        return token
+    }
+
+    public static var startupMemoryTestDirectory: URL? {
+        guard let container = containerURL(), let token = startupMemoryTestToken() else {
+            return nil
+        }
+        let dir = container
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent(startupMemoryTestRootName, isDirectory: true)
+            .appendingPathComponent(token, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public static var isStartupMemoryTestActive: Bool {
+        startupMemoryTestDirectory != nil
+    }
+
+    /// Called only by the DEBUG cleanup launch argument. The marker is removed
+    /// first so a subsequent normal launch immediately returns to live paths.
+    public static func clearStartupMemoryTestLaunch() {
+        guard let container = containerURL() else { return }
+        let library = container.appendingPathComponent("Library", isDirectory: true)
+        // Older DEBUG builds stored replay checkpoints in UserDefaults. Remove
+        // only keys scoped to the disposable test root; preserve the live
+        // identity checkpoint and every user preference.
+        if let defaults = UserDefaults(suiteName: appGroupIdentifier) {
+            let testKeys = defaults.dictionaryRepresentation().keys.filter {
+                $0.contains("/Library/startup-memory-test/")
+            }
+            for key in testKeys {
+                defaults.removeObject(forKey: key)
+            }
+            defaults.synchronize()
+        }
+        // This root is exclusively owned by the DEBUG harness. Remove every
+        // prepare/run token, not just the token in the current marker.
+        try? FileManager.default.removeItem(at: library.appendingPathComponent(startupMemoryTestMarkerName))
+        try? FileManager.default.removeItem(
+            at: library.appendingPathComponent(startupMemoryTestRootName, isDirectory: true)
+        )
+    }
+    #endif
+
     /// URL of the App-Group-shared node-service v1 durable store (contract 5)
     /// — the single shared `columba-node.db` both the app's typed facade and the
     /// NE's node owner open (the shared durable seam). Rooted at the Columba
@@ -123,6 +185,9 @@ public enum AppGroupPaths {
     ///
     /// - Parameter identityHashHex: Hex of the raw identity hash (`identity.hexHash`).
     public static func perIdentityDirectoryURL(identityHashHex: String) -> URL? {
+        #if DEBUG
+        if let testDirectory = startupMemoryTestDirectory { return testDirectory }
+        #endif
         guard let container = containerURL() else { return nil }
         let dir = container
             .appendingPathComponent(columbaDirectoryName, isDirectory: true)
@@ -238,7 +303,16 @@ public enum AppGroupPaths {
     /// GRDB `messages.packed_lxmf` row holds `NE-WIRE-V1:<filename>`.
     /// Returns `nil` when the App-Group container is unavailable.
     public static func inboundWireDirectoryURL(containerURL: URL? = nil) -> URL? {
-        guard let container = containerURL ?? AppGroupPaths.containerURL() else { return nil }
+        let requestedContainer = containerURL ?? AppGroupPaths.containerURL()
+        #if DEBUG
+        if let testDirectory = startupMemoryTestDirectory,
+           requestedContainer == AppGroupPaths.containerURL() {
+            let dir = testDirectory.appendingPathComponent("ne-wire", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
+        #endif
+        guard let container = requestedContainer else { return nil }
         let dir = container
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("ne-wire", isDirectory: true)

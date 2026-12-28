@@ -17,6 +17,75 @@ import CoreBluetooth
 
 private let logger = Logger(subsystem: "network.columba.Columba", category: "ColumbaApp")
 
+#if DEBUG
+/// Physical-device startup-memory smoke-test launch modes. These arguments only
+/// select an isolated App-Group namespace and a temporary active hosting mode;
+/// the saved user hosting preference is never rewritten.
+private enum StartupMemoryTestLaunch {
+    static let prepare = "startup-memory-test-prepare"
+    static let run = "startup-memory-test-run"
+    static let cleanup = "startup-memory-test-cleanup"
+    static let appProbe = "startup-memory-test-app-probe"
+
+    static var isPrepare: Bool { ProcessInfo.processInfo.arguments.contains(prepare) }
+    static var isRun: Bool { ProcessInfo.processInfo.arguments.contains(run) }
+    static var isCleanup: Bool { ProcessInfo.processInfo.arguments.contains(cleanup) }
+    static var isAppProbe: Bool { ProcessInfo.processInfo.arguments.contains(appProbe) }
+
+    static func activate(_ mode: NodeHostingMode) -> NodeHostingMode {
+        // NodeHostingMode's active key is intentionally separate from the saved
+        // Settings selection. A normal launch restores the saved selection.
+        UserDefaults(suiteName: appGroupIdentifier)?
+            .set(mode.rawValue, forKey: "rnsActiveHostingMode")
+        return mode
+    }
+
+    static func cleanupIfRequested() {
+        guard isCleanup else { return }
+        AppGroupPaths.clearStartupMemoryTestLaunch()
+    }
+}
+
+/// App-process counterpart of NEMemoryTrace for the #271 replay measurement.
+/// It deliberately uses a separate JSONL file and never touches the NE ring.
+private final class StartupMemoryAppProbe {
+    private static var task: Task<Void, Never>?
+
+    static func startIfRequested() {
+        guard StartupMemoryTestLaunch.isAppProbe, task == nil else { return }
+        task = Task.detached {
+            while !Task.isCancelled {
+                let memory = MemoryFootprint.sample()
+                let sample: [String: Any] = [
+                    "wall_ms": Int64(Date().timeIntervalSince1970 * 1000),
+                    "uptime_ms": Int64(ProcessInfo.processInfo.systemUptime * 1000),
+                    "pid": Int32(ProcessInfo.processInfo.processIdentifier),
+                    "status": Int32(memory.status),
+                    "footprint": memory.footprint,
+                    "lifetime_peak": memory.lifetimePeak,
+                    "limit_remaining": memory.limitRemaining,
+                    "resident": memory.resident,
+                    "virtual": memory.virtual,
+                    "compressed": memory.compressed,
+                ]
+                if let directory = AppGroupPaths.startupMemoryTestDirectory,
+                   let data = try? JSONSerialization.data(withJSONObject: sample) {
+                    let url = directory.appendingPathComponent("app-memory.jsonl")
+                    if let handle = try? FileHandle(forWritingTo: url) {
+                        defer { try? handle.close() }
+                        try? handle.seekToEnd()
+                        try? handle.write(contentsOf: data + Data("\n".utf8))
+                    } else {
+                        try? (data + Data("\n".utf8)).write(to: url)
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+}
+#endif
+
 /// Main SwiftUI App entry point.
 ///
 
@@ -45,13 +114,23 @@ struct ColumbaApp: App {
             NodeHostingMode.saveSelection(.foreground)
         }
         #endif
-        return NodeHostingMode.activateSelection()
+        let active = NodeHostingMode.activateSelection()
+        #if DEBUG
+        if StartupMemoryTestLaunch.isPrepare { return StartupMemoryTestLaunch.activate(.foreground) }
+        if StartupMemoryTestLaunch.isRun { return StartupMemoryTestLaunch.activate(.networkExtension) }
+        if StartupMemoryTestLaunch.isCleanup { return StartupMemoryTestLaunch.activate(.foreground) }
+        #endif
+        return active
     }()
 
     // MARK: - Init
 
     init() {
         _ = Self.launchHostingMode
+        #if DEBUG
+        StartupMemoryTestLaunch.cleanupIfRequested()
+        StartupMemoryAppProbe.startIfRequested()
+        #endif
         #if os(iOS)
         // GRDB's opt-in flag listens to explicit suspension notifications,
         // not UIKit lifecycle events. Install the process-wide bridge even

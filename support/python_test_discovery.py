@@ -87,6 +87,7 @@ REGISTRY = {
     "Tests/static/test_rns_startup_storage.py": ("reference", "unittest"),
     "Tests/static/test_runtime_thermal_instrumentation.py": ("static", "unittest"),
     "Tests/static/test_sqlite_memory_budget.py": ("startup-memory", "unittest"),
+    "Tests/static/test_startup_memory_device.py": ("startup-memory", "unittest"),
     "Tests/static/test_streaming_validation_pin.py": ("reference", "unittest"),
     "Tests/static/test_swift_concurrency_warnings.py": ("static", "unittest"),
     "Tests/static/test_swift_python_compatibility.py": ("static", "unittest"),
@@ -106,6 +107,7 @@ REGISTRY = {
     "Tests/interop/test_telemetry.py": ("interop", "pytest"),
     "Tests/interop/test_voice.py": ("interop", "pytest"),
     "Tests/interop/test_voice_call_history.py": ("interop", "pytest"),
+    "support/startup_memory_device_test.py": ("startup-memory", "unittest"),
 }
 
 LANES = {

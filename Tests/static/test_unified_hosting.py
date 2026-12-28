@@ -15,6 +15,7 @@ class UnifiedHostingContracts(unittest.TestCase):
             "Sources/Shared/ProxyIPC.swift",
             "Sources/Shared/AppGroupPaths.swift",
             "Sources/Shared/OutboxEntry.swift",
+            "Sources/Shared/AppGroupConstants.swift",
             "Sources/Shared/NodeHostingMode.swift",
             "Sources/Shared/NodeStateMigration.swift",
             "Sources/RNSHost/NodeProcessLease.swift",
