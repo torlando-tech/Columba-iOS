@@ -276,6 +276,35 @@ print("full replay sequence ok")
         self.assertLess(engine.index("stampUnowned(sourceIdentityHashHex: current)"),
                         engine.index("outboxReplay.queue.replay("))
 
+    def test_replay_identity_gate_fails_closed(self):
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        # One shared fail-closed gate, applied to both dispatch paths.
+        self.assertIn("static func isReplayHeld(", engine)
+        self.assertIn("guard let current = currentSourceIdentityHashHex else { return true }", engine)
+        self.assertEqual(engine.count("Self.isReplayHeld(sourceIdentityHashHex:"), 2,
+                         "large/staged and confirm callbacks must both gate on the running identity")
+        # The gate must precede every Python dispatch in replayOutbox.
+        replay = engine[engine.index("func replayOutbox()"):]
+        self.assertLess(replay.index("isReplayHeld(sourceIdentityHashHex: source"),
+                         replay.index('call("send_outbox_frame"'))
+        self.assertLess(replay.index("isReplayHeld(sourceIdentityHashHex: entry.sourceIdentityHashHex"),
+                         replay.index("lxmfSend("))
+        # The old permissive guard (unknown running identity dispatched) is gone.
+        self.assertNotIn("if let source, let current = self.currentSourceIdentityHashHex, source != current", engine)
+        self.assertNotIn("if let source = entry.sourceIdentityHashHex,\n                   let current = self.currentSourceIdentityHashHex, source != current", engine)
+
+    def test_identity_cache_cleared_on_lifecycle_transitions(self):
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        stop_body = engine[engine.index("func stop()"):engine.index("func releaseLeaseForBackground()")]
+        self.assertIn("currentSourceIdentityHashHex = nil", stop_body,
+                      "stop() must clear the cached identity so a restart cannot resurrect it")
+        start_body = engine[engine.index("func start("):engine.index("func armReplayRetry()")]
+        self.assertIn("currentSourceIdentityHashHex = nil", start_body,
+                      "start() must clear the cached identity before re-establishing it")
+        self.assertLess(start_body.index("currentSourceIdentityHashHex = nil"),
+                        start_body.index("currentSourceIdentityHashHex = hash"),
+                        "a failed identity lookup during restart must leave the cache nil, not stale")
+
     def test_cleanup_collects_references_during_streaming(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
         # Cleanup must never materialize the whole queue to learn which

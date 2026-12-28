@@ -329,6 +329,27 @@ final class OutboxReplayDedupTests: XCTestCase {
         XCTAssertEqual(coord.pendingReplays(sourceIdentityHashHex: "aa").count, 1)
     }
 
+    /// Replay dispatch fails closed when the running identity is unknown:
+    /// an owned entry must be held (not dispatched to Python) until the
+    /// running identity is known and matches. This is the gate both the
+    /// large/staged-frame and confirm replay callbacks apply.
+    func testReplayHeldWhenRunningIdentityUnknown() {
+        XCTAssertTrue(PythonNodeEngine.isReplayHeld(sourceIdentityHashHex: "aa", currentSourceIdentityHashHex: nil),
+                      "owned entry must be held while the running identity is unknown")
+        XCTAssertTrue(PythonNodeEngine.isReplayHeld(sourceIdentityHashHex: nil, currentSourceIdentityHashHex: nil),
+                      "unowned entry must be held while the running identity is unknown")
+    }
+
+    /// A mismatched source identity is held (existing behavior preserved),
+    /// while a matching identity dispatches.
+    func testReplayHeldOnMismatchedIdentityAndDispatchesOnMatch() {
+        XCTAssertTrue(PythonNodeEngine.isReplayHeld(sourceIdentityHashHex: "aa", currentSourceIdentityHashHex: "bb"))
+        XCTAssertFalse(PythonNodeEngine.isReplayHeld(sourceIdentityHashHex: "aa", currentSourceIdentityHashHex: "aa"))
+        // Legacy unowned entries are stamped with the running identity before
+        // the streaming pass, so a nil source with a known identity dispatches.
+        XCTAssertFalse(PythonNodeEngine.isReplayHeld(sourceIdentityHashHex: nil, currentSourceIdentityHashHex: "aa"))
+    }
+
     /// Dedup is scoped by (sourceIdentityHashHex, sendId): recording an id under
     /// identity A must not suppress the same id under identity B.
     func testDedupIsScopedBySourceIdentity() {

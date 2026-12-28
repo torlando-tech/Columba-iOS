@@ -217,6 +217,9 @@ final class PythonNodeEngine: @unchecked Sendable {
         let restarting = !isRunning
         stateLock.unlock()
         if restarting {
+            // A new incarnation must re-establish its identity from
+            // `local_info`; never carry a previous incarnation's hash.
+            currentSourceIdentityHashHex = nil
             PythonNodeBridgeHook.shared.discardPendingEvents()
         }
         if PythonNodeRuntime.shared.state != .running {
@@ -269,6 +272,9 @@ final class PythonNodeEngine: @unchecked Sendable {
             return nil
         }
         stateLock.lock(); isRunning = true; stateLock.unlock()
+        // Clear before re-establishing: a failed identity lookup must leave
+        // the cache nil (fail-closed replay), not a stale previous value.
+        currentSourceIdentityHashHex = nil
         if let info = localInfo(),
            let obj = Self.dict(from: info),
            let hash = obj["identity_hash"] as? String, !hash.isEmpty {
@@ -361,6 +367,10 @@ final class PythonNodeEngine: @unchecked Sendable {
     func stop() -> Bool {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
+        // Drop the cached identity on every stop path (including the
+        // not-running early return) so a restart can never resurrect a
+        // stale identity from a previous incarnation.
+        currentSourceIdentityHashHex = nil
         guard PythonNodeRuntime.shared.state == .running else { return !isRunning }
         guard let reply = PythonNodeRuntime.shared.callBridge("stop", payload: Self.payload(kwargs: [:]) ?? "{}"), Self.parse(reply)?.ok == true else {
             ExtensionDiagLog.log("[RNS-HOST] stop failed; retaining process ownership")
@@ -568,6 +578,18 @@ final class PythonNodeEngine: @unchecked Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
+    /// Fail-closed identity gate for replay dispatch. A replay may dispatch
+    /// only when the running identity is known and, for owned entries, matches
+    /// the entry's source identity. Unowned (legacy) entries are stamped with
+    /// the running identity before the streaming pass, so a nil source with a
+    /// known running identity may dispatch; an unknown running identity holds
+    /// every entry, owned or not.
+    static func isReplayHeld(sourceIdentityHashHex: String?, currentSourceIdentityHashHex: String?) -> Bool {
+        guard let current = currentSourceIdentityHashHex else { return true }
+        guard let source = sourceIdentityHashHex else { return false }
+        return source != current
+    }
+
     /// Replay any durable outbox entries through the (deduped) send path. Called
     /// at the end of `start()` and whenever the app wakes a healthy node after
     /// durable admission (P1 #3: stranded sends). Each entry is sent with its
@@ -621,7 +643,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                     referencedFileNames.insert(fileName)
                 }
                 let source = header["source_identity_hash_hex"] as? String
-                if let source, let current = self.currentSourceIdentityHashHex, source != current {
+                if Self.isReplayHeld(sourceIdentityHashHex: source, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
                     return .held
                 }
                 let id = header["send_id"] as? String
@@ -649,8 +671,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                     referencedFileNames.insert(fileName)
                 }
                 guard !Task.isCancelled else { return .retry }
-                if let source = entry.sourceIdentityHashHex,
-                   let current = self.currentSourceIdentityHashHex, source != current {
+                if Self.isReplayHeld(sourceIdentityHashHex: entry.sourceIdentityHashHex, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
                     return .held
                 }
                 if let id = entry.sendId,
