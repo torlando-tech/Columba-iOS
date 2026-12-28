@@ -25,7 +25,7 @@ let entry = OutboxEntry(
     fieldsData: fields,
     messageHashHex: entryObject["messageHashHex"] as? String,
     sendId: entryObject["sendId"] as? String,
-    createdAt: (entryObject["createdAt"] as! NSNumber).doubleValue,
+    createdAt: try required(entryObject["createdAt"] as? NSNumber).doubleValue,
     failureFallbackMethod: entryObject["failureFallbackMethod"] as? String
 )
 let queue = OutboxQueue(fileURL: output.appendingPathComponent("outbox.bin"))
