@@ -13,7 +13,7 @@ import json
 import sqlite3
 import threading
 import time
-from typing import Any, Callable
+from typing import Callable
 
 
 EVENTS_NOTIFICATION = "network.columba.events"

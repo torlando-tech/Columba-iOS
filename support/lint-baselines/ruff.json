@@ -281,42 +281,42 @@
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 52,
+    "line": 66,
     "column": 34,
     "rule": "E701",
     "message": "Multiple statements on one line (colon)"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 116,
+    "line": 130,
     "column": 1,
     "rule": "E402",
     "message": "Module level import not at top of file"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 3866,
+    "line": 3286,
     "column": 20,
     "rule": "E741",
     "message": "Ambiguous variable name: `l`"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 5718,
+    "line": 5138,
     "column": 41,
     "rule": "E701",
     "message": "Multiple statements on one line (colon)"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 5783,
+    "line": 5203,
     "column": 29,
     "rule": "F841",
     "message": "Local variable `e` is assigned to but never used"
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 5799,
+    "line": 5219,
     "column": 29,
     "rule": "F841",
     "message": "Local variable `e` is assigned to but never used"
