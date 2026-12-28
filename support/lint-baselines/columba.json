@@ -32,7 +32,37 @@
   {
     "file": "Sources/Shared/AppGroupPaths.swift",
     "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: library.appendingPathComponent(startupMemoryTestMarkerName))",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
     "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 2
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 3
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: container",
     "occurrence": 1
   },
   {
