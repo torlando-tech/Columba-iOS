@@ -5,6 +5,8 @@ import tempfile
 import tracemalloc
 import unittest
 
+from Tests.static.memory_scaling import run_isolated
+
 
 class StartupStorageTests(unittest.TestCase):
     def test_known_destination_loader_preserves_every_peer_without_batch_copy(self):
@@ -97,3 +99,13 @@ class StartupStorageTests(unittest.TestCase):
             _table_count(io.BytesIO())
         with self.assertRaises(ValueError):
             _table_count(io.BytesIO(umsgpack.packb({})))
+
+
+class MemoryScalingProductionPathTests(unittest.TestCase):
+    def test_known_destinations_workload_uses_pinned_reader(self):
+        report = run_isolated("known_destinations", 100, require_rns=True)
+        details = report["details"]
+        self.assertEqual(details["fixture_mode"], "production")
+        self.assertFalse(details["calibration_only"])
+        self.assertEqual(details["reader_calls"], 1)
+        self.assertEqual(details["known"], 100)

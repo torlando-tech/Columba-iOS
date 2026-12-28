@@ -1,6 +1,13 @@
 SHELL := /bin/sh
 
 PYTHON ?= python3
+DEVICE_UDID ?=
+DEVICE_BUNDLE_ID ?= network.columba.Columba
+DEVICE_APP_GROUP ?= group.network.columba.Columba
+DEVICE_TRAFFIC_COMMAND ?=
+DEVICE_WORKLOAD ?= attachments
+DEVICE_SIZE ?= 33554432
+DEVICE_STRESS_TIMEOUT ?= 120
 SWIFT ?= swift
 SWIFTC ?= swiftc
 XCODEBUILD ?= xcodebuild
@@ -47,6 +54,24 @@ test-swift:
 test-memory:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
 	@$(PYTHON) -B -m unittest -v `$(DISCOVERY) modules --lane startup-memory --runner unittest`
+
+.PHONY: test-memory-device
+
+# Manual physical-device lane.  The traffic command must drive a real peer/app
+# workload; this target never substitutes a simulator or a synthetic pass.
+test-memory-device:
+	@test "$$(uname -s)" = Darwin || { echo "error: test-memory-device requires macOS and devicectl" >&2; exit 1; }
+	@command -v xcrun >/dev/null 2>&1 || { echo "error: xcrun/devicectl is required" >&2; exit 1; }
+	@test -n "$(DEVICE_UDID)" || { echo "error: set DEVICE_UDID to a physical device" >&2; exit 1; }
+	@test -n "$(DEVICE_TRAFFIC_COMMAND)" || { echo "error: set DEVICE_TRAFFIC_COMMAND to a real traffic driver" >&2; exit 1; }
+	$(PYTHON) Tests/device/ne_memory_stress.py \
+	  --device "$(DEVICE_UDID)" \
+	  --bundle-id "$(DEVICE_BUNDLE_ID)" \
+	  --app-group "$(DEVICE_APP_GROUP)" \
+	  --traffic-command "$(DEVICE_TRAFFIC_COMMAND)" \
+	  --workload "$(DEVICE_WORKLOAD)" \
+	  --size "$(DEVICE_SIZE)" \
+	  --timeout "$(DEVICE_STRESS_TIMEOUT)"
 
 test-contracts:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
