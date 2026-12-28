@@ -1,12 +1,5 @@
 [
   {
-    "file": "Sources/ColumbaApp/Services/NodeNetworkTransport.swift",
-    "line": 1,
-    "column": 1,
-    "rule": "xcode-target-membership",
-    "message": "missing Xcode target membership: ColumbaApp"
-  },
-  {
     "file": "Sources/RNSHost/LocalNodeAdapter.swift",
     "line": 1,
     "column": 1,
@@ -185,13 +178,6 @@
     "file": "app/rns_bridge.py",
     "line": 1984,
     "column": 28,
-    "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1985,
-    "column": 30,
     "rule": "payload-to-hex",
     "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
   },
