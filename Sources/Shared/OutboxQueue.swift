@@ -193,18 +193,28 @@ public final class OutboxQueue: @unchecked Sendable {
             }
             start = end
         }
-        if let fields = entry.fieldsData {
-            try file.write(contentsOf: Data("\",\"fieldsData\":\"".utf8))
-            // A multiple of three keeps padding confined to the final chunk.
-            let step = 48 * 1024
-            for index in stride(from: fields.startIndex, to: fields.endIndex, by: step) {
-                try autoreleasepool {
-                    let bytes = fields[index..<min(index + step, fields.endIndex)]
-                    try file.write(contentsOf: bytes.base64EncodedData())
+        if let staged = entry.stagedFile {
+            // The reference is small JSON metadata; the payload remains in the
+            // App-Group staged file until replay confirms the send.
+            try file.write(contentsOf: Data("\",\"stagedFile\":".utf8))
+            try file.write(contentsOf: try JSONEncoder().encode(staged))
+            try file.write(contentsOf: Data("}".utf8))
+        } else {
+            if let fields = entry.fieldsData {
+                // Legacy inline entries remain decodable. New live sends use
+                // stagedFile above and never take this base64 path.
+                try file.write(contentsOf: Data("\",\"fieldsData\":\"".utf8))
+                // A multiple of three keeps padding confined to the final chunk.
+                let step = 48 * 1024
+                for index in stride(from: fields.startIndex, to: fields.endIndex, by: step) {
+                    try autoreleasepool {
+                        let bytes = fields[index..<min(index + step, fields.endIndex)]
+                        try file.write(contentsOf: bytes.base64EncodedData())
+                    }
                 }
             }
+            try file.write(contentsOf: Data("\"}".utf8))
         }
-        try file.write(contentsOf: Data("\"}".utf8))
     }
 
     /// Read every pending entry and clear the queue (called by the NE once its node
@@ -289,6 +299,15 @@ public final class OutboxQueue: @unchecked Sendable {
                       bytes.count == length,
                       let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes)
                 else { return .unreadable }
+                if entry.stagedFile != nil {
+                    // The record itself is small, but its fields live in a
+                    // separate file. Use the same bounded Python replay path as
+                    // large legacy frames instead of hex-encoding fieldsData.
+                    return large(Frame(
+                        descriptor: input.fileDescriptor,
+                        offset: offset + 4, length: length
+                    ))
+                }
                 return confirm(entry) ? .confirmed : .retry
             }
             switch outcome {

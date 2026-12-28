@@ -118,63 +118,6 @@ public enum ProxyIPC {
     }
 }
 
-// MARK: - Staged files
-
-/// A bounded byte range in the App-Group staged-fields directory. The reference
-/// contains no payload bytes; both hosts resolve it through `AppGroupPaths`.
-public struct StagedFileReference: Codable, Sendable, Equatable {
-    public let fileName: String
-    public let offset: UInt64
-    public let length: UInt64
-
-    public enum Error: Swift.Error {
-        case invalidFileName
-        case invalidRange
-    }
-
-    public init(fileName: String, offset: UInt64 = 0, length: UInt64) throws {
-        guard Self.isValidFileName(fileName) else { throw Error.invalidFileName }
-        guard Self.isValidRange(offset: offset, length: length) else { throw Error.invalidRange }
-        self.fileName = fileName
-        self.offset = offset
-        self.length = length
-    }
-
-    private static func isValidFileName(_ fileName: String) -> Bool {
-        !fileName.isEmpty && fileName != "." && fileName != ".." &&
-        !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("\0") &&
-        URL(fileURLWithPath: fileName).lastPathComponent == fileName
-    }
-
-    private static func isValidRange(offset: UInt64, length: UInt64) -> Bool {
-        offset <= UInt64.max - length
-    }
-
-    static func isValid(fileName: String, offset: UInt64, length: UInt64) -> Bool {
-        isValidFileName(fileName) && isValidRange(offset: offset, length: length)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case fileName, offset, length
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let fileName = try c.decode(String.self, forKey: .fileName)
-        let offset = try c.decode(UInt64.self, forKey: .offset)
-        let length = try c.decode(UInt64.self, forKey: .length)
-        guard Self.isValid(fileName: fileName, offset: offset, length: length) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .fileName, in: c,
-                debugDescription: "Invalid staged file name or byte range"
-            )
-        }
-        self.fileName = fileName
-        self.offset = offset
-        self.length = length
-    }
-}
-
 // MARK: - Request
 
 /// A node-owning operation the app marshals to the NE. The set is

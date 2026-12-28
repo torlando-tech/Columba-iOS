@@ -534,6 +534,21 @@ final class PythonNodeEngine: @unchecked Sendable {
         return res
     }
 
+    private static func removeReplayStagedFile(_ value: Any?) {
+        guard let staged = value as? [String: Any],
+              let fileName = staged["fileName"] as? String,
+              let offset = (staged["offset"] as? NSNumber)?.uint64Value,
+              let length = (staged["length"] as? NSNumber)?.uint64Value,
+              let reference = try? StagedFileReference(
+                fileName: fileName, offset: offset, length: length
+              ), let url = AppGroupPaths.stagedFileURL(
+                reference, containerURL: AppGroupPaths.containerURL()
+              ) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
     /// Replay any durable outbox entries through the (deduped) send path. Called
     /// once at the end of `start()`, after the Python node is fully up (P1 #3:
     /// stranded sends). Each entry is sent with its stable `sendId`; the dedup
@@ -547,17 +562,29 @@ final class PythonNodeEngine: @unchecked Sendable {
         do {
             return try outboxReplay.queue.replay(large: { frame in
                 guard !Task.isCancelled else { return .retry }
-                let args: [String: Any] = [
+                var args: [String: Any] = [
                     "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
                 ]
                 guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else { return .retry }
                 if header["unreadable"] as? Bool == true { return .unreadable }
                 let id = header["send_id"] as? String
-                if let id, outboxReplay.sentIds.contains(id) { return .confirmed }
+                if let id, outboxReplay.sentIds.contains(id) {
+                    Self.removeReplayStagedFile(header["staged_file"])
+                    return .confirmed
+                }
+                if let stagingDirectory = AppGroupPaths.stagedFieldsDirectoryURL(
+                    containerURL: AppGroupPaths.containerURL()
+                ) {
+                    args["staging_dir"] = stagingDirectory.path
+                }
                 guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
                 if result["unreadable"] as? Bool == true { return .unreadable }
                 guard result["ok"] as? Bool == true else { return .retry }
-                return outboxReplay.markSent(id) ? .confirmed : .retry
+                let confirmed = outboxReplay.markSent(id)
+                if confirmed {
+                    Self.removeReplayStagedFile(result["staged_file"])
+                }
+                return confirmed ? .confirmed : .retry
             }, confirm: { entry in
                 guard !Task.isCancelled else { return false }
                 if let id = entry.sendId, outboxReplay.sentIds.contains(id) { return true }

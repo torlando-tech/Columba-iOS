@@ -217,6 +217,9 @@ final class NodeHostContractTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let payload = Data(repeating: 0xab, count: 2 * 1024 * 1024 + 17)
+        let source = root.appendingPathComponent("large.bin")
+        try payload.write(to: source)
+        let attachment = RnsFileAttachment(name: "large.bin", fileURL: source)
         let probe = StagedProbe()
         let backend = ProxyRnsBackend(send: { wire in
             probe.wire = wire
@@ -249,7 +252,12 @@ final class NodeHostContractTests: XCTestCase {
             return ProxyIPC.encodeResponse(response)
         }, outboxQueue: OutboxQueue(fileURL: root.appendingPathComponent("outbox")), stagingContainerURL: root)
 
-        let outcome = try await sendExtraFields(backend, payload)
+        let outcome = try await backend.sendLxmfMessage(
+            destHashHex: "abc", content: "body", method: .propagated,
+            failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
+            fileAttachments: [attachment], audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil
+        )
         XCTAssertEqual(outcome, .queued(messageHash: "hash"))
         guard let reference = probe.reference, let stagedBytes = probe.stagedBytes,
               let dispatchedBytes = probe.dispatchedBytes, let wire = probe.wire else {
@@ -258,6 +266,13 @@ final class NodeHostContractTests: XCTestCase {
         XCTAssertEqual(reference.offset, 0)
         XCTAssertEqual(reference.length, UInt64(stagedBytes.count))
         XCTAssertGreaterThan(stagedBytes.count, payload.count)
+        let expectedFields = LxmfFieldCodec.buildFieldMap(
+            imageData: nil, imageFormat: nil,
+            fileAttachments: [RnsFileAttachment(name: "large.bin", data: payload)],
+            audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil
+        )
+        XCTAssertEqual(stagedBytes, LxmfFieldCodec.pack(expectedFields))
         XCTAssertEqual(dispatchedBytes, stagedBytes)
         XCTAssertTrue(probe.readOnly, "NE descriptor must be read-only")
         XCTAssertNotNil(probe.descriptor)
@@ -270,7 +285,7 @@ final class NodeHostContractTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "live completion releases the staged file")
     }
 
-    func testAmbiguousStagedReplyQueuesBeforeCleanup() async throws {
+    func testAmbiguousStagedReplyQueuesWithoutReleasingFields() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -292,11 +307,14 @@ final class NodeHostContractTests: XCTestCase {
               let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
             return XCTFail("staged request was not sent")
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "durable replay still needs the staged fields")
         let entries = OutboxQueue(fileURL: outboxURL).drainAll()
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.sendId, probe.sendId)
-        XCTAssertGreaterThan(entries.first?.fieldsData?.count ?? 0, 0)
+        XCTAssertNil(entries.first?.fieldsData)
+        XCTAssertEqual(entries.first?.stagedFile, reference)
+        let record = try Data(contentsOf: outboxURL)
+        XCTAssertNil(record.range(of: Data("\"fieldsData\"".utf8)))
     }
 
     func testStagedFileSurvivesDurableAdmissionFailure() async throws {

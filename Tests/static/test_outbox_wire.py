@@ -55,7 +55,8 @@ class OutboxWireTests(unittest.TestCase):
                   _put=lambda kind, **payload: None)
         tree = ast.parse((APP / "rns_bridge.py").read_text())
         nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-                 and n.name in ("send_fields_file", "send_opportunistic")]
+                 and n.name in ("send_fields_file", "send_opportunistic",
+                                "send_outbox_frame", "outbox_header")]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "rns_bridge.py", "exec"), ns)
         return ns
 
@@ -219,6 +220,52 @@ class OutboxWireTests(unittest.TestCase):
         self.assertFalse(invalid["ok"])
         self.assertEqual(invalid["reason"], "invalid-fields")
         self.assertEqual([], router.pending_outbound)
+
+    def test_staged_outbox_replay_streams_fields_without_base64(self):
+        w = self.w
+        size = 2 * 1024 * 1024 + 31
+        fields = {5: [["large.bin", bytes(range(256)) * (size // 256)]]}
+        packed = w.mp.packb(fields)
+        with tempfile.TemporaryDirectory() as staging:
+            path = Path(staging) / "canonical.fields"
+            path.write_bytes(packed)
+            record = dict(
+                destHashHex=self.target.hash.hex(), content="durable 你好",
+                method="direct", sendId="staged-send", createdAt=1.0,
+                stagedFile=dict(fileName=path.name, offset=0, length=len(packed)),
+            )
+            wire = json.dumps(record, ensure_ascii=False).encode()
+            self.queue.seek(0)
+            self.queue.write(wire)
+            self.queue.flush()
+            router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+            def enqueue(msg):
+                msg.pack()
+                router.pending_outbound.append(msg)
+
+            router.handle_outbound = enqueue
+            ns = self.live_send_namespace(router)
+            tracemalloc.start()
+            try:
+                with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+                    result = ns["send_outbox_frame"](
+                        self.queue.fileno(), 0, len(wire), staging_dir=staging)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["staged_file"]["fileName"], path.name)
+            self.assertLess(peak, 2 * 1024 * 1024)
+            self.assertEqual(len(router.pending_outbound), 1)
+            msg = router.pending_outbound[0]
+            self.assertIsInstance(msg, w.FileMessage)
+            self.assertEqual(b"".join(w._chunks(msg.body.fields)), packed)
+            self.assertEqual(b"".join(w._chunks(msg.body.content)), "durable 你好".encode())
+            msg.body.content.close()
+            msg.body.fields.close()
+            if msg.packed is not None:
+                msg.packed.close()
 
     def test_padded_base64_ends_exactly_at_chunk_boundary(self):
         for padding in (1, 2):
