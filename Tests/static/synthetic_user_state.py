@@ -441,8 +441,9 @@ def _add_file_attachments(identity: IdentityFixture, count: int, size: int) -> N
     records = []
     with sqlite3.connect(str(identity.database)) as conn:
         for index in range(count):
+            wire_message_id = digest(identity.identity_hash, "message", 1000 + index)
             path = write_patterned_file(
-                identity.wire_directory / f"synthetic-attachment-{index}.bin", size, 80 + index,
+                identity.wire_directory / f"{wire_message_id.hex()}.lxmf", size, 80 + index,
             )
             paths.append(path)
             message_id = _insert_message(
@@ -551,7 +552,7 @@ def build_user_state(
         # real cleanup can then be failure-injected.
         identity.schema_version = 1
         identity.partial_migration = True
-        append_retry_records(identity, [artifact_record(identity, 0, patterned_bytes(128 * 1024, 12))])
+        append_retry_records(identity, [artifact_record(identity, 0, patterned_bytes(300 * 1024, 12))])
         staging = Path(str(identity.retry_queue) + ".tmp-interrupted")
         staging.write_bytes(b"partial-migration")
         (identity.directory / "migration.json").write_text(
