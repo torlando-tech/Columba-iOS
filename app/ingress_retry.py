@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import threading
-from typing import Callable
+from typing import Any, Callable
 
 
 # Above the normal 128 KiB inline hex maximum, with room for metadata.
