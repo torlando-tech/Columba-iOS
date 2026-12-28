@@ -6,8 +6,8 @@ end-to-end (JSON shape, bytes→hex coercion, enabled flag, autoconnected
 endpoints, and the not-started empty shape).
 
 Run from the worktree root:
-    python3 -m pytest tests/test_rns_bridge_discovery.py -q
-    python3 tests/test_rns_bridge_discovery.py
+    python3 -m unittest -v Tests.static.test_rns_bridge_discovery
+    python3 Tests/static/test_rns_bridge_discovery.py
 """
 
 import json
@@ -17,9 +17,9 @@ import unittest
 from pathlib import Path
 
 # Make the worktree root importable regardless of how this file is launched
-# (pytest inserts CWD when run as `python -m pytest`; running the file
-# directly would only put tests/ on sys.path).
-ROOT = Path(__file__).resolve().parents[1]
+# (module runs insert CWD; running the file directly would only put
+# Tests/static on sys.path).
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

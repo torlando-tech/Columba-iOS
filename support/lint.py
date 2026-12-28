@@ -20,7 +20,7 @@ except ImportError:  # Direct execution: python3 support/lint.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / "support" / "lint-baselines"
-PYTHON_PATHS = ("app", "engine", "tests", "Tests/static", "support")
+PYTHON_PATHS = ("app", "engine", "Tests/static", "support")
 SHELL_DIRECTORIES = ("support", "ci_scripts")
 BASELINE_KEYS = ("file", "line", "column", "rule", "message")
 

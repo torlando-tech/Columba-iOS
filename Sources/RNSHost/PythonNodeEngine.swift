@@ -481,7 +481,7 @@ final class PythonNodeEngine: @unchecked Sendable {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
-        let res: [String: Any]?
+        var res: [String: Any]?
         if let fieldsDescriptor {
             // Live attachment bytes stay in a borrowed file. Python copies the
             // range into its file-backed Body before this synchronous call ends.

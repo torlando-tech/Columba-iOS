@@ -3,7 +3,7 @@ import Foundation
 // OutboxQueue's default initializer uses this app-group constant. The harness
 // uses the explicit fileURL initializer, but the symbol is still required at
 // compile time when compiling the production file standalone.
-let appGroupIdentifier = "group.network.columba.Columba"
+public let appGroupIdentifier = "group.network.columba.Columba"
 
 func required<T>(_ value: T?) throws -> T {
     guard let value else {
@@ -30,7 +30,7 @@ let entry = OutboxEntry(
     fieldsData: fields,
     messageHashHex: entryObject["messageHashHex"] as? String,
     sendId: entryObject["sendId"] as? String,
-    createdAt: (entryObject["createdAt"] as! NSNumber).doubleValue,
+    createdAt: try required(entryObject["createdAt"] as? NSNumber).doubleValue,
     failureFallbackMethod: entryObject["failureFallbackMethod"] as? String
 )
 let queue = OutboxQueue(fileURL: output.appendingPathComponent("outbox.bin"))

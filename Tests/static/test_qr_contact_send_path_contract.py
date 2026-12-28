@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 from typing import Any
 
-from Tests.static.bridge_test_support import load_bridge
+from Tests.static.bridge_test_support import load_bridge, load_bridge_module
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -253,7 +253,7 @@ class QRContactSendPathContractTests(unittest.TestCase):
     def test_python_remembered_identity_is_bound_to_delivery_destination(self) -> None:
         try:
             import RNS
-            bridge = load_bridge({"RNS": RNS})
+            bridge = load_bridge_module({"RNS": RNS})
         except ImportError as exc:
             self.skipTest(f"embedded RNS runtime unavailable: {exc}")
 
