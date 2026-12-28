@@ -847,7 +847,10 @@ class WorkflowContractTests(unittest.TestCase):
             'CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" '
             'PROVISIONING_PROFILE_SPECIFIER=""'
         )
-        self.assertEqual(workflow.count(signing), 4)
+        build_steps = [step for step in workflow.split("      - name:") if "xcodebuild build" in step]
+        self.assertTrue(build_steps)
+        for step in build_steps:
+            self.assertIn(signing, step)
         selected = static_unittest_modules()
         for module in (
             "Tests.static.test_host_entitlements_contract",
