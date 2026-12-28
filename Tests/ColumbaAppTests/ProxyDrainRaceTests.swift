@@ -66,7 +66,7 @@ private final class HealthyOutboxNode: @unchecked Sendable {
                 return .confirmed
             }, confirm: { entry in
                 record(entry)
-                return true
+                return .confirmed
             })
         } catch {
             return true

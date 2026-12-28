@@ -92,7 +92,7 @@ final class OutboxReplayDedupTests: XCTestCase {
     func testStreamingReplayCollectsStagedReferencesDuringStream() throws {
         let queue = isolated().queue
         let names = (0..<24).map { "staged-\($0).fields" }
-        for (index, name) in names.enumerated {
+        for (index, name) in names.enumerated() {
             XCTAssertTrue(queue.append(stagedEntry(sendId: "staged-\(index)", fileName: name)))
         }
         XCTAssertTrue(queue.append(entry(sendId: "plain")))
