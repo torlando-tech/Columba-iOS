@@ -124,10 +124,11 @@ def summarize_trace(records: list[dict[str, int]], active_hard_mb: int | None = 
             return
         peak = max(max(record["footprint"], record["lifetime_peak"]) for record in current)
         positive_limits = [record["limit_remaining"] for record in current if record["limit_remaining"] > 0]
-        if positive_limits:
+        if active_hard_mb is not None:
+            ceiling_headroom = max(0, active_hard_mb * 1024 * 1024 - peak)
+            headroom = min(positive_limits + [ceiling_headroom]) if positive_limits else ceiling_headroom
+        elif positive_limits:
             headroom = min(positive_limits)
-        elif active_hard_mb is not None:
-            headroom = max(0, active_hard_mb * 1024 * 1024 - peak)
         else:
             headroom = None
         generations.append({
@@ -293,6 +294,7 @@ class DeviceCtl:
             ("appDataContainer", self.target.bundle_id, "Documents/diag.log", "diag.log"),
         )
         attempt = 0
+        wait_id = uuid.uuid4().hex
         while time.monotonic() < deadline:
             # A failed copy may leave a partial destination. Always advance
             # the path, including on the `continue` below, so devicectl never
@@ -302,7 +304,7 @@ class DeviceCtl:
             for domain, identifier, source, name in sources:
                 # devicectl refuses to overwrite an existing destination. A
                 # fresh path prevents an old log from being polled forever.
-                destination = temporary / f"{name}.{attempt}"
+                destination = temporary / f"{wait_id}-{name}.{attempt}"
                 try:
                     self.copy_from(source, destination, domain_type=domain, identifier=identifier)
                 except RuntimeError:
@@ -335,7 +337,19 @@ class DeviceCtl:
                     if "memorystatus" in line.lower() or "jetsamevent" in line.lower()
                 ]
                 text = "\n".join(lines)
-            except (OSError, subprocess.TimeoutExpired) as error:
+            except subprocess.TimeoutExpired as error:
+                captured = []
+                for output in (error.stdout, error.stderr):
+                    if isinstance(output, bytes):
+                        captured.append(output.decode("utf-8", errors="replace"))
+                    elif output:
+                        captured.append(output)
+                lines = [
+                    line for line in "\n".join(captured).splitlines()
+                    if "memorystatus" in line.lower() or "jetsamevent" in line.lower()
+                ]
+                text = "\n".join(lines) or f"idevicesyslog unavailable: {error}"
+            except OSError as error:
                 text = f"idevicesyslog unavailable: {error}"
         destination.write_text(text + ("\n" if text else ""), encoding="utf-8")
         return text
@@ -597,7 +611,7 @@ def run_scenario(
             ne_known_destinations = _ne_known_destination_count(
                 output / "test-store" / "mem-diag.log", scenario_ne_pid
             )
-            if scenario in ("270-retry", "all"):
+            if scenario in ("270", "270-retry", "all"):
                 expected_messages = 451 if scenario == "all" else 1
                 if retained_counts.get("message_rows") != expected_messages:
                     raise RuntimeError(f"retry projection row count was {retained_counts.get('message_rows')!r}, expected {expected_messages}")
@@ -607,7 +621,7 @@ def run_scenario(
                 for key, value in expected.items():
                     if retained_counts.get(key) != value:
                         raise RuntimeError(f"retry {key} was {retained_counts.get(key)!r}, expected {value!r}")
-            if scenario in ("270-inbox", "all"):
+            if scenario in ("270", "270-inbox", "all"):
                 expected = {"inbox_rows": 0, "inbox_quarantine": 1, "inbox_quarantine_chunks": 5}
                 for key, value in expected.items():
                     if retained_counts.get(key) != value:
@@ -681,6 +695,15 @@ def run_scenario(
             (output / "result.json").write_text(
                 json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+            failures = []
+            if not summary["headroom_gate_pass"]:
+                failures.append("memory headroom gate failed or has no measurements")
+            if not summary["clean_stop"]:
+                failures.append("scenario NE did not stop cleanly")
+            if scenario in ("271", "all") and summary["app_memory"].get("samples", 0) == 0:
+                failures.append("app memory probe produced no samples")
+            if failures:
+                raise RuntimeError("; ".join(failures))
             return summary
         finally:
             if marker_written:

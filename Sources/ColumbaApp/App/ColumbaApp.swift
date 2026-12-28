@@ -31,6 +31,13 @@ private enum StartupMemoryTestLaunch {
     static var isRun: Bool { ProcessInfo.processInfo.arguments.contains(run) }
     static var isCleanup: Bool { ProcessInfo.processInfo.arguments.contains(cleanup) }
     static var isAppProbe: Bool { ProcessInfo.processInfo.arguments.contains(appProbe) }
+    static var isTestTarget: Bool {
+        #if COLUMBA_STARTUP_MEMORY_TEST
+        return true
+        #else
+        return false
+        #endif
+    }
 
     static func activate(_ mode: NodeHostingMode) -> NodeHostingMode {
         // NodeHostingMode's active key is intentionally separate from the saved
@@ -687,8 +694,8 @@ final class ColumbaApplicationRuntime {
             } else {
                 #if COLUMBA_ONBOARDING_ENABLED
                 #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("ui-screenshotter") {
-                    DiagLog.log("[STARTUP] Step 2: creating disposable screenshotter identity")
+                if ProcessInfo.processInfo.arguments.contains("ui-screenshotter") || StartupMemoryTestLaunch.isTestTarget {
+                    DiagLog.log("[STARTUP] Step 2: creating disposable automation identity")
                     let created = try await identityManager.createIdentity(displayName: "ColumbaSim")
                     let switched = try await identityManager.switchToIdentity(created.identityHash)
                     active = switched.0
@@ -966,7 +973,7 @@ struct RootView: View {
         // Migrate existing users so they skip onboarding
         OnboardingViewModel.migrateExistingUsers()
         #if DEBUG
-        let isScreenshotterLaunch = ProcessInfo.processInfo.arguments.contains("ui-screenshotter")
+        let isScreenshotterLaunch = ProcessInfo.processInfo.arguments.contains("ui-screenshotter") || StartupMemoryTestLaunch.isTestTarget
         #else
         let isScreenshotterLaunch = false
         #endif
