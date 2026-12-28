@@ -48,7 +48,7 @@ enum NodeCommandDispatcher {
                let reason = res["reason"] as? String,
                reason == "fields-too-large" || reason == "fields-unreadable" ||
                reason == "invalid-fields" || reason == "resource-busy" ||
-               reason == "router-busy" {
+               reason == "router-busy" || reason == "identity-mismatch" {
                 // These failures mean Python did not accept the message. Return
                 // a transport error so the proxy retains the stable send in its
                 // durable outbox instead of dropping the attachment.
