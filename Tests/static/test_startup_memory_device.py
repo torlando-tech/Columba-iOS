@@ -219,6 +219,13 @@ class StartupMemoryDeviceCommandTests(unittest.TestCase):
 
     def test_kernel_ceiling_and_generation_summary(self):
         self.assertEqual(parse_active_hard_mb("memorystatus: exceeded mem limit: ActiveHard 50 MB"), 50)
+        self.assertEqual(
+            parse_active_hard_mb("memorystatus: pid=42 exceeded mem limit: ActiveHard 50 MB", pid=42),
+            50,
+        )
+        self.assertIsNone(
+            parse_active_hard_mb("memorystatus: pid=43 exceeded mem limit: ActiveHard 10 MB", pid=42)
+        )
         records = [
             {"kind": 2, "pid": 10, "footprint": 10, "lifetime_peak": 20, "limit_remaining": 30},
             {"kind": 1, "pid": 10, "footprint": 25, "lifetime_peak": 35, "limit_remaining": 15},

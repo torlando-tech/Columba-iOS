@@ -107,9 +107,16 @@ def launch_command(
     return command
 
 
-def parse_active_hard_mb(text: str) -> int | None:
-    match = re.search(r"ActiveHard\s+(\d+)\s*MB", text, re.IGNORECASE)
-    return int(match.group(1)) if match else None
+def parse_active_hard_mb(text: str, pid: int | None = None) -> int | None:
+    for line in text.splitlines():
+        if pid is not None and not re.search(
+            rf"(?:\bpid\s*=\s*|\bpid\s+|\[){pid}(?!\d)", line, re.IGNORECASE
+        ):
+            continue
+        match = re.search(r"ActiveHard\s+(\d+)\s*MB", line, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+    return None
 
 
 def summarize_trace(records: list[dict[str, int]], active_hard_mb: int | None = None) -> dict[str, Any]:
@@ -674,7 +681,7 @@ def run_scenario(
             records = [record for record in ring_records if record["pid"] == scenario_ne_pid]
             if not records:
                 raise RuntimeError(f"no trace records for scenario NE PID {scenario_ne_pid}")
-            active_hard = parse_active_hard_mb(kernel)
+            active_hard = parse_active_hard_mb(kernel, pid=scenario_ne_pid)
             summary = summarize_trace(records, active_hard_mb=active_hard)
             summary["ring_record_count"] = len(ring_records)
             summary["scenario_ne_pid"] = scenario_ne_pid
