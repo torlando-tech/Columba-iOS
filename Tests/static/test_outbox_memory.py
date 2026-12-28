@@ -142,10 +142,175 @@ check(delta < 24 * 1024 * 1024, "streaming writer retained payload-sized allocat
         self.assertIn("sourceIdentityHashHex: sourceIdentityHashHex", body)
         self.assertIn("sendId: sendId", body)
 
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "requires macOS Swift")
+    def test_full_replay_sequence_peak(self):
+        """Production sequence: stampUnowned -> streaming replay -> orphan cleanup.
+
+        Covers the regressions the replay-only probe missed: a 30 MB base64
+        legacy frame migrated by stampUnowned, a >50 MB deferred backlog,
+        owned/foreign entries, failed/deferred entries surviving multiple
+        drains, and a queue read failure during cleanup deleting nothing.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            main = Path(temp) / "main.swift"
+            main.write_text(r'''
+import Foundation
+public let appGroupIdentifier = "group.invalid.test"
+func check(_ condition: Bool, _ message: String) {
+    if !condition {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+}
+func peak() -> Int {
+    var usage = rusage()
+    check(getrusage(RUSAGE_SELF, &usage) == 0, "getrusage failed")
+    return Int(usage.ru_maxrss)
+}
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
+let current = "aa"
+let foreign = "bb"
+let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
+let staged = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root)
+func oldFile(_ name: String) -> URL {
+    let url = staged.appendingPathComponent(name)
+    try! Data("x".utf8).write(to: url)
+    try! FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)], ofItemAtPath: url.path)
+    return url
+}
+let referenced = oldFile("referenced.fields")
+let orphan = oldFile("orphan.fields")
+let recent = staged.appendingPathComponent("recent.fields")
+try! Data("x".utf8).write(to: recent)
+// 22.5 MB raw -> exactly 30 MB of base64 in the JSON frame.
+let legacy = OutboxEntry(destHashHex: "00", content: "legacy", method: "direct",
+                         fieldsData: Data(repeating: 0xab, count: 22_500_000),
+                         messageHashHex: nil, sendId: nil, createdAt: 1)
+check(queue.append(legacy), "legacy append failed")
+check(queue.append(OutboxEntry(destHashHex: "00", content: "owned", method: "direct",
+                               fieldsData: nil, messageHashHex: nil, sendId: "owned",
+                               createdAt: 2, sourceIdentityHashHex: current)), "owned append failed")
+check(queue.append(OutboxEntry(destHashHex: "00", content: "foreign", method: "direct",
+                               fieldsData: nil, messageHashHex: nil, sendId: "foreign",
+                               createdAt: 3, sourceIdentityHashHex: foreign)), "foreign append failed")
+check(queue.append(OutboxEntry(destHashHex: "00", content: "staged", method: "direct",
+                               fieldsData: nil, messageHashHex: nil, sendId: "staged",
+                               createdAt: 4, stagedFile: try! StagedFileReference(
+                                   fileName: "referenced.fields", length: 1),
+                               sourceIdentityHashHex: current)), "staged append failed")
+let deferredData = Data(repeating: 0xcd, count: 256 * 1024)
+for i in 0..<300 {
+    autoreleasepool {
+        check(queue.append(OutboxEntry(destHashHex: "00", content: "deferred", method: "direct",
+                                       fieldsData: deferredData, messageHashHex: nil,
+                                       sendId: "deferred-\(i)", createdAt: Double(10 + i),
+                                       sourceIdentityHashHex: current)), "deferred append failed")
+    }
+}
+// Migration: only the unowned legacy frame is stamped; owned and foreign
+// entries keep their identity. One frame at a time, never the whole queue.
+let stampBefore = peak()
+check(queue.stampUnowned(sourceIdentityHashHex: current) == 1, "stamp count wrong")
+let stampDelta = peak() - stampBefore
+print("stamp peak growth in bytes:", stampDelta)
+check(stampDelta < 64 * 1024 * 1024, "stampUnowned peak grew by \(stampDelta) bytes")
+func drain() throws -> (Bool, Set<String>, Bool) {
+    var collected: Set<String> = []
+    var incomplete = false
+    let pending = try queue.replay(
+        large: { _ in .retry },
+        onStagedFile: { collected.insert($0) },
+        onIncompleteScan: { incomplete = true },
+        confirm: { entry in
+            if entry.sourceIdentityHashHex == foreign { return .held }
+            if entry.sendId?.hasPrefix("deferred-") == true { return .retry }
+            return .confirmed
+        })
+    return (pending, collected, incomplete)
+}
+let replayBefore = peak()
+do {
+    let (pending, collected, incomplete) = try drain()
+    check(pending, "deferred backlog must keep the retry loop alive")
+    check(!incomplete, "complete scan must not flag incomplete")
+    check(collected == ["referenced.fields"], "staged references: \(collected)")
+    check(queue.pending().count == 303, "survivors after drain 1: \(queue.pending().count)")
+    check(queue.pending().first?.sourceIdentityHashHex == current, "legacy frame not stamped")
+    // Failed/deferred and foreign entries survive repeated drains.
+    for _ in 0..<2 {
+        let (again, _, _) = try drain()
+        check(again, "deferred backlog must survive repeated drains")
+        check(queue.pending().count == 303, "survivors drifted: \(queue.pending().count)")
+    }
+    // Orphan cleanup only after a complete scan.
+    AppGroupPaths.cleanupStaleStagedFields(containerURL: root, referencedFileNames: collected)
+    check(FileManager.default.fileExists(atPath: referenced.path), "referenced staged file deleted")
+    check(!FileManager.default.fileExists(atPath: orphan.path), "old orphan staged file kept")
+    check(FileManager.default.fileExists(atPath: recent.path), "recent staged file deleted")
+    let replayDelta = peak() - replayBefore
+    print("replay+cleanup peak growth in bytes:", replayDelta)
+    check(replayDelta < 24 * 1024 * 1024, "replay peak grew by \(replayDelta) bytes")
+} catch {
+    check(false, "replay sequence failed: \(error)")
+}
+// Queue read failure during cleanup: a directory at the queue path makes
+// the stream throw, so cleanup must not run and nothing is deleted.
+let root2 = URL(fileURLWithPath: CommandLine.arguments[2])
+let staged2 = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root2)
+let orphan2 = staged2.appendingPathComponent("orphan2.fields")
+try! Data("x".utf8).write(to: orphan2)
+try! FileManager.default.setAttributes(
+    [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)], ofItemAtPath: orphan2.path)
+let badURL = root2.appendingPathComponent("outbox")
+try! FileManager.default.createDirectory(at: badURL, withIntermediateDirectories: true)
+let badQueue = OutboxQueue(fileURL: badURL)
+do {
+    _ = try badQueue.replay(large: { _ in .retry }, confirm: { _ in .retry })
+    check(false, "replay over a directory queue path must throw")
+} catch {
+    // Mirrors replayOutbox: a failed stream must not reach cleanup.
+}
+check(FileManager.default.fileExists(atPath: orphan2.path), "queue read failure deleted staged files")
+print("full replay sequence ok")
+''')
+            binary = Path(temp) / "probe"
+            shared = ROOT / "Sources/Shared"
+            subprocess.run(["swiftc", "-O", shared / "OutboxEntry.swift",
+                            shared / "OutboxQueue.swift", shared / "AppGroupPaths.swift",
+                            main, "-o", binary], check=True)
+            result = subprocess.run([binary, Path(temp) / "root", Path(temp) / "root2"],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            print(result.stdout)
+
     def test_node_uses_streaming_path(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
         self.assertIn("outboxReplay.queue.replay(", engine)
         self.assertNotIn(".pendingReplays()", engine)
+        # Production order: migrate unowned entries before the streaming pass.
+        self.assertLess(engine.index("stampUnowned(sourceIdentityHashHex: current)"),
+                        engine.index("outboxReplay.queue.replay("))
+
+    def test_cleanup_collects_references_during_streaming(self):
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        # Cleanup must never materialize the whole queue to learn which
+        # staged files are still referenced.
+        self.assertNotIn("outboxReplay.queue.pending()", engine)
+        self.assertNotIn(".queue.pending()", engine)
+        # References are recorded as frames stream: from the Python header
+        # for large/staged frames and from decoded entries for confirm.
+        self.assertIn('header["staged_file"]', engine)
+        self.assertIn("entry.stagedFile?.fileName", engine)
+        self.assertIn("onStagedFile:", engine)
+        self.assertIn("onIncompleteScan:", engine)
+        # Cleanup runs only when the reference scan completed; a failed
+        # stream (catch) must not reach it.
+        self.assertIn("if referenceScanComplete {", engine)
+        self.assertIn("referencedFileNames: referencedFileNames", engine)
+        queue = (ROOT / "Sources/Shared/OutboxQueue.swift").read_text()
+        self.assertIn("onStagedFile?(stagedFile.fileName)", queue)
+        self.assertIn("onIncompleteScan?()", queue)
 
     def test_live_dispatch_uses_bounded_file_fields(self):
         dispatcher = (ROOT / "Sources/RNSHost/NodeCommandDispatcher.swift").read_text()

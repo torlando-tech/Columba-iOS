@@ -476,6 +476,44 @@ final class NodeHostContractTests: XCTestCase {
         XCTAssertNil(record.range(of: Data("\"fieldsData\"".utf8)))
     }
 
+    func testResourceBusyStagedReplyQueuesDurablyAndWakesReplay() async throws {
+        // Python rejected the live send as resource-busy (file-backed
+        // admission bound). The proxy must durably queue the same
+        // sendId with its staged file intact and wake replay, not
+        // drop the attachment.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outboxURL = root.appendingPathComponent("outbox")
+        let probe = StagedProbe()
+        let backend = ProxyRnsBackend(send: { wire in
+            guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
+            if case .wakeOutboxReplay = request {
+                probe.wokeReplay = true
+                return ProxyIPC.encodeResponse(.ok(nil))
+            }
+            guard case .lxmfSendStaged(_, _, _, let reference, let id, _, _) = request else {
+                return nil
+            }
+            probe.reference = reference
+            probe.sendId = id
+            return ProxyIPC.encodeResponse(.error("resource-busy"))
+        }, outboxQueue: OutboxQueue(fileURL: outboxURL), stagingContainerURL: root)
+
+        let outcome = try await sendExtraFields(backend, Data(repeating: 0xcd, count: 128 * 1024))
+        XCTAssertEqual(outcome, .queued(messageHash: ""))
+        XCTAssertTrue(probe.wokeReplay, "durable admission must wake replay")
+        guard let reference = probe.reference,
+              let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+            return XCTFail("staged request was not sent")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "busy send must keep its staged file")
+        let entries = OutboxQueue(fileURL: outboxURL).drainAll()
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.sendId, probe.sendId)
+        XCTAssertEqual(entries.first?.stagedFile, reference)
+    }
+
     func testStagedFileSurvivesDurableAdmissionFailure() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -513,6 +551,7 @@ private final class StagedProbe: @unchecked Sendable {
     var dispatchedBytes: Data?
     var descriptor: Int32?
     var readOnly = false
+    var wokeReplay = false
 }
 
 private func sendExtraFields(_ backend: ProxyRnsBackend, _ payload: Data) async throws -> SendOutcome {

@@ -80,6 +80,143 @@ final class OutboxReplayDedupTests: XCTestCase {
         XCTAssertFalse(queue.hasEntries)
     }
 
+    private func stagedEntry(sendId: String, fileName: String) -> OutboxEntry {
+        OutboxEntry(
+            destHashHex: "aa".padding(toLength: 64, withPad: "0", startingAt: 0),
+            content: "staged", method: "opportunistic", fieldsData: nil,
+            messageHashHex: nil, sendId: sendId, createdAt: 1_700_000_000.0,
+            stagedFile: try! StagedFileReference(fileName: fileName, length: 1)
+        )
+    }
+
+    func testStreamingReplayCollectsStagedReferencesDuringStream() throws {
+        let queue = isolated().queue
+        let names = (0..<24).map { "staged-\($0).fields" }
+        for (index, name) in names.enumerated() {
+            XCTAssertTrue(queue.append(stagedEntry(sendId: "staged-\(index)", fileName: name)))
+        }
+        XCTAssertTrue(queue.append(entry(sendId: "plain")))
+
+        var events: [String] = []
+        var collected: Set<String> = []
+        var incomplete = false
+        let retry = try queue.replay(
+            large: { _ in events.append("large"); return .retry },
+            onStagedFile: { name in collected.insert(name); events.append("ref:\(name)") },
+            onIncompleteScan: { incomplete = true },
+            confirm: { _ in events.append("confirm"); return .retry }
+        )
+        XCTAssertTrue(retry, "deferred entries must stay retryable")
+        XCTAssertFalse(incomplete, "a complete stream must not be flagged incomplete")
+        XCTAssertEqual(collected, Set(names),
+                       "staged references must be collected while streaming, not via a full queue read")
+        XCTAssertEqual(events.filter { $0.hasPrefix("ref:") }, names.map { "ref:\($0)" })
+        // Each reference is recorded before its frame is handed to `large`.
+        for index in 0..<names.count {
+            XCTAssertEqual(events[2 * index], "ref:\(names[index])")
+            XCTAssertEqual(events[2 * index + 1], "large")
+        }
+        XCTAssertEqual(events.last, "confirm")
+        XCTAssertEqual(queue.pending().count, 25, "retryable entries must be retained")
+    }
+
+    func testStreamingReplayMarksScanIncompleteOnUnscannedAppend() throws {
+        let queue = isolated().queue
+        XCTAssertTrue(queue.append(entry(sendId: "first")))
+        var incomplete = false
+        let retry = try queue.replay(
+            large: { _ in .retry },
+            onIncompleteScan: { incomplete = true },
+            confirm: { _ in
+                XCTAssertTrue(queue.append(entry(sendId: "later")))
+                return .retry
+            }
+        )
+        XCTAssertTrue(retry)
+        XCTAssertTrue(incomplete,
+                      "appends after the snapshot were never streamed, so cleanup must be skipped")
+        XCTAssertEqual(queue.pending().map(\.sendId), ["first", "later"])
+    }
+
+    func testStreamingReplayMarksScanIncompleteOnUndecodableFrame() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let queue = OutboxQueue(fileURL: url)
+        XCTAssertTrue(queue.append(entry(sendId: "keep")))
+        let file = try FileHandle(forWritingTo: url)
+        try file.seekToEnd()
+        try file.write(contentsOf: Data([0, 0, 0, 1, 123]))
+        try file.close()
+        var incomplete = false
+        _ = try queue.replay(
+            large: { _ in .retry },
+            onIncompleteScan: { incomplete = true },
+            confirm: { _ in .retry }
+        )
+        XCTAssertTrue(incomplete,
+                      "an undecodable frame may reference a staged file, so cleanup must be skipped")
+    }
+
+    func testStreamingCleanupPreservesReferencedAndRemovesOldUnreferenced() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = try XCTUnwrap(AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root))
+        let referenced = staged.appendingPathComponent("referenced.fields")
+        let orphan = staged.appendingPathComponent("orphan.fields")
+        let recent = staged.appendingPathComponent("recent.fields")
+        for url in [referenced, orphan, recent] { try Data("x".utf8).write(to: url) }
+        for url in [referenced, orphan] {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
+                ofItemAtPath: url.path)
+        }
+        let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
+        XCTAssertTrue(queue.append(stagedEntry(sendId: "pending", fileName: "referenced.fields")))
+        var collected: Set<String> = []
+        _ = try queue.replay(
+            large: { _ in .retry },
+            onStagedFile: { collected.insert($0) },
+            confirm: { _ in .retry }
+        )
+        XCTAssertEqual(collected, ["referenced.fields"])
+        AppGroupPaths.cleanupStaleStagedFields(
+            containerURL: root, referencedFileNames: collected)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: referenced.path),
+                      "referenced staged files must survive cleanup")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path),
+                       "old unreferenced staged files must be reclaimed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path),
+                      "recent staged files must survive cleanup")
+    }
+
+    func testQueueReadFailureSkipsCleanup() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = try XCTUnwrap(AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root))
+        let orphan = staged.appendingPathComponent("orphan.fields")
+        try Data("x".utf8).write(to: orphan)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
+            ofItemAtPath: orphan.path)
+        let url = root.appendingPathComponent("outbox")
+        // A directory at the queue path makes opening the stream throw
+        // instead of returning a partial reference set.
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let queue = OutboxQueue(fileURL: url)
+        var cleaned = false
+        do {
+            _ = try queue.replay(large: { _ in .retry }, confirm: { _ in .retry })
+            cleaned = true
+        } catch {
+            // Mirrors replayOutbox: a failed stream must not run cleanup.
+        }
+        XCTAssertFalse(cleaned, "a failed queue read must not reach cleanup")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphan.path),
+                      "a failed queue read must delete nothing")
+    }
+
     func testChunkedWriterRemainsDecodableWithUnicodeAndBase64Boundaries() {
         let queue = isolated().queue
         let attachment = Data(repeating: 0xff, count: 100_001)
@@ -454,6 +591,32 @@ final class OutboxReplayDedupTests: XCTestCase {
         XCTAssertFalse(again)
         XCTAssertEqual(Set(sent), Set((0..<8).map { "mid-\($0)" }))
         XCTAssertTrue(queue.pending().isEmpty)
+    }
+
+    func testBusyStagedDispatchReturnsErrorWithoutDeletingStagedFile() throws {
+        // A resource-busy / router-busy live send was not accepted by
+        // Python, so the dispatcher must surface a transport error (the
+        // proxy then durably queues it, preserving the staged file and
+        // sendId) instead of an .ok outcome that would release the file.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data(repeating: 0xab, count: 1024)
+        let reference = try StagedFileReference(fileName: "busy.fields", length: UInt64(payload.count))
+        guard let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+            XCTFail("staged URL unavailable"); return
+        }
+        try payload.write(to: url)
+        for reason in ["resource-busy", "router-busy"] {
+            let response = NodeCommandDispatcher.dispatchStagedSend(
+                reference, destHashHex: "aa".padding(toLength: 64, withPad: "0", startingAt: 0),
+                content: "busy", method: "opportunistic", sendId: "busy-1",
+                fallback: nil, containerURL: root
+            ) { _, _, _, _, _, _, _, _ in ["ok": false, "reason": reason] }
+            XCTAssertEqual(response, .error(reason), "\(reason) must route to durable replay")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path),
+                          "\(reason) must not delete the staged file")
+        }
     }
 
     func testConcurrentStagedDispatchesEachBorrowDescriptorExactlyOnce() throws {

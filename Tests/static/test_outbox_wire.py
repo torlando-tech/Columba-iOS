@@ -489,6 +489,96 @@ class OutboxWireTests(unittest.TestCase):
         router.handle_outbound = lambda msg: router.pending_outbound.append(msg)
         return router
 
+    def _large_fields_source(self):
+        fields = {5: [["file.bin", bytes(range(256)) * 512]]}
+        packed = self.w.mp.packb(fields)
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.write(packed)
+        source.flush()
+        return source, packed
+
+    def test_live_file_backed_send_respects_resource_backpressure(self):
+        # Live sends share the replay file-backed bound: the first
+        # file-backed pending message is admitted, the next live
+        # attachment returns resource-busy instead of retaining
+        # unbounded file-backed router work.
+        source, packed = self._large_fields_source()
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        with patch.object(self.w.RNS.Identity, "recall", return_value=self.target.identity):
+            first = ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(), "live-1")
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(len(router.pending_outbound), 1)
+            busy = ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(), "live-2")
+            self.assertEqual(busy, {"ok": False, "reason": "resource-busy"})
+            self.assertEqual(len(router.pending_outbound), 1)
+            # A small (non-file-backed) live send is not blocked by the
+            # file-backed bound.
+            small_fields = {5: [["file.bin", b"small attachment"]]}
+            small_packed = self.w.mp.packb(small_fields)
+            small_source = tempfile.TemporaryFile()
+            self.addCleanup(small_source.close)
+            small_source.write(small_packed)
+            small_source.flush()
+            small = ns["send_fields_file"](
+                small_source.fileno(), 0, len(small_packed),
+                self.target.hash.hex(), "live-small")
+            self.assertTrue(small["ok"], small)
+            self.assertEqual(len(router.pending_outbound), 2)
+        msg = router.pending_outbound[0]
+        if isinstance(msg, self.w.FileMessage):
+            msg.body.content.close()
+            msg.body.fields.close()
+            if msg.packed is not None:
+                msg.packed.close()
+
+    def test_busy_live_send_replays_exactly_once_after_drain(self):
+        # A live attachment rejected as resource-busy stays durable:
+        # once the pending file-backed message drains, replaying the
+        # staged record admits it exactly once.
+        source, packed = self._large_fields_source()
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        with patch.object(self.w.RNS.Identity, "recall", return_value=self.target.identity):
+            self.assertTrue(ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(), "live-1")["ok"])
+            busy = ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(), "live-2")
+            self.assertEqual(busy, {"ok": False, "reason": "resource-busy"})
+            router.pending_outbound.pop(0)
+            with tempfile.TemporaryDirectory() as staging:
+                Path(staging, "canonical.fields").write_bytes(packed)
+                wire = self._staged_record(packed, content="live-2", send_id="live-2")
+                replayed = ns["send_outbox_frame"](
+                    self.queue.fileno(), 0, len(wire), staging_dir=staging)
+                self.assertTrue(replayed["ok"], replayed)
+                self.assertEqual(len(router.pending_outbound), 1)
+                duplicate = ns["send_outbox_frame"](
+                    self.queue.fileno(), 0, len(wire), staging_dir=staging)
+                self.assertEqual(duplicate, {"ok": False, "reason": "resource-busy"})
+                self.assertEqual(len(router.pending_outbound), 1)
+        msg = router.pending_outbound[0]
+        if isinstance(msg, self.w.FileMessage):
+            msg.body.content.close()
+            msg.body.fields.close()
+            if msg.packed is not None:
+                msg.packed.close()
+
     def test_concurrent_file_backed_replay_respects_resource_backpressure(self):
         # A body-bearing pending message makes every concurrent file-backed
         # replay return resource-busy instead of enqueueing unbounded work.

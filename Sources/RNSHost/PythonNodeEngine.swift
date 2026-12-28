@@ -624,14 +624,31 @@ final class PythonNodeEngine: @unchecked Sendable {
         if let current = currentSourceIdentityHashHex {
             _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
         }
+        // Collect only staged file names while streaming, never the queue
+        // itself: a large deferred backlog must not be materialized into
+        // `Data` just to learn which staged files are still referenced.
+        // Any incomplete scan (header failure, undecodable frame, or appends
+        // after the snapshot) disables cleanup entirely.
+        var referencedFileNames: Set<String> = []
+        var referenceScanComplete = true
         do {
             let result = try outboxReplay.queue.replay(large: { frame in
                 guard !Task.isCancelled else { return .retry }
                 var args: [String: Any] = [
                     "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
                 ]
-                guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else { return .retry }
-                if header["unreadable"] as? Bool == true { return .unreadable }
+                guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else {
+                    referenceScanComplete = false
+                    return .retry
+                }
+                if header["unreadable"] as? Bool == true {
+                    referenceScanComplete = false
+                    return .unreadable
+                }
+                if let staged = header["staged_file"] as? [String: Any],
+                   let fileName = staged["fileName"] as? String {
+                    referencedFileNames.insert(fileName)
+                }
                 let source = header["source_identity_hash_hex"] as? String
                 if let source, let current = self.currentSourceIdentityHashHex, source != current {
                     return .held
@@ -654,7 +671,12 @@ final class PythonNodeEngine: @unchecked Sendable {
                     Self.removeReplayStagedFile(result["staged_file"])
                 }
                 return confirmed ? .confirmed : .retry
-            }, confirm: { entry in
+            }, onStagedFile: { referencedFileNames.insert($0) },
+               onIncompleteScan: { referenceScanComplete = false },
+               confirm: { entry in
+                if let fileName = entry.stagedFile?.fileName {
+                    referencedFileNames.insert(fileName)
+                }
                 guard !Task.isCancelled else { return .retry }
                 if let source = entry.sourceIdentityHashHex,
                    let current = self.currentSourceIdentityHashHex, source != current {
@@ -673,13 +695,15 @@ final class PythonNodeEngine: @unchecked Sendable {
                 guard result?["ok"] as? Bool == true else { return .retry }
                 return result?["id_persisted"] as? Bool != false ? .confirmed : .retry
             })
-            // Reclaim staged files orphaned by failed admission: preserve every
-            // file still referenced by a pending entry (queue read under lock).
-            let referenced = Set(outboxReplay.queue.pending().compactMap { $0.stagedFile?.fileName })
-            AppGroupPaths.cleanupStaleStagedFields(
-                containerURL: AppGroupPaths.containerURL(),
-                referencedFileNames: referenced
-            )
+            // Reclaim staged files orphaned by failed admission, but only
+            // when the streaming pass saw every entry: a partial reference
+            // set could delete files still pending in the queue.
+            if referenceScanComplete {
+                AppGroupPaths.cleanupStaleStagedFields(
+                    containerURL: AppGroupPaths.containerURL(),
+                    referencedFileNames: referencedFileNames
+                )
+            }
             return result
         } catch {
             ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")

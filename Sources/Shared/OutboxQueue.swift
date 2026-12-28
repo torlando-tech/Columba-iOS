@@ -273,8 +273,17 @@ public final class OutboxQueue: @unchecked Sendable {
 
     /// Stream a stable prefix outside the append lock. Return whether there
     /// is retryable work. Corrupt bytes alone never keep the timer alive.
+    ///
+    /// `onStagedFile` fires as each small staged entry is decoded, before its
+    /// `large` callback, so callers can collect only file names while
+    /// streaming instead of materializing the whole queue afterwards.
+    /// `onIncompleteScan` fires when the stream cannot be trusted to have
+    /// seen every entry (an undecodable frame, or appends landing after the
+    /// snapshot); callers must not act on a partial reference set.
     @discardableResult
     func replay(large: (Frame) -> ReplayOutcome,
+                onStagedFile: ((String) -> Void)? = nil,
+                onIncompleteScan: (() -> Void)? = nil,
                 confirm: (OutboxEntry) -> ReplayOutcome) throws -> Bool {
         let snapshot = try withFileLock { () -> (FileHandle, UInt64)? in
             guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
@@ -317,8 +326,13 @@ public final class OutboxQueue: @unchecked Sendable {
                 guard length > 0, let bytes = try input.read(upToCount: length),
                       bytes.count == length,
                       let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes)
-                else { return .unreadable }
-                if entry.stagedFile != nil {
+                else {
+                    // The frame may reference a staged file we cannot see.
+                    onIncompleteScan?()
+                    return .unreadable
+                }
+                if let stagedFile = entry.stagedFile {
+                    onStagedFile?(stagedFile.fileName)
                     // The record itself is small, but its fields live in a
                     // separate file. Use the same bounded Python replay path as
                     // large legacy frames instead of hex-encoding fieldsData.
@@ -343,6 +357,11 @@ public final class OutboxQueue: @unchecked Sendable {
         // Preserve concurrent appends after the locked snapshot boundary.
         return try withFileLock {
             let currentEnd = try input.seekToEnd()
+            if currentEnd > end {
+                // Appends after the snapshot were never streamed, so any
+                // reference set collected above is incomplete.
+                onIncompleteScan?()
+            }
             if let output {
                 try copy(input, retainedStart..<currentEnd, to: output)
                 try output.synchronize()
