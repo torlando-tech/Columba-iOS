@@ -15,6 +15,7 @@ final class RuntimeActivityMonitor: @unchecked Sendable {
     struct Lease: Hashable, Sendable {
         fileprivate let generation: UInt64
         fileprivate let identifier: UInt64
+        fileprivate let monitor: ObjectIdentifier
     }
 
     private enum AnnounceSource {
@@ -71,7 +72,8 @@ final class RuntimeActivityMonitor: @unchecked Sendable {
         if let generation = activeGeneration {
             let lease = Lease(
                 generation: generation,
-                identifier: nextLeaseIdentifier
+                identifier: nextLeaseIdentifier,
+                monitor: ObjectIdentifier(self)
             )
             activeLeases.insert(lease)
             lock.unlock()
@@ -84,7 +86,8 @@ final class RuntimeActivityMonitor: @unchecked Sendable {
         activeGeneration = generation
         let lease = Lease(
             generation: generation,
-            identifier: nextLeaseIdentifier
+            identifier: nextLeaseIdentifier,
+            monitor: ObjectIdentifier(self)
         )
         activeLeases.insert(lease)
         counters = Counters()
@@ -113,7 +116,8 @@ final class RuntimeActivityMonitor: @unchecked Sendable {
 
     func release(_ lease: Lease) {
         lock.lock()
-        guard activeGeneration == lease.generation,
+        guard lease.monitor == ObjectIdentifier(self),
+              activeGeneration == lease.generation,
               activeLeases.remove(lease) != nil else {
             lock.unlock()
             return

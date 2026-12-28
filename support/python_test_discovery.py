@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 #            Sideband, lxmd, Maestro, ffmpeg, and the RNS/LXMF Python environment.
 # Keep new modules here until their environment is known; check fails otherwise.
 REGISTRY = {
+    "Tests/device/test_ne_memory_stress.py": ("startup-memory", "unittest"),
     "Tests/static/test_announce_filter_rns_contract.py": ("static", "unittest"),
     "Tests/static/test_async_propagation_fallback.py": ("static", "unittest"),
     "Tests/static/test_auto_selected_relay_display.py": ("static", "pytest"),

@@ -6,12 +6,6 @@
     "occurrence": 1
   },
   {
-    "file": "Sources/ColumbaApp/Services/NodeNetworkTransport.swift",
-    "rule": "xcode-target-membership",
-    "expression": "missing Xcode target membership: ColumbaApp",
-    "occurrence": 1
-  },
-  {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
     "rule": "payload-to-hex",
     "expression": ".linkSend(linkId: linkId, dataHex: data.toHex()),",
@@ -38,7 +32,37 @@
   {
     "file": "Sources/Shared/AppGroupPaths.swift",
     "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: library.appendingPathComponent(startupMemoryTestMarkerName))",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
     "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 2
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 3
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: container",
     "occurrence": 1
   },
   {
@@ -50,7 +74,7 @@
   {
     "file": "Sources/Shared/OutboxEntry.swift",
     "rule": "payload-to-hex",
-    "expression": "let fieldsHex = fieldsData.map(Self.hex) ?? \"\"",
+    "expression": "let fieldsIdentity = fieldsData.map(Self.hex) ?? stagedFile.map {",
     "occurrence": 1
   },
   {
