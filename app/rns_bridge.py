@@ -815,14 +815,17 @@ def _ownership_matches(fields: dict, ownership: tuple) -> bool:
     """True when an artifact's embedded ownership matches ``ownership``.
 
     Legacy artifacts without embedded ownership match (no provenance to
-    contradict); embedded provenance must match on every present field.
+    contradict); embedded provenance must match on identity and database.
+    Generation is a session counter, not durable provenance: a record
+    retained before a same-process stop/start keeps its original generation,
+    so durable records must not be rejected when the counter has moved.
+    In-flight work is still guarded by the live generation checks in
+    ``_project_ingress_retry`` and ``_write_inbound_to_grdb_impl``.
     """
-    identity_hash, database_path, generation = ownership
+    identity_hash, database_path, _generation = ownership
     if identity_hash is not None and fields.get("identity_hash") not in (None, identity_hash):
         return False
     if "database_path" in fields and fields.get("database_path") != database_path:
-        return False
-    if "generation" in fields and fields.get("generation") != generation:
         return False
     return True
 
