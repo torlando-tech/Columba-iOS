@@ -204,10 +204,10 @@ class PbxprojRegistrationContract(unittest.TestCase):
                 src, re.M))
             if refs != 1:
                 problems.append(f"{name}: file references = {refs} (want 1)")
-            if builds != 1:
-                problems.append(f"{name}: build files = {builds} (want 1, shared by both hosting modes)")
-            if phases != 1:
-                problems.append(f"{name}: phase entries = {phases} (want 1, shared by both hosting modes)")
+            if builds != 2:
+                problems.append(f"{name}: build files = {builds} (want app and startup-memory debug app)")
+            if phases != 2:
+                problems.append(f"{name}: phase entries = {phases} (want app and startup-memory debug app)")
         self.assertEqual(
             problems, [],
             "unregistered Voice/ files would compile into nothing:\n  "
