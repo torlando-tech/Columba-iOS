@@ -4814,8 +4814,8 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         if not _state["started"]:
             return {"ok": False, "reason": "not-started"}
         router = _state["router"]
-        pending = router.pending_outbound
-        deferred = router.pending_deferred_stamps
+        pending = getattr(router, "pending_outbound", ())
+        deferred = getattr(router, "pending_deferred_stamps", {})
         if replay and len(pending) + len(deferred) >= 8:
             # Bound retained router work too. Leave excess records in the
             # durable queue until the router has drained its pending sends.
