@@ -435,6 +435,9 @@ public final class OutboxQueue: @unchecked Sendable {
                 } else if output != nil {
                     try copy(input, offset..<next, to: writer())
                 }
+                // Advance past this frame so a later stamped entry never
+                // re-copies frames already written to the replacement.
+                prefixStart = next
                 offset = next
             }
             if stamped == 0 { return 0 }
