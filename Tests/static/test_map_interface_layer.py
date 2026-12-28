@@ -25,7 +25,6 @@ cannot fully cover on their own:
 """
 
 import json
-import re
 import unittest
 from pathlib import Path
 

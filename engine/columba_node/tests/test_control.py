@@ -16,7 +16,6 @@ Runs with the system interpreter:
 
 from __future__ import annotations
 
-import json
 import unittest
 
 from engine.columba_node.canonical import canonical_bytes
@@ -28,7 +27,6 @@ from engine.columba_node.control import (
     Reply,
     decode_payload,
     encode_envelope,
-    framing_error,
 )
 
 
