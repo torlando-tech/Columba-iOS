@@ -127,6 +127,42 @@ public enum AppGroupPaths {
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         )
     }
+    #if DEBUG
+    /// DEBUG-only startup-memory smoke-test namespace. The host writes a run
+    /// token to this marker; app and NE resolve the same token to an isolated
+    /// App-Group directory. No live identity database or outbox is touched.
+    private static let startupMemoryTestMarkerName = "startup-memory-test-active"
+    private static let startupMemoryTestRootName = "startup-memory-test"
+
+    private static func startupMemoryTestToken() -> String? {
+        guard let container = containerURL(),
+              let data = try? Data(contentsOf: container
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent(startupMemoryTestMarkerName)),
+              let token = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty,
+              token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" })
+        else { return nil }
+        return token
+    }
+
+    public static var startupMemoryTestDirectory: URL? {
+        guard let container = containerURL(), let token = startupMemoryTestToken() else {
+            return nil
+        }
+        let dir = container
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent(startupMemoryTestRootName, isDirectory: true)
+            .appendingPathComponent(token, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public static var isStartupMemoryTestActive: Bool {
+        startupMemoryTestDirectory != nil
+    }
+    #endif
 
     #if DEBUG
     /// DEBUG-only startup-memory smoke-test namespace. The host writes a run
