@@ -49,18 +49,6 @@
   },
   {
     "file": "Sources/Shared/AppGroupPaths.swift",
-    "rule": "ignored-durable-write-error",
-    "expression": "try? FileManager.default.removeItem(at: url)",
-    "occurrence": 2
-  },
-  {
-    "file": "Sources/Shared/AppGroupPaths.swift",
-    "rule": "ignored-durable-write-error",
-    "expression": "try? FileManager.default.removeItem(at: url)",
-    "occurrence": 3
-  },
-  {
-    "file": "Sources/Shared/AppGroupPaths.swift",
     "rule": "ne-whole-file-read",
     "expression": "let data = try? Data(contentsOf: container",
     "occurrence": 1
@@ -244,12 +232,6 @@
     "rule": "ignored-durable-write-error",
     "expression": "except Exception: # noqa: BLE001",
     "occurrence": 18
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "rule": "ignored-durable-write-error",
-    "expression": "except Exception: # noqa: BLE001",
-    "occurrence": 19
   },
   {
     "file": "app/rns_bridge.py",
