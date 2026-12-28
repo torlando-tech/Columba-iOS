@@ -416,6 +416,9 @@ public final class OutboxQueue: @unchecked Sendable {
                     // Copy the raw frame (header + payload) without decoding.
                     try copy(input, offset..<next, to: writer())
                 }
+                // Advance past this frame so a later stamped entry never
+                // re-copies frames already written to the replacement.
+                prefixStart = next
                 offset = next
             }
             if stamped == 0 { return 0 }
