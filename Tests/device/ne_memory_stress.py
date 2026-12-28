@@ -86,6 +86,7 @@ def _record(data: bytes, record_size: int) -> dict[str, int] | None:
     return {
         "kind": kind,
         "wall_ms": int.from_bytes(data[8:16], "little", signed=True),
+        "uptime_ms": int.from_bytes(data[16:24], "little", signed=True),
         "footprint": _uint(data, 24, 8),
         "window_max": _uint(data, 32, 8),
         "lifetime_peak": _uint(data, 40, 8),
@@ -104,6 +105,7 @@ def decode_ring(data: bytes) -> dict[str, Any]:
     capacity = _uint(data, 8, 4)
     if record_size != V2_RECORD_SIZE or capacity == 0:
         raise DeviceError("unsupported memory ring layout")
+    boot_count = _uint(data, 20, 4)
     records = []
     live = _record(data[HEADER_SIZE:HEADER_SIZE + record_size], record_size)
     if live is not None:
@@ -117,30 +119,90 @@ def decode_ring(data: bytes) -> dict[str, Any]:
             records.append(record)
     if not records:
         raise DeviceError("memory ring contains no checksum-valid records")
-    newest = max(records, key=lambda item: item["wall_ms"])
-    generation = [item for item in records if item["pid"] == newest["pid"]]
+
+    # Uptime is monotonic across process restarts; wall time is only a display
+    # and host-clock freshness value.  In particular, do not let a stale record
+    # with a skewed future wall timestamp select a different generation.
+    newest = max(records, key=lambda item: (item["uptime_ms"], item["wall_ms"]))
+    latest_boot = max(
+        (item for item in records
+         if item["kind"] == 2 and item["pid"] == newest["pid"]),
+        key=lambda item: (item["uptime_ms"], item["wall_ms"]),
+        default=None,
+    )
+    if latest_boot is None:
+        generation = [item for item in records if item["pid"] == newest["pid"]]
+    else:
+        boot_order = (latest_boot["uptime_ms"], latest_boot["wall_ms"])
+        generation = [
+            item for item in records
+            if item["pid"] == newest["pid"]
+            and (item["uptime_ms"], item["wall_ms"]) >= boot_order
+        ]
     samples = [item for item in generation if item["kind"] in (1, 4)]
     if not samples:
         raise DeviceError("newest NE generation has no footprint samples")
-    latest = max(samples, key=lambda item: item["wall_ms"])
+    latest = max(samples, key=lambda item: (item["uptime_ms"], item["wall_ms"]))
     peak = max(max(item["lifetime_peak"], item["footprint"]) for item in samples)
     remaining = latest["limit_remaining"]
     ceiling = latest["footprint"] + remaining if remaining else None
+    latest_order = (latest["uptime_ms"], latest["wall_ms"])
     clean_stop = any(
-        item["kind"] == 3 and item["wall_ms"] >= latest["wall_ms"] for item in generation
+        item["kind"] == 3
+        and (item["uptime_ms"], item["wall_ms"]) >= latest_order
+        for item in generation
     )
-    boots = [item for item in generation if item["kind"] == 2]
     return {
         "pid": newest["pid"],
         "sample_count": len(samples),
         "latest_footprint": latest["footprint"],
         "latest_wall_ms": latest["wall_ms"],
-        "boot_wall_ms": max((item["wall_ms"] for item in boots), default=None),
+        "latest_uptime_ms": latest["uptime_ms"],
+        "boot_wall_ms": latest_boot["wall_ms"] if latest_boot is not None else None,
+        "boot_uptime_ms": latest_boot["uptime_ms"] if latest_boot is not None else None,
+        "boot_count": boot_count,
         "peak_footprint": peak,
         "limit_remaining": remaining,
         "reported_ceiling": ceiling,
         "clean_stop": clean_stop,
     }
+
+
+def validate_stress_ring(
+    baseline: dict[str, Any],
+    ring: dict[str, Any],
+    *,
+    traffic_started_ms: int,
+    traffic_finished_ms: int,
+    final_captured_ms: int,
+) -> None:
+    """Reject stale, restarted, or non-advancing NE samples before a pass."""
+    if baseline["pid"] != ring["pid"]:
+        raise DeviceError("NE generation changed during traffic")
+    if baseline["boot_count"] != ring["boot_count"]:
+        raise DeviceError("NE restarted during traffic")
+    baseline_boot = (baseline["boot_uptime_ms"], baseline["boot_wall_ms"])
+    final_boot = (ring["boot_uptime_ms"], ring["boot_wall_ms"])
+    if baseline_boot[0] is None or final_boot[0] is None:
+        raise DeviceError("NE ring lacks a boot marker for generation validation")
+    if baseline_boot != final_boot:
+        raise DeviceError("NE generation changed during traffic")
+
+    # Both timestamps are intentionally strict.  A tolerance would let a sample
+    # collected before the driver finished satisfy the post-completion check.
+    if baseline["latest_wall_ms"] >= traffic_started_ms:
+        raise DeviceError("baseline NE sample is not pre-traffic")
+    if baseline["latest_uptime_ms"] or ring["latest_uptime_ms"]:
+        advancing = ring["latest_uptime_ms"] > baseline["latest_uptime_ms"]
+    else:
+        # Synthetic/older rings may not carry a usable uptime value.
+        advancing = ring["latest_wall_ms"] > baseline["latest_wall_ms"]
+    if not advancing or ring["latest_wall_ms"] <= baseline["latest_wall_ms"]:
+        raise DeviceError("NE ring did not advance during traffic")
+    if ring["latest_wall_ms"] <= traffic_finished_ms:
+        raise DeviceError("NE ring lacks a post-completion footprint sample")
+    if ring["latest_wall_ms"] > final_captured_ms:
+        raise DeviceError("NE sample timestamp is beyond the final device read")
 
 
 def _last_numbers(lines: list[str], marker: str, fields: tuple[str, ...]) -> dict[str, int | float]:
@@ -217,13 +279,18 @@ def main(argv: list[str] | None = None) -> int:
                 "COLUMBA_STRESS_SIZE": str(args.size),
                 "COLUMBA_STRESS_COMPLETION_MARKER": str(marker),
             })
-            launched_at_ms = int(time.time() * 1000)
             _run([
                 "xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
                 "--terminate-existing", args.bundle_id,
             ], timeout=60)
             if args.launch_delay:
                 time.sleep(args.launch_delay)
+            baseline_ring_path = Path(directory) / "baseline-ne-memory.bin"
+            _copy_from_device(
+                args.device, args.app_group, "Library/ne-memory.bin", baseline_ring_path
+            )
+            baseline = decode_ring(baseline_ring_path.read_bytes())
+            traffic_started_ms = int(time.time() * 1000)
             _run(command, timeout=args.timeout, env=environment)
             try:
                 completion = json.loads(marker.read_text(encoding="utf-8"))
@@ -242,17 +309,15 @@ def main(argv: list[str] | None = None) -> int:
             ring_path = Path(directory) / "ne-memory.bin"
             log_path = Path(directory) / "ext-diag.log"
             _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", ring_path)
+            final_captured_ms = int(time.time() * 1000)
             ring = decode_ring(ring_path.read_bytes())
-            # Do not validate an idle/stale ring: the current generation must
-            # have booted for this launch and sampled after the traffic driver.
-            # The tolerance only accommodates host/device clock skew; a missing
-            # fresh generation or sample is unverified, never a pass.
-            freshness_tolerance_ms = 60_000
-            if (ring["boot_wall_ms"] is None
-                    or ring["boot_wall_ms"] < launched_at_ms - freshness_tolerance_ms
-                    or ring["sample_count"] < 2
-                    or ring["latest_wall_ms"] < traffic_finished_ms - freshness_tolerance_ms):
-                raise DeviceError("NE ring lacks a fresh boot and post-traffic footprint sample")
+            validate_stress_ring(
+                baseline,
+                ring,
+                traffic_started_ms=traffic_started_ms,
+                traffic_finished_ms=traffic_finished_ms,
+                final_captured_ms=final_captured_ms,
+            )
             try:
                 _copy_from_device(args.device, args.app_group, "Library/ext-diag.log", log_path)
                 diagnostics = parse_numeric_diagnostics(
