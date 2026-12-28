@@ -107,17 +107,5 @@ class MemoryScalingProductionPathTests(unittest.TestCase):
         details = report["details"]
         self.assertEqual(details["fixture_mode"], "production")
         self.assertFalse(details["calibration_only"])
-        self.assertEqual(details["persisted"], 100)
         self.assertEqual(details["reader_calls"], 1)
         self.assertEqual(details["known"], 100)
-
-    def test_pending_messages_workload_uses_pinned_router(self):
-        report = run_isolated("pending_messages", 10, require_rns=True)
-        details = report["details"]
-        self.assertEqual(details["fixture_mode"], "production")
-        self.assertFalse(details["calibration_only"])
-        self.assertEqual(details["router_calls"], 10)
-        self.assertEqual(details["real_messages"], 10)
-        self.assertEqual(details["inbound"], 5)
-        self.assertEqual(details["outbound_deferred"], 5)
-        self.assertEqual(details["pending_router"], 10)

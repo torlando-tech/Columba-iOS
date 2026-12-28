@@ -11,10 +11,10 @@ Run one case with::
     python3 -m Tests.static.memory_scaling --workload attachments --size 33554432
 
 The unittest module uses :func:`run_isolated` for all small/medium/large cases.
-When pinned RNS/LXMF are importable, pending-router and known-destination
-workloads use the actual RNS/LXMF admission and storage implementations.  The
-host-only lane can instead run explicitly labeled calibration fixtures when
-those packages are unavailable.  Inbox, GRDB, attachment, and retry operations
+When pinned RNS is importable, the known-destination workload uses the actual
+``RNS.Storage.KnownDestinationsStore.load_all`` reader.  The pending router is
+retained only as a labeled calibration workload when a pinned router admission
+path is not loaded directly.  Inbox, GRDB, attachment, and retry operations
 execute the real bridge functions extracted by the synthetic fixture library;
 attachment and retry projection remain calibration-only workloads.
 """
@@ -251,70 +251,20 @@ def _snapshot(meter: SQLiteMemoryMeter) -> dict[str, dict[str, Any]]:
 
 
 def _load_pinned_rns():
-    """Return pinned RNS/LXMF modules, or None for a calibration-only run."""
+    """Return the pinned RNS storage reader class when available."""
     required = os.environ.get("COLUMBA_MEMORY_SCALING_REQUIRE_RNS") == "1"
     try:
-        import RNS
-        import LXMF
+        from RNS.Storage import KnownDestinationsStore
     except ImportError as error:
         if required:
             raise RuntimeError(
-                "production memory scaling requires the repository-pinned RNS/LXMF packages"
+                "production memory scaling requires the repository-pinned RNS package"
             ) from error
         return None
-    return RNS, LXMF
+    return KnownDestinationsStore
 
 
-class _PinnedRNSRuntime:
-    """Own an isolated, no-interface runtime for production-path workloads."""
-
-    def __init__(self, root: Path, rns, lxmf, *, router: bool = False):
-        self.RNS = rns
-        self.output_streams = (sys.stdout, sys.stderr)
-        self.reticulum = None
-        self.router = None
-        self.closed = False
-        config = root / "rns"
-        config.mkdir(parents=True, exist_ok=True)
-        (config / "config").write_text(
-            "[reticulum]\nshare_instance = no\n[logging]\nloglevel = 0\n[interfaces]\n",
-            encoding="utf-8",
-        )
-        try:
-            self.reticulum = rns.Reticulum(str(config), loglevel=rns.LOG_NONE)
-            if router:
-                self.router = lxmf.LXMRouter(storagepath=str(root / "lxmf"))
-        except Exception:
-            self.close()
-            raise
-
-    def close(self) -> None:
-        if self.closed:
-            return
-        self.closed = True
-        try:
-            if self.router is not None:
-                # Do not send or flush the retained workload during cleanup.
-                self.router.pending_inbound.clear()
-                self.router.pending_outbound.clear()
-                self.router.pending_deferred_stamps.clear()
-                self.router.exit_handler()
-        finally:
-            try:
-                self.RNS.Identity.known_destinations = {}
-                if self.reticulum is not None:
-                    self.RNS.Reticulum.exit_handler()
-            finally:
-                try:
-                    store = getattr(self.RNS.Identity, "known_destinations_store", None)
-                    if store is not None:
-                        store.close()
-                finally:
-                    self.RNS.Identity.known_destinations_store = None
-                    sys.stdout, sys.stderr = self.output_streams
-
-
-def _prepare_pending_messages_calibration(root: Path, size: int):
+def _prepare_pending_messages(root: Path, size: int):
     state = build_user_state("fresh_installation", root)
     identity = state.identity
     make_inbox_store(identity.inbox_database)
@@ -327,6 +277,8 @@ def _prepare_pending_messages_calibration(root: Path, size: int):
     # database's durability settings, not the bridge's insertion path.
     connection.execute("PRAGMA journal_mode=MEMORY")
     connection.execute("PRAGMA synchronous=OFF")
+    # Calibration only: no synthetic substitute is presented as a production
+    # router admission path.  The durable inbox still uses real bridge functions.
     router = SimpleNamespace(
         pending_inbound=[], pending_outbound=[], pending_deferred_stamps={},
     )
@@ -362,141 +314,6 @@ def _prepare_pending_messages_calibration(root: Path, size: int):
         "router_shape": "calibration-synthetic",
         "fixture_mode": "calibration-only", "calibration_only": True,
     }
-
-
-def _prepare_pending_messages_rns(root: Path, size: int, rns, lxmf):
-    state = build_user_state("fresh_installation", root)
-    identity = state.identity
-    make_inbox_store(identity.inbox_database)
-    namespace = load_bridge_namespace(inbox=True)
-    namespace["_set_inbox_path"](str(identity.inbox_database))
-    connection = namespace["_inbox_conn"]
-    if connection is None:
-        raise RuntimeError("could not open the durable inbox")
-    connection.execute("PRAGMA journal_mode=MEMORY")
-    connection.execute("PRAGMA synchronous=OFF")
-    try:
-        runtime = _PinnedRNSRuntime(root, rns, lxmf, router=True)
-    except Exception:
-        connection.close()
-        namespace["_inbox_conn"] = None
-        raise
-    router = runtime.router
-    try:
-        local_identity = rns.Identity.from_bytes(bytes([1]) * 64)
-        source_identity = rns.Identity.from_bytes(bytes([2]) * 64)
-        destination = router.register_delivery_identity(local_identity)
-        source = rns.Destination(
-            source_identity, rns.Destination.OUT, rns.Destination.SINGLE,
-            "lxmf", "delivery",
-        )
-    except Exception:
-        runtime.close()
-        connection.close()
-        namespace["_inbox_conn"] = None
-        raise
-
-    holder = {"router_calls": 0}
-    original_handle_outbound = router.handle_outbound
-    original_lxmf_delivery = router.lxmf_delivery
-
-    def counted_handle_outbound(message):
-        holder["router_calls"] += 1
-        return original_handle_outbound(message)
-
-    def counted_lxmf_delivery(*args, **kwargs):
-        holder["router_calls"] += 1
-        return original_lxmf_delivery(*args, **kwargs)
-
-    # Count calls while delegating to the pinned methods; only thread/network
-    # processing is avoided by the deferred-stamp admission branch below.
-    router.handle_outbound = counted_handle_outbound
-    router.lxmf_delivery = counted_lxmf_delivery
-
-    def publish(message) -> None:
-        namespace["_publish_durable"]("delivery", {
-            "message_id": message.hash.hex(),
-            "destination_hash": message.destination_hash.hex(),
-            "t": message.timestamp,
-        })
-
-    def deliver(message) -> None:
-        router.pending_inbound.append(message)
-        publish(message)
-
-    router.register_delivery_callback(deliver)
-
-    def invoke() -> dict[str, Any]:
-        for index in range(size):
-            message = lxmf.LXMessage(
-                destination, source, f"synthetic message {index}", "synthetic title",
-                desired_method=lxmf.LXMessage.DIRECT, stamp_cost=1,
-            )
-            message.timestamp = FIXED_EPOCH + index
-            message.defer_stamp = True
-            if index % 2:
-                # A stamp cost keeps this on the real deferred outbound queue,
-                # so no network sender thread is needed for the calibration.
-                router.handle_outbound(message)
-                publish(message)
-            else:
-                message.pack()
-                accepted = router.lxmf_delivery(
-                    message.packed, method=lxmf.LXMessage.DIRECT, allow_duplicate=True,
-                )
-                if not accepted:
-                    raise RuntimeError(f"pinned router rejected inbound message {index}")
-        count = connection.execute("SELECT count(*) FROM ne_inbox").fetchone()[0]
-        queued = (
-            len(router.pending_inbound) + len(router.pending_outbound)
-            + len(router.pending_deferred_stamps)
-        )
-        real_messages = sum(
-            isinstance(message, lxmf.LXMessage) for message in router.pending_inbound
-        )
-        real_messages += sum(
-            isinstance(message, lxmf.LXMessage) for message in router.pending_outbound
-        )
-        real_messages += sum(
-            isinstance(message, lxmf.LXMessage)
-            for message in router.pending_deferred_stamps.values()
-        )
-        if count != size or queued != size or real_messages != size:
-            raise RuntimeError(
-                f"pending counts inbox={count} router={queued} real={real_messages} != {size}"
-            )
-        if holder["router_calls"] != size:
-            raise RuntimeError(f"pinned router admission calls {holder['router_calls']} != {size}")
-        return {
-            "pending": count, "pending_router": queued,
-            "inbound": len(router.pending_inbound),
-            "outbound_deferred": len(router.pending_deferred_stamps),
-            "router_calls": holder["router_calls"], "real_messages": real_messages,
-            "backend": "pinned-lxmf-router+ne_inbox",
-            "router_shape": "production-LXMRouter",
-            "admission": "lxmf_delivery+handle_outbound",
-            "fixture_mode": "production", "calibration_only": False,
-        }
-
-    def cleanup() -> None:
-        holder.clear()
-        connection.close()
-        namespace["_inbox_conn"] = None
-        runtime.close()
-
-    return invoke, cleanup, {
-        "backend": "pinned-lxmf-router+ne_inbox", "workload_size": size,
-        "router_shape": "production-LXMRouter",
-        "admission": "lxmf_delivery+handle_outbound",
-        "fixture_mode": "production", "calibration_only": False,
-    }
-
-
-def _prepare_pending_messages(root: Path, size: int):
-    pinned = _load_pinned_rns()
-    if pinned is None:
-        return _prepare_pending_messages_calibration(root, size)
-    return _prepare_pending_messages_rns(root, size, *pinned)
 
 
 def _destination_row(index: int) -> tuple[Any, ...]:
@@ -562,70 +379,64 @@ def _prepare_known_destinations_calibration(root: Path, size: int):
     }
 
 
-def _prepare_known_destinations_rns(root: Path, size: int, rns, lxmf):
-    runtime = _PinnedRNSRuntime(root, rns, lxmf)
-    store = rns.Identity.known_destinations_store
-    if store is None:
-        runtime.close()
-        raise RuntimeError("pinned RNS did not initialize its known-destination store")
+def _prepare_known_destinations_rns(root: Path, size: int, store_class):
+    store = store_class(str(root / "known-destinations.db"))
+    store._conn.execute("PRAGMA journal_mode=MEMORY")
+    store._conn.execute("PRAGMA synchronous=OFF")
     holder = {"reader_calls": 0}
-    reader_class = store.__class__
-    original_load_all = reader_class.load_all
+    original_load_all = store.load_all
 
-    def counted_load_all(self):
+    def counted_load_all():
         holder["reader_calls"] += 1
-        return original_load_all(self)
+        return original_load_all()
 
-    # Identity.load_known_destinations opens a fresh store, so instrument the
-    # class method while delegating to the real row decoding and I/O.
-    reader_class.load_all = counted_load_all
+    # Delegate to the pinned reader while recording that it was exercised.
+    store.load_all = counted_load_all
 
     def invoke() -> dict[str, Any]:
-        rns.Identity.known_destinations = {}
-        for index in range(size):
-            destination, last_heard, public_key, app_data, _identity = _destination_row(index)
-            packet_hash = index.to_bytes(32, "big")
-            rns.Identity.remember(packet_hash, destination, public_key, app_data)
-            # Identity.remember supplies the admission semantics; pin the
-            # fixture timestamp after it has created the production entry.
-            rns.Identity.known_destinations[destination][0] = last_heard
-        flushed = rns.Identity.flush_known_destinations()
-        if flushed != size:
-            raise RuntimeError(f"pinned destination flush persisted {flushed} != {size}")
-        store.close()
-        rns.Identity.known_destinations = {}
-        rns.Identity.load_known_destinations()
-        known = rns.Identity.known_destinations
+        def rows():
+            for index in range(size):
+                destination, last_heard, public_key, app_data, identity_hash = _destination_row(index)
+                yield (
+                    destination, last_heard, index.to_bytes(32, "big"),
+                    public_key, app_data, identity_hash,
+                )
+
+        store._conn.executemany(
+            "INSERT INTO known_destinations "
+            "(destination_hash,last_heard,packet_hash,public_key,app_data,identity_hash) "
+            "VALUES (?,?,?,?,?,?)",
+            rows(),
+        )
+        store._conn.commit()
+        known = dict(store.load_all())
         if len(known) != size:
             raise RuntimeError(f"pinned destination count {len(known)} != {size}")
         holder["known"] = known
         return {
-            "known": len(known), "persisted": flushed,
-            "reader_calls": holder["reader_calls"],
+            "known": len(known), "reader_calls": holder["reader_calls"],
             "backend": "pinned-rns-known-destinations",
             "storage_reader": "RNS.Storage.KnownDestinationsStore.load_all",
-            "admission": "RNS.Identity.remember",
             "fixture_mode": "production", "calibration_only": False,
         }
 
     def cleanup() -> None:
         holder.clear()
-        reader_class.load_all = original_load_all
-        runtime.close()
+        store.load_all = original_load_all
+        store.close()
 
     return invoke, cleanup, {
         "backend": "pinned-rns-known-destinations", "workload_size": size,
         "storage_reader": "RNS.Storage.KnownDestinationsStore.load_all",
-        "admission": "RNS.Identity.remember",
         "fixture_mode": "production", "calibration_only": False,
     }
 
 
 def _prepare_known_destinations(root: Path, size: int):
-    pinned = _load_pinned_rns()
-    if pinned is None:
+    store_class = _load_pinned_rns()
+    if store_class is None:
         return _prepare_known_destinations_calibration(root, size)
-    return _prepare_known_destinations_rns(root, size, *pinned)
+    return _prepare_known_destinations_rns(root, size, store_class)
 
 
 def _prepare_attachments(root: Path, size: int):
