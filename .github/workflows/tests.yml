@@ -266,10 +266,43 @@ jobs:
           SIDEBAND_SRC="${SIDEBAND_SRC:-$HOME/repos/Sideband}"
           PYTHON="${PYTHON:-python3}"
           test -d "$SIDEBAND_SRC"
+          if ! command -v lxmd >/dev/null 2>&1; then
+            LXMD_BIN="${LXMD_BIN:-$HOME/.reticulum-host/venv/bin/lxmd}"
+            if [ -x "$LXMD_BIN" ]; then
+              export PATH="$(dirname "$LXMD_BIN"):$PATH"
+            fi
+          fi
           command -v lxmd
           command -v maestro
           command -v ffmpeg
           "$PYTHON" -c 'import pytest, RNS, LXMF'
+      - name: Fetch Python framework and wheels for interop
+        run: |
+          set -euo pipefail
+          support/fetch-python.sh
+          support/fetch-wheels.sh
+      - name: Resolve interop Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Columba.xcodeproj \
+            -scheme Columba
+      - name: Build and install the checked-out Debug app
+        run: |
+          set -euo pipefail
+          BUILD_ROOT="$RUNNER_TEMP/columba-interop-build"
+          xcodebuild build \
+            -project Columba.xcodeproj \
+            -scheme Columba \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$BUILD_ROOT" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
+          APP="$BUILD_ROOT/Build/Products/Debug-iphonesimulator/ColumbaApp.app"
+          test -d "$APP"
+          xcrun simctl install booted "$APP"
+          INSTALLED_APP="$(xcrun simctl get_app_container booted network.columba.Columba bundle)"
+          cmp "$APP/ColumbaApp" "$INSTALLED_APP/ColumbaApp"
       - name: Run Sideband interoperability suite
         run: |
           set -euo pipefail

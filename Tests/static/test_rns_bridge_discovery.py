@@ -108,10 +108,25 @@ def _install_stubs() -> tuple[types.ModuleType, types.ModuleType]:
 
 RNS_STUB, LXMF_STUB = _install_stubs()
 
-import app.rns_bridge  # noqa: E402
-
-# Import is side-effect free; bind the test runtime doubles explicitly rather
-# than invoking iOS stdout/platform initialization.
+# The legacy bridge imports RNS/LXMF at module import time. Patch only those
+# two entries, leaving the imported bridge cached for the other test methods.
+_missing = object()
+_saved_rns = sys.modules.get("RNS", _missing)
+_saved_lxmf = sys.modules.get("LXMF", _missing)
+sys.modules["RNS"] = RNS_STUB
+sys.modules["LXMF"] = LXMF_STUB
+try:
+    import app.rns_bridge  # noqa: E402
+finally:
+    if _saved_rns is _missing:
+        sys.modules.pop("RNS", None)
+    else:
+        sys.modules["RNS"] = _saved_rns
+    if _saved_lxmf is _missing:
+        sys.modules.pop("LXMF", None)
+    else:
+        sys.modules["LXMF"] = _saved_lxmf
+# Bind the test runtime doubles explicitly after the guarded import.
 app.rns_bridge.RNS = RNS_STUB
 app.rns_bridge.LXMF = LXMF_STUB
 

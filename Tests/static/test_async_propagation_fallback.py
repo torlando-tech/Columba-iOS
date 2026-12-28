@@ -1,6 +1,7 @@
 import copy
 import inspect
 import json
+import subprocess
 import threading
 import time
 import types
@@ -13,6 +14,25 @@ from support.python_test_discovery import REGISTRY
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
 
 
 class FakeHash:
@@ -571,6 +591,12 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
         self.assertEqual(
             ("static", "unittest"),
             REGISTRY["Tests/static/test_async_propagation_fallback.py"],
+        )
+        self.assertIn("Tests.static.test_async_propagation_fallback", static_unittest_modules())
+        self.assertRegex(
+            ci_workflow,
+            r"python3 -B -m unittest -v \\\s*"
+            r"\$\(python3 support/python_test_discovery\.py modules --lane static --runner unittest\)",
         )
 
     def test_default_delivery_method_controls_wire_request(self):
