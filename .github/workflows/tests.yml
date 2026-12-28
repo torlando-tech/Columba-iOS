@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,19 +17,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check Python test registration
+        run: python3 support/python_test_discovery.py check
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - name: Exercise Python and native SQLite memory budgets
-        run: >-
-          python -m unittest -v
-          Tests.static.test_rns_bridge_persistence
-          Tests.static.test_rns_bridge_inbox
-          Tests.static.test_sqlite_memory_budget
+        run: |
+          set -euo pipefail
+          python -m unittest -v \
+            $(python support/python_test_discovery.py modules --lane startup-memory --runner unittest)
 
   static:
-    # Fast lane: source-text contracts + native stamp regressions. No app
-    # build, so it gates in ~4 minutes while the build lanes churn.
+    # Host lane: source-text contracts + the complete SwiftPM suite. No app
+    # build, so this stays separate from the simulator build lanes.
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -53,12 +55,12 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
-      - name: Run native stamp job regressions
+      - name: Run complete SwiftPM test suite
         run: |
           set -euo pipefail
-          swift test --filter NativeStampJobTests
+          swift test
 
-      - name: Compare native stamps with Python RNS and receiving LXMF
+      - name: Run pinned Python RNS/LXMF reference tests
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/stamp-reference"
@@ -69,53 +71,26 @@ jobs:
           cp -R "$RUNNER_TEMP/stamp-reference-wheels/RNS" \
             "$RUNNER_TEMP/stamp-reference-wheels/LXMF" "$RUNNER_TEMP/stamp-reference-packages/"
           PYTHONPATH="$RUNNER_TEMP/stamp-reference-packages" \
-            "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest \
-            Tests.static.test_rns_startup_storage \
-            Tests.static.test_native_stamp_reference \
-            Tests.static.test_outbox_wire \
-            Tests.static.test_streaming_validation_pin \
-            Tests.static.test_low_memory_resource_receive -v
+            "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest -v \
+            $(python3 support/python_test_discovery.py modules --lane reference --runner unittest)
+
+      - name: Set up function-style Python contract runner
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/python-contracts"
+          "$RUNNER_TEMP/python-contracts/bin/python" -m pip install pytest
 
       - name: Run static host and entitlement contracts
         run: |
           set -euo pipefail
-          python3 -B -m unittest \
-            Tests.static.test_unified_hosting \
-            Tests.static.test_outbox_memory \
-            Tests.static.test_backend_factory_contract \
-            Tests.static.test_onboarding_interface_selection \
-            Tests.static.test_reported_runtime_bugs \
-            Tests.static.test_host_entitlements_contract \
-            Tests.static.test_ci_artifact_isolation \
-            Tests.static.test_ios_ble_bridge_contract \
-            Tests.static.test_ios_ble_driver_callbacks \
-            Tests.static.test_fetch_python_resilience \
-            Tests.static.test_fetch_wheels_pip_bootstrap \
-            Tests.static.test_wheel_cache_freshness \
-            Tests.static.test_migration_export_flow \
-            Tests.static.test_ios_stamp_runtime_hardening \
-            Tests.static.test_async_propagation_fallback \
-            Tests.static.test_propagation_sync_cancellation \
-            Tests.static.test_rns_bridge_hot_interface_ops \
-            Tests.static.test_privacy_settings_contract \
-            Tests.static.test_no_message_content_in_logs \
-            Tests.static.test_theme_selection_navigation_contract \
-            Tests.static.test_image_quality_sheet_dynamic_size \
-            Tests.static.test_nomadnet_text_selection \
-            Tests.static.test_ui_screenshotter_readiness \
-            Tests.static.test_collect_maestro_screenshots \
-            Tests.static.test_voice_messages \
-            Tests.static.test_discovered_interfaces_contract \
-            Tests.static.test_ios_rnode_driver \
-            Tests.static.test_rns_bridge_announce_rates \
-            Tests.static.test_rns_memory_limits \
-            Tests.static.test_memory_attribution \
-            Tests.static.test_ne_sampler_retention \
-            Tests.static.test_ios_rnode_stale_bond_contract \
-            Tests.static.test_network_card_interface_list \
-            Tests.static.test_contacts_network_performance \
-            Tests.static.test_tag_version_stamp \
-            Tests.static.test_announce_filter_rns_contract
+          python3 -B -m unittest -v \
+            $(python3 support/python_test_discovery.py modules --lane static --runner unittest)
+
+      - name: Run function-style Python contracts
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/python-contracts/bin/python" -m pytest -q \
+            $(python3 support/python_test_discovery.py paths --lane static --runner pytest)
 
   python:
     # macos-26 carries Xcode 26.x, which the embedded-Python shipping scheme
@@ -240,6 +215,31 @@ jobs:
         with:
           files: coverage/coverage.lcov
           fail_ci_if_error: false
+
+  interop:
+    # External-peer tests need a configured self-hosted macOS runner. Manual
+    # dispatch keeps this suite visible without pretending hosted runners have
+    # Sideband, lxmd, Maestro, ffmpeg, or an installed Debug app.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, macOS, interop]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Sideband interoperability prerequisites
+        run: |
+          set -euo pipefail
+          SIDEBAND_SRC="${SIDEBAND_SRC:-$HOME/repos/Sideband}"
+          PYTHON="${PYTHON:-python3}"
+          test -d "$SIDEBAND_SRC"
+          command -v lxmd
+          command -v maestro
+          command -v ffmpeg
+          "$PYTHON" -c 'import pytest, RNS, LXMF'
+      - name: Run Sideband interoperability suite
+        run: |
+          set -euo pipefail
+          PYTHON="${PYTHON:-python3}"
+          "$PYTHON" -m pytest -v -c Tests/interop/pytest.ini \
+            $(python3 support/python_test_discovery.py paths --lane interop --runner pytest)
 
   release-abi:
     # Release post-processing + embedded-Python C ABI export check. Fully
