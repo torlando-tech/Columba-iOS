@@ -20,7 +20,6 @@ SWIFT_CONCURRENCY_BASELINE ?= support/lint-baselines/swift-concurrency.json
 SWIFT_CONCURRENCY_LOG ?= swift-concurrency-warnings.log
 SWIFT_CONCURRENCY_DERIVED_DATA ?= DerivedData-SwiftConcurrency
 SWIFT_CONCURRENCY_XCODE_ARGS ?=
-SWIFT_CONCURRENCY_CLEAN ?= 0
 SWIFT_CONCURRENCY_ACTION ?= check
 SWIFT_CONCURRENCY_FAIL_STALE ?= 0
 SIDEBAND_SRC ?= $(HOME)/repos/Sideband
@@ -148,10 +147,10 @@ swift-concurrency-check:
 	  --log "$(SWIFT_CONCURRENCY_LOG)" \
 	  --baseline "$(SWIFT_CONCURRENCY_BASELINE)" $$stale_flag
 
-# A hosted CI checkout has fresh DerivedData and therefore emits the complete
-# warning inventory. Local incremental builds can reuse swift-concurrency-check
-# with a saved log; set SWIFT_CONCURRENCY_CLEAN=1 only for an explicit fresh
-# inventory. Stale entries are allowed by default for Xcode-version subsets and
+# Every build cleans DerivedData first so the log contains the complete warning
+# inventory and a retry cannot hide a warning by reusing compiled files. Local
+# incremental checks can reuse swift-concurrency-check with a saved log.
+# Stale entries are allowed by default for Xcode-version subsets and
 # progressive fixes; set SWIFT_CONCURRENCY_FAIL_STALE=1 for an exact inventory.
 # The optional Xcode arguments carry the same signing overrides as the shipping
 # build.
@@ -160,10 +159,8 @@ swift-concurrency:
 	@command -v "$(XCODEBUILD)" >/dev/null 2>&1 || { echo "error: xcodebuild is required (set XCODEBUILD)" >&2; exit 1; }
 	@log="$(SWIFT_CONCURRENCY_LOG)"; derived="$(SWIFT_CONCURRENCY_DERIVED_DATA)"; \
 	mkdir -p "$$(dirname "$$log")"; \
-	if [ "$(SWIFT_CONCURRENCY_CLEAN)" = "1" ]; then \
-	  $(XCODEBUILD) clean -project Columba.xcodeproj -scheme Columba \
-	    -derivedDataPath "$$derived" || exit $$?; \
-	fi; \
+	$(XCODEBUILD) clean -project Columba.xcodeproj -scheme Columba \
+	  -derivedDataPath "$$derived" || exit $$?; \
 	$(XCODEBUILD) build -project Columba.xcodeproj -scheme Columba \
 	  -configuration Debug -sdk iphonesimulator -destination "$(IOS_DESTINATION)" \
 	  -derivedDataPath "$$derived" $(SWIFT_CONCURRENCY_XCODE_ARGS) > "$$log" 2>&1; \
