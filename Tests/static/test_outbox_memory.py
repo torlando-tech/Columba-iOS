@@ -124,6 +124,23 @@ check(delta < 24 * 1024 * 1024, "streaming writer retained payload-sized allocat
             result = subprocess.run([binary], capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print(result.stdout)
+    def test_stamp_unowned_never_deserializes_payload(self):
+        src = (ROOT / "Sources/Shared/OutboxQueue.swift").read_text()
+        body = src[src.index("public func stampUnowned"):src.index("/// Full snapshot for inspection")]
+        self.assertNotIn("JSONDecoder", body, "stampUnowned must not decode frames")
+        self.assertNotIn("JSONEncoder", body, "stampUnowned must not re-encode frames")
+        self.assertIn("sourceIdentityHashHex", body)
+
+    def test_live_send_validates_identity_before_dispatch(self):
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        body = engine[engine.index("func lxmfSend("):engine.index("/// Replay any durable outbox entries")]
+        dispatch = body.index('call("send_opportunistic"')
+        self.assertLess(body.index("currentSourceIdentityHashHex"), dispatch,
+                        "live dispatch must validate the requested identity first")
+        self.assertIn("outboxReplay.queue.append", body,
+                      "mismatched/unknown live sends must be durably admitted")
+        self.assertIn("sourceIdentityHashHex: sourceIdentityHashHex", body)
+        self.assertIn("sendId: sendId", body)
 
     def test_node_uses_streaming_path(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()

@@ -366,8 +366,12 @@ public final class OutboxQueue: @unchecked Sendable {
     }
 
     /// Stamp every entry that has no `sourceIdentityHashHex` with the given
-    /// identity, under the file lock, preserving order. Returns how many entries
-    /// were stamped. Already-owned entries are never re-owned.
+    /// identity, preserving order. Returns how many entries were stamped.
+    /// Already-owned entries are never re-owned. Bounded streaming only: the
+    /// identity key is located by scanning 64 KiB chunks and the identity is
+    /// injected before the frame's closing `}` — the payload is never
+    /// deserialized, so a 30 MB legacy attachment costs no full-frame decode
+    /// and an already-migrated queue costs no writes at all.
     @discardableResult
     public func stampUnowned(sourceIdentityHashHex: String) -> Int {
         do {
@@ -407,46 +411,38 @@ public final class OutboxQueue: @unchecked Sendable {
                 }
                 let next = offset + 4 + UInt64(length)
                 guard next <= end else { throw CocoaError(.fileReadCorruptFile) }
-                // Decode at most one frame at a time; copy owned frames raw.
-                // Preserve stagedFile so a staged send keeps its file reference.
-                let stampedEntry: OutboxEntry? = try autoreleasepool {
-                    guard length > 0, let bytes = try input.read(upToCount: length),
-                          bytes.count == length,
-                          let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes),
-                          entry.sourceIdentityHashHex == nil else { return nil }
-                    return OutboxEntry(
-                        destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
-                        fieldsData: entry.fieldsData, messageHashHex: entry.messageHashHex,
-                        sendId: entry.sendId, createdAt: entry.createdAt,
-                        failureFallbackMethod: entry.failureFallbackMethod,
-                        stagedFile: entry.stagedFile,
-                        sourceIdentityHashHex: sourceIdentityHashHex)
-                }
-                if let stampedEntry {
-                    stamped += 1
-                    let out = try writer()
-                    if prefixStart < offset {
-                        try copy(input, prefixStart..<offset, to: out)
-                        prefixStart = offset
+                let (owned, lastByte) = length > 0
+                    ? scanFrameIdentity(input, offset: offset + 4, length: length)
+                    : (owned: false, lastByte: nil)
+                if owned || lastByte != UInt8(ascii: "}") {
+                    // Owned frames (and non-object frames) are copied raw
+                    // once a replacement exists, never decoded.
+                    if output != nil {
+                        try copy(input, offset..<next, to: writer())
+                        prefixStart = next
                     }
-                    guard let payload = try? JSONEncoder().encode(stampedEntry) else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
-                    let length32 = UInt32(payload.count)
-                    var header = Data(count: Self.headerSize)
-                    header[0] = UInt8((length32 >> 24) & 0xFF)
-                    header[1] = UInt8((length32 >> 16) & 0xFF)
-                    header[2] = UInt8((length32 >> 8) & 0xFF)
-                    header[3] = UInt8(length32 & 0xFF)
-                    try out.write(contentsOf: header)
-                    try out.write(contentsOf: payload)
-                    prefixStart = next
-                } else if output != nil {
-                    try copy(input, offset..<next, to: writer())
-                    prefixStart = next
+                    offset = next
+                    continue
                 }
-                // Frames skipped while no replacement exists keep prefixStart
-                // at their start, so the first stamped entry copies them.
+                // Unowned JSON object: stream-copy the payload minus its
+                // closing `}`, then inject the identity key.
+                stamped += 1
+                let out = try writer()
+                if prefixStart < offset {
+                    try copy(input, prefixStart..<offset, to: out)
+                    prefixStart = offset
+                }
+                let insertion = Data(",\"sourceIdentityHashHex\":\"\(sourceIdentityHashHex)\"}".utf8)
+                let newLength = UInt32(length - 1 + insertion.count)
+                var header = Data(count: Self.headerSize)
+                header[0] = UInt8((newLength >> 24) & 0xFF)
+                header[1] = UInt8((newLength >> 16) & 0xFF)
+                header[2] = UInt8((newLength >> 8) & 0xFF)
+                header[3] = UInt8(newLength & 0xFF)
+                try out.write(contentsOf: header)
+                try copy(input, offset + 4 ..< next - 1, to: out)
+                try out.write(contentsOf: insertion)
+                prefixStart = next
                 offset = next
             }
             if stamped == 0 { return 0 }
@@ -462,6 +458,64 @@ public final class OutboxQueue: @unchecked Sendable {
         } catch {
             return 0
         }
+    }
+
+    /// Bounded scan for a top-level `"sourceIdentityHashHex"` string value.
+    /// Returns whether the frame is owned and its last byte (needed to inject
+    /// before the closing `}`). Reads at most 64 KiB at a time via `pread`;
+    /// a key split across chunks is carried over. A key inside a JSON string
+    /// value is escaped (`\"...\"`), so its following byte is never `:` and
+    /// it is ignored; base64 `fieldsData` contains no quotes at all.
+    private func scanFrameIdentity(_ input: FileHandle, offset: UInt64, length: Int) -> (owned: Bool, lastByte: UInt8?) {
+        let needle: [UInt8] = Array("\"sourceIdentityHashHex\"".utf8)
+        var carry: [UInt8] = []
+        var lastByte: UInt8? = nil
+        var position = offset
+        var remaining = length
+        while remaining > 0 {
+            let count = min(remaining, 64 * 1024)
+            var buffer = [UInt8](repeating: 0, count: count)
+            guard Darwin.pread(input.fileDescriptor, &buffer, count, off_t(position)) == count else {
+                return (owned: true, lastByte: lastByte) // unreadable: leave raw
+            }
+            lastByte = buffer.last
+            var combined = carry
+            combined.append(contentsOf: buffer)
+            var pending = false
+            var index = 0
+            while index + needle.count <= combined.count {
+                guard combined[index..<index + needle.count].elementsEqual(needle) else {
+                    index += 1
+                    continue
+                }
+                var cursor = index + needle.count
+                while cursor < combined.count, combined[cursor] == 32 || combined[cursor] == 9 || combined[cursor] == 10 || combined[cursor] == 13 {
+                    cursor += 1
+                }
+                if cursor >= combined.count {
+                    carry = Array(combined[index...])
+                    pending = true
+                    break
+                }
+                guard combined[cursor] == UInt8(ascii: ":") else { index += 1; continue }
+                cursor += 1
+                while cursor < combined.count, combined[cursor] == 32 || combined[cursor] == 9 || combined[cursor] == 10 || combined[cursor] == 13 {
+                    cursor += 1
+                }
+                if cursor >= combined.count {
+                    carry = Array(combined[index...])
+                    pending = true
+                    break
+                }
+                if combined[cursor] == UInt8(ascii: "\"") { return (owned: true, lastByte: lastByte) }
+                if combined[cursor] == UInt8(ascii: "n") { break } // null: unowned, keep scanning for last byte
+                index += 1
+            }
+            if !pending { carry = Array(combined.suffix(32)) }
+            position += UInt64(count)
+            remaining -= count
+        }
+        return (owned: false, lastByte: lastByte)
     }
 
     /// Full snapshot for inspection. The node uses replay(large:confirm:).
