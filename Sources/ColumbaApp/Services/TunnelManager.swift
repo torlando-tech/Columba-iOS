@@ -258,7 +258,11 @@ public final class TunnelManager: @unchecked Sendable {
         }
 
         let proto = NETunnelProviderProtocol()
+        #if COLUMBA_STARTUP_MEMORY_TEST
+        proto.providerBundleIdentifier = "network.columba.Columba.startup-memory.tunnel"
+        #else
         proto.providerBundleIdentifier = "network.columba.Columba.tunnel"
+        #endif
         proto.serverAddress = "Columba Transport"
 
         mgr.protocolConfiguration = proto

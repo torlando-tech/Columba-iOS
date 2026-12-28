@@ -597,7 +597,7 @@ def run_scenario(
             ne_known_destinations = _ne_known_destination_count(
                 output / "test-store" / "mem-diag.log", scenario_ne_pid
             )
-            if scenario in ("270-retry", "all"):
+            if scenario in ("270", "270-retry", "all"):
                 expected_messages = 451 if scenario == "all" else 1
                 if retained_counts.get("message_rows") != expected_messages:
                     raise RuntimeError(f"retry projection row count was {retained_counts.get('message_rows')!r}, expected {expected_messages}")
@@ -607,7 +607,7 @@ def run_scenario(
                 for key, value in expected.items():
                     if retained_counts.get(key) != value:
                         raise RuntimeError(f"retry {key} was {retained_counts.get(key)!r}, expected {value!r}")
-            if scenario in ("270-inbox", "all"):
+            if scenario in ("270", "270-inbox", "all"):
                 expected = {"inbox_rows": 0, "inbox_quarantine": 1, "inbox_quarantine_chunks": 5}
                 for key, value in expected.items():
                     if retained_counts.get(key) != value:
@@ -735,6 +735,10 @@ def main() -> None:
             run_timeout=args.run_timeout,
         )
         print(json.dumps(summary, indent=2, sort_keys=True))
+        if not summary.get("headroom_gate_pass"):
+            raise SystemExit("memory headroom gate failed or could not be checked")
+        if not summary.get("clean_stop"):
+            raise SystemExit("memory run did not observe a clean stop")
 
 
 if __name__ == "__main__":
