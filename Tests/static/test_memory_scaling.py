@@ -21,6 +21,13 @@ class MemoryScalingTests(unittest.TestCase):
             with self.subTest(workload=workload, size=report["size"], phase="absolute"):
                 self.assertEqual(report["workload"], workload)
                 self.assertEqual(report["details"]["workload_size"], report["size"])
+                self.assertIn(
+                    report["details"]["fixture_mode"], ("production", "calibration-only"),
+                )
+                self.assertEqual(
+                    report["details"]["calibration_only"],
+                    report["details"]["fixture_mode"] == "calibration-only",
+                )
                 result_field = {
                     "pending_messages": "pending_router",
                     "attachments": "attachment_size",

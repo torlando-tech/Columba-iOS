@@ -5,6 +5,8 @@ import tempfile
 import tracemalloc
 import unittest
 
+from Tests.static.memory_scaling import run_isolated
+
 
 class StartupStorageTests(unittest.TestCase):
     def test_known_destination_loader_preserves_every_peer_without_batch_copy(self):
@@ -97,3 +99,25 @@ class StartupStorageTests(unittest.TestCase):
             _table_count(io.BytesIO())
         with self.assertRaises(ValueError):
             _table_count(io.BytesIO(umsgpack.packb({})))
+
+
+class MemoryScalingProductionPathTests(unittest.TestCase):
+    def test_known_destinations_workload_uses_pinned_reader(self):
+        report = run_isolated("known_destinations", 100, require_rns=True)
+        details = report["details"]
+        self.assertEqual(details["fixture_mode"], "production")
+        self.assertFalse(details["calibration_only"])
+        self.assertEqual(details["persisted"], 100)
+        self.assertEqual(details["reader_calls"], 1)
+        self.assertEqual(details["known"], 100)
+
+    def test_pending_messages_workload_uses_pinned_router(self):
+        report = run_isolated("pending_messages", 10, require_rns=True)
+        details = report["details"]
+        self.assertEqual(details["fixture_mode"], "production")
+        self.assertFalse(details["calibration_only"])
+        self.assertEqual(details["router_calls"], 10)
+        self.assertEqual(details["real_messages"], 10)
+        self.assertEqual(details["inbound"], 5)
+        self.assertEqual(details["outbound_deferred"], 5)
+        self.assertEqual(details["pending_router"], 10)
