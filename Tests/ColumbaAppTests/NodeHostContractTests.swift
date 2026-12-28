@@ -212,6 +212,7 @@ final class NodeHostContractTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(OutboxEntry.self, from: JSONEncoder().encode(entry)), entry)
     }
 
+    @MainActor
     func testMultiMiBStagedSendDispatchesDescriptorRange() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -220,11 +221,21 @@ final class NodeHostContractTests: XCTestCase {
         let source = root.appendingPathComponent("large.bin")
         try payload.write(to: source)
         let attachment = RnsFileAttachment(name: "large.bin", fileURL: source)
+        let canonicalHash = Data(repeating: 0xcd, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        let repository = try MessageRepository(
+            grdbPath: root.appendingPathComponent("messages.sqlite").path
+        )
         let probe = StagedProbe()
         let backend = ProxyRnsBackend(send: { wire in
             probe.wire = wire
-            guard let request = try? ProxyIPC.decodeRequest(wire),
-                  case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback) = request else {
+            guard let request = try? ProxyIPC.decodeRequest(wire) else {
+                return nil
+            }
+            if case .resolvePath = request {
+                return ProxyIPC.encodeResponse(.ok(Data("{\"ok\":true}".utf8)))
+            }
+            guard case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback) = request else {
                 return nil
             }
             probe.reference = reference
@@ -247,32 +258,73 @@ final class NodeHostContractTests: XCTestCase {
                 }
                 guard count == length else { return nil }
                 probe.dispatchedBytes = received
-                return ["ok": true, "message_hash": "hash"]
+                return ["ok": true, "message_hash": canonicalID]
             }
             return ProxyIPC.encodeResponse(response)
         }, outboxQueue: OutboxQueue(fileURL: root.appendingPathComponent("outbox")), stagingContainerURL: root)
 
-        let outcome = try await backend.sendLxmfMessage(
-            destHashHex: "abc", content: "body", method: .propagated,
-            failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
-            fileAttachments: [attachment], audioAttachment: nil, iconAppearance: nil,
-            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil
+        let viewModel = MessagingViewModel(
+            conversationHash: Data(repeating: 0x41, count: 16),
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { request in
+                probe.outboundRequest = request
+                return try await backend.lxmf.sendLxmfMessage(
+                    destHashHex: request.destHashHex,
+                    content: request.content,
+                    method: request.method,
+                    failureFallbackMethod: request.failureFallbackMethod,
+                    imageData: request.imageData,
+                    imageFormat: request.imageFormat,
+                    fileAttachments: request.fileAttachments,
+                    audioAttachment: request.audioAttachment,
+                    iconAppearance: request.iconAppearance,
+                    replyToMessageHashHex: request.replyToMessageHashHex,
+                    replyQuotedContent: request.replyQuotedContent,
+                    extraFields: request.extraFields
+                )
+            }
         )
-        XCTAssertEqual(outcome, .queued(messageHash: "hash"))
+        let accepted = await viewModel.sendMessage(
+            text: "body", imageData: nil, imageFormat: nil,
+            fileAttachments: [attachment], audioAttachment: nil
+        )
+        XCTAssertTrue(accepted)
         guard let reference = probe.reference, let stagedBytes = probe.stagedBytes,
               let dispatchedBytes = probe.dispatchedBytes, let wire = probe.wire else {
             return XCTFail("staged send did not reach descriptor dispatch")
         }
+        let request = try XCTUnwrap(probe.outboundRequest)
+        let sentAttachment = try XCTUnwrap(request.fileAttachments?.first)
+        XCTAssertEqual(sentAttachment.fileURL, source)
+        XCTAssertTrue(sentAttachment.data.isEmpty, "wire input must remain file-backed")
         XCTAssertEqual(reference.offset, 0)
         XCTAssertEqual(reference.length, UInt64(stagedBytes.count))
         XCTAssertGreaterThan(stagedBytes.count, payload.count)
         let expectedFields = LxmfFieldCodec.buildFieldMap(
-            imageData: nil, imageFormat: nil,
-            fileAttachments: [RnsFileAttachment(name: "large.bin", data: payload)],
-            audioAttachment: nil, iconAppearance: nil,
-            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil
+            imageData: request.imageData, imageFormat: request.imageFormat,
+            fileAttachments: request.fileAttachments?.map {
+                RnsFileAttachment(name: $0.name, data: payload)
+            },
+            audioAttachment: request.audioAttachment,
+            iconAppearance: request.iconAppearance,
+            replyToMessageHashHex: request.replyToMessageHashHex,
+            replyQuotedContent: request.replyQuotedContent,
+            extraFields: request.extraFields
         )
         XCTAssertEqual(stagedBytes, LxmfFieldCodec.pack(expectedFields))
+        guard let storedRecord = try await repository.getMessageRecord(id: canonicalHash) else {
+            return XCTFail("outbound message was not persisted")
+        }
+        let localFields = try XCTUnwrap(LxmfFieldCodec.unpack(storedRecord.packedLxmf))
+        let localAttachments = try XCTUnwrap(
+            localFields[LXMessage.FIELD_FILE_ATTACHMENTS] as? [Any]
+        )
+        let localAttachment = try XCTUnwrap(localAttachments.first as? [Any])
+        XCTAssertEqual(localAttachment[0] as? String, "large.bin")
+        XCTAssertEqual(localAttachment[1] as? Data, payload, "local persistence must contain real Data")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "view model must not delete its source draft")
         XCTAssertEqual(dispatchedBytes, stagedBytes)
         XCTAssertTrue(probe.readOnly, "NE descriptor must be read-only")
         XCTAssertNotNil(probe.descriptor)
@@ -283,6 +335,71 @@ final class NodeHostContractTests: XCTestCase {
             return XCTFail("staged reference escaped App Group storage")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "live completion releases the staged file")
+    }
+
+    func testOutboundDraftCleanupIsConservative() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drafts = try XCTUnwrap(AppGroupPaths.outboundDraftDirectoryURL(containerURL: root))
+        let oldDraft = drafts.appendingPathComponent("old")
+        let recentDraft = drafts.appendingPathComponent("recent")
+        try Data("old".utf8).write(to: oldDraft)
+        try Data("recent".utf8).write(to: recentDraft)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-7_200)],
+            ofItemAtPath: oldDraft.path
+        )
+        let staged = try XCTUnwrap(AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root))
+        let packed = staged.appendingPathComponent("packed.fields")
+        try Data("packed".utf8).write(to: packed)
+
+        AppGroupPaths.cleanupStaleOutboundDrafts(
+            containerURL: root,
+            olderThan: Date().addingTimeInterval(-3_600)
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldDraft.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recentDraft.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: packed.path), "packed fields must not be cleaned as drafts")
+
+        let outside = root.appendingPathComponent("outside")
+        try Data("outside".utf8).write(to: outside)
+        AppGroupPaths.removeOutboundDraft(outside, containerURL: root)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path))
+        AppGroupPaths.removeOutboundDraft(recentDraft, containerURL: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recentDraft.path))
+    }
+
+    @MainActor
+    func testFileBackedSendFailsClosedWhenSourceCannotBeRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try MessageRepository(
+            grdbPath: root.appendingPathComponent("messages.sqlite").path
+        )
+        var called = false
+        let viewModel = MessagingViewModel(
+            conversationHash: Data(repeating: 0x41, count: 16),
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in
+                called = true
+                return .queued(messageHash: String(repeating: "cd", count: 32))
+            }
+        )
+        let accepted = await viewModel.sendMessage(
+            text: "body", imageData: nil, imageFormat: nil,
+            fileAttachments: [RnsFileAttachment(
+                name: "missing.bin",
+                fileURL: root.appendingPathComponent("missing.bin")
+            )]
+        )
+        XCTAssertFalse(accepted)
+        XCTAssertFalse(called, "an unreadable source must never reach the backend")
+        XCTAssertTrue(viewModel.messages.isEmpty, "no placeholder optimistic message may be created")
+        XCTAssertNotNil(viewModel.errorMessage)
     }
 
     func testAmbiguousStagedReplyQueuesWithoutReleasingFields() async throws {
@@ -346,6 +463,7 @@ final class NodeHostContractTests: XCTestCase {
 }
 
 private final class StagedProbe: @unchecked Sendable {
+    var outboundRequest: MessagingViewModel.OutboundSendRequest?
     var wire: Data?
     var reference: StagedFileReference?
     var sendId: String?

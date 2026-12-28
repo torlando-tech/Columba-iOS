@@ -926,7 +926,8 @@ public final class MessagingViewModel {
     ///   - text: Message text (can be empty if attachments provided)
     ///   - imageData: PNG/JPEG image bytes for FIELD_IMAGE
     ///   - imageFormat: Image format string ("png" or "jpeg")
-    ///   - attachments: File attachments as (name, data) tuples for FIELD_FILE_ATTACHMENTS
+    ///   - fileAttachments: Ordinary files for FIELD_FILE_ATTACHMENTS. Local
+    ///   persistence/display uses an explicitly materialized Data copy.
     ///   - replyToId: Hex hash of message being replied to (optional)
     /// - Returns: True if message was sent successfully
     @MainActor
@@ -934,12 +935,27 @@ public final class MessagingViewModel {
         text: String,
         imageData: Data?,
         imageFormat: String?,
-        attachments: [(name: String, data: Data)]?,
+        fileAttachments: [RnsFileAttachment]?,
         audioAttachment: AudioAttachment? = nil,
         replyToId: String? = nil,
         localRetryHash: Data? = nil,
         replacedStorageHash: Data? = nil
     ) async -> Bool {
+        // Local messages and retries remain Data-based. Materialize once here,
+        // failing closed rather than persisting or sending an empty placeholder.
+        let attachments: [(name: String, data: Data)]?
+        do {
+            attachments = try fileAttachments?.map { attachment in
+                if let fileURL = attachment.fileURL {
+                    return (attachment.name, try Data(contentsOf: fileURL))
+                }
+                return (attachment.name, attachment.data)
+            }
+        } catch {
+            errorMessage = "An attachment could not be read. Please choose it again."
+            return false
+        }
+
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty || imageData != nil
               || (attachments != nil && !attachments!.isEmpty)
@@ -987,7 +1003,8 @@ public final class MessagingViewModel {
             logger.error("FIELD_IMAGE dropped — need both data and format (haveData=\(imageData != nil, privacy: .public) format=\(imageFormat ?? "nil", privacy: .public))")
         }
 
-        // Add file attachments field (FIELD_FILE_ATTACHMENTS = 0x05): [[name, data], ...]
+        // Add the explicit Data-backed local copy (FIELD_FILE_ATTACHMENTS = 0x05).
+        // OutboundSendRequest below retains the original file-backed inputs.
         if let attachments, !attachments.isEmpty {
             fields[LXMessage.FIELD_FILE_ATTACHMENTS] = attachments.map { [$0.name, $0.data] as [Any] } as [Any]
         }
@@ -1106,9 +1123,7 @@ public final class MessagingViewModel {
                     failureFallbackMethod: deliveryPlan.failureFallbackMethod,
                     imageData: imageData,
                     imageFormat: imageFormat,
-                    fileAttachments: attachments?.map {
-                        RnsFileAttachment(name: $0.name, data: $0.data)
-                    },
+                    fileAttachments: fileAttachments,
                     audioAttachment: audioAttachment.map { RnsAudio(mode: Int($0.mode.rawValue), bytes: $0.bytes) },
                     iconAppearance: icon,
                     replyToMessageHashHex: replyToId,
@@ -1199,9 +1214,7 @@ public final class MessagingViewModel {
                             failureFallbackMethod: nil,
                             imageData: imageData,
                             imageFormat: imageFormat,
-                            fileAttachments: attachments?.map {
-                                RnsFileAttachment(name: $0.name, data: $0.data)
-                            },
+                            fileAttachments: fileAttachments,
                             audioAttachment: audioAttachment.map { RnsAudio(mode: Int($0.mode.rawValue), bytes: $0.bytes) },
                             iconAppearance: icon,
                             replyToMessageHashHex: replyToId,
@@ -1324,6 +1337,33 @@ public final class MessagingViewModel {
             }
             return false
         }
+    }
+
+    /// Compatibility wrapper for retries and other callers that still hold Data.
+    @MainActor
+    public func sendMessage(
+        text: String,
+        imageData: Data?,
+        imageFormat: String?,
+        attachments: [(name: String, data: Data)]?,
+        audioAttachment: AudioAttachment? = nil,
+        replyToId: String? = nil,
+        localRetryHash: Data? = nil,
+        replacedStorageHash: Data? = nil
+    ) async -> Bool {
+        let fileAttachments = attachments?.map {
+            RnsFileAttachment(name: $0.name, data: $0.data)
+        }
+        return await sendMessage(
+            text: text,
+            imageData: imageData,
+            imageFormat: imageFormat,
+            fileAttachments: fileAttachments,
+            audioAttachment: audioAttachment,
+            replyToId: replyToId,
+            localRetryHash: localRetryHash,
+            replacedStorageHash: replacedStorageHash
+        )
     }
 
     /// Retry sending a failed message.
