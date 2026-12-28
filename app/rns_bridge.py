@@ -955,7 +955,7 @@ def _identity_store_dirs_for_ne_wire() -> list[str] | None:
     """Per-identity GRDB directories sharing the App-Group ne-wire directory.
 
     Production stores live under `<container>/Columba/python-<hash>/`. When the
-    path is not wrapped in an App-Group `Columba/` directory (tests/legacy), the
+    path is not wrapped in an App-Group `Columba/` directory (legacy tests), the
     current store directory is the only identity. Returns None when the shared
     identity root cannot be listed, meaning durable wire GC must be skipped.
     """

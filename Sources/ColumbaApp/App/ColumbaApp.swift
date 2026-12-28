@@ -412,7 +412,7 @@ struct ColumbaApp: App {
                     //
                     // Bypasses the UI and hands typed send args straight to
                     // `backend.lxmf.sendLxmfMessage(...)` so the
-                    // tests/interop/ harness can exercise the full wire path
+                    // Tests/interop/ harness can exercise the full wire path
                     // (LXMF pack + RNS encrypt) without driving the picker
                     // UI. Hex payloads keep the URL stable under iOS's deep-
                     // link length cap for the typical interop fixture (PNG
