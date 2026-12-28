@@ -4610,9 +4610,10 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
     """Replay inline legacy frames or borrow a staged canonical field map.
 
     Fields are validated with the same bounded MessagePack validator as live
-    sends. Small field maps (<= LIVE_INLINE_FIELDS_MAX_BYTES) go through the
-    ordinary LXMessage path preserving the live delivery method; larger maps
-    use the file-backed Body/FileMessage path. Transient filesystem errors are
+    sends. Small field maps (<= LIVE_INLINE_FIELDS_MAX_BYTES) with content
+    <= 1 MiB go through the ordinary LXMessage path preserving the live
+    delivery method; larger maps or content use the file-backed
+    Body/FileMessage path. Transient filesystem errors are
     retryable (no ``unreadable`` flag); only corrupt JSON/MessagePack is
     ``unreadable``. The caller removes the staged file only after durable
     send-id confirmation.
@@ -4691,43 +4692,40 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
         staged_fd = os.open(path, os.O_RDONLY)
         try:
             validate_msgpack_file(staged_fd, staged_offset, staged_length)
-            if staged_length <= LIVE_INLINE_FIELDS_MAX_BYTES:
-                fields_data = bytearray()
-                while len(fields_data) < staged_length:
-                    chunk = os.pread(staged_fd, min(64 * 1024, staged_length - len(fields_data)),
-                                     staged_offset + len(fields_data))
-                    if not chunk:
-                        raise ValueError("truncated staged fields file")
-                    fields_data.extend(chunk)
-                body = Body()
-                try:
-                    read_frame(fd, offset, length, body=body)
+            body = Body()
+            try:
+                read_frame(fd, offset, length, body=body)
+                content_size = os.fstat(body.content.fileno()).st_size
+                if staged_length <= LIVE_INLINE_FIELDS_MAX_BYTES and content_size <= 1024 * 1024:
+                    fields_data = bytearray()
+                    while len(fields_data) < staged_length:
+                        chunk = os.pread(staged_fd, min(64 * 1024, staged_length - len(fields_data)),
+                                         staged_offset + len(fields_data))
+                        if not chunk:
+                            raise ValueError("truncated staged fields file")
+                        fields_data.extend(chunk)
                     content = _read_temp_file(body.content).decode("utf-8")
-                finally:
                     body.content.close()
                     body.fields.close()
-                result = send_opportunistic(
-                    header["destHashHex"], content, method=header["method"],
-                    failure_fallback_method=header.get("failureFallbackMethod") or "",
-                    replay=True, fields_data=bytes(fields_data),
-                )
-            else:
-                body = Body()
-                try:
-                    read_frame(fd, offset, length, body=body)
+                    result = send_opportunistic(
+                        header["destHashHex"], content, method=header["method"],
+                        failure_fallback_method=header.get("failureFallbackMethod") or "",
+                        replay=True, fields_data=bytes(fields_data),
+                    )
+                else:
                     body.copy_fields(staged_fd, staged_offset, staged_length)
                     result = send_opportunistic(
                         header["destHashHex"], "", method=header["method"],
                         failure_fallback_method=header.get("failureFallbackMethod") or "",
                         replay=True, body=body,
                     )
-                except BaseException:
-                    body.content.close()
-                    body.fields.close()
-                    raise
-                if not result.get("ok"):
-                    body.content.close()
-                    body.fields.close()
+                    if not result.get("ok"):
+                        body.content.close()
+                        body.fields.close()
+            except BaseException:
+                body.content.close()
+                body.fields.close()
+                raise
         finally:
             os.close(staged_fd)
     except OSError:

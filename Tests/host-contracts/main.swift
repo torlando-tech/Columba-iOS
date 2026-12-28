@@ -1,6 +1,6 @@
 import Foundation
 
-public let appGroupIdentifier = "group.invalid.test"
+// AppGroupConstants.swift supplies the authoritative appGroupIdentifier.
 #if os(Linux)
 extension FileManager {
     func containerURL(forSecurityApplicationGroupIdentifier: String) -> URL? { nil }
