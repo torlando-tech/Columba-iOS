@@ -162,6 +162,55 @@ final class OutboxReplayDedupTests: XCTestCase {
         }
     }
 
+    /// P0 regression: a large legacy inline attachment (30 MB base64 JSON
+    /// frame) must be stamped by streaming injection, not by decoding the
+    /// payload. The stamped entry must decode back with its identity, sendId
+    /// and full fieldsData intact, and a second stamp must be a no-op.
+    func testLargeLegacyInlineAttachmentIsStampedByStreaming() {
+        let queue = isolated().queue
+        let attachment = Data(repeating: 0xab, count: 30 * 1024 * 1024)
+        let legacy = OutboxEntry(
+            destHashHex: "aa", content: "photo", method: "direct",
+            fieldsData: attachment, messageHashHex: nil, sendId: "big-legacy",
+            createdAt: 1_700_000_000.0)
+        XCTAssertTrue(queue.append(legacy))
+        XCTAssertEqual(queue.stampUnowned(sourceIdentityHashHex: "aa"), 1)
+        let pending = queue.pending()
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertEqual(pending.first?.sourceIdentityHashHex, "aa")
+        XCTAssertEqual(pending.first?.sendId, "big-legacy")
+        XCTAssertEqual(pending.first?.fieldsData?.count, attachment.count)
+        XCTAssertEqual(queue.stampUnowned(sourceIdentityHashHex: "bb"), 0,
+                       "an already-migrated queue must not be re-stamped")
+        XCTAssertEqual(queue.pending().first?.sourceIdentityHashHex, "aa")
+    }
+
+    /// Already-owned large frames must be skipped without decoding their
+    /// payload: stamping with a different identity changes nothing.
+    func testAlreadyOwnedLargeFrameIsNotRestamped() {
+        let queue = isolated().queue
+        let owned = OutboxEntry(
+            destHashHex: "aa", content: "photo", method: "direct",
+            fieldsData: Data(repeating: 0xcd, count: 1024 * 1024),
+            messageHashHex: nil, sendId: "owned", createdAt: 1_700_000_000.0,
+            sourceIdentityHashHex: "aa")
+        XCTAssertTrue(queue.append(owned))
+        XCTAssertEqual(queue.stampUnowned(sourceIdentityHashHex: "bb"), 0)
+        XCTAssertEqual(queue.pending(), [owned])
+    }
+
+    /// A content string that literally mentions the identity key must not be
+    /// mistaken for an owned frame: the key inside a JSON string value is
+    /// escaped, so only a real top-level key counts.
+    func testStampUnownedIgnoresIdentityKeyMentionedInContent() {
+        let queue = isolated().queue
+        let legacy = entry(sendId: "mention", content: "\"sourceIdentityHashHex\": \"zz\"")
+        XCTAssertTrue(queue.append(legacy))
+        XCTAssertEqual(queue.stampUnowned(sourceIdentityHashHex: "aa"), 1)
+        XCTAssertEqual(queue.pending().first?.sourceIdentityHashHex, "aa")
+        XCTAssertEqual(queue.pending().first?.content, legacy.content)
+    }
+
     /// Identity switching: pending entries owned by identity A must be retained
     /// (not sent, not dropped) while identity B is active, and sent exactly once
     /// when A is restored. Covers inline text, attachment (fieldsData) and

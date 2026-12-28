@@ -495,6 +495,37 @@ final class PythonNodeEngine: @unchecked Sendable {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
+        // Live identity validation: Python packs and signs with the RUNNING
+        // identity, so a send captured for identity A must never be transmitted
+        // as B. Dispatch only when the requested identity matches the running
+        // one; a mismatch (or an unestablished running identity) fails closed
+        // into the durable outbox, preserving the staged fields and sendId for
+        // replay when the owning identity returns. Replay entries are already
+        // durable, so they are refused without re-appending.
+        let runningIdentity = currentSourceIdentityHashHex
+        guard let requested = sourceIdentityHashHex, let running = runningIdentity, requested == running else {
+            if replay {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: replay refused, requested identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil")")
+                return ["ok": false, "reason": "identity-mismatch"]
+            }
+            guard fieldsHex.isEmpty || Self.data(fromHex: fieldsHex) != nil else {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: malformed fieldsHex, refusing durable admission (sendId=\(sendId ?? "nil"))")
+                return ["ok": false, "reason": "identity-mismatch"]
+            }
+            let entry = OutboxEntry(
+                destHashHex: destHashHex, content: content, method: method,
+                fieldsData: fieldsHex.isEmpty ? nil : Self.data(fromHex: fieldsHex),
+                messageHashHex: nil, sendId: sendId,
+                createdAt: Date().timeIntervalSince1970,
+                failureFallbackMethod: failureFallbackMethod,
+                sourceIdentityHashHex: sourceIdentityHashHex)
+            guard outboxReplay.queue.append(entry) else {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil") and durable admission failed (sendId=\(sendId ?? "nil"))")
+                return ["ok": false, "reason": runningIdentity == nil ? "unknown-running-identity" : "identity-mismatch"]
+            }
+            ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil") - durably queued (sendId=\(sendId ?? "nil"))")
+            return ["ok": true, "queued": true, "message_hash": ""]
+        }
         var res = Self.dict(from: call("send_opportunistic", kwargs: [
             "dest_hash_hex": destHashHex,
             "content": content,
@@ -770,6 +801,22 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// back to `bytes`.
     private static func b64Wrapper(_ data: Data) -> [String: String] {
         ["__b64__": data.base64EncodedString()]
+    }
+
+    /// Decode the hex `fieldsHex` staged for a live send back to bytes for
+    /// durable admission. Returns nil on malformed hex (the caller then
+    /// admits the entry without fields rather than dropping the send).
+    private static func data(fromHex hex: String) -> Data? {
+        guard hex.count % 2 == 0 else { return nil }
+        var out = Data(capacity: hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            out.append(byte)
+            index = next
+        }
+        return out
     }
 
     /// Build the `{"args":[], "kwargs":{...}}` payload JSON for `callBridge`.
