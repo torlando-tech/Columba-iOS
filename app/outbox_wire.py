@@ -127,7 +127,7 @@ def read_frame(fd, offset, length, body=None):
     for key in ("destHashHex", "method"):
         if not isinstance(header.get(key), str):
             raise ValueError("missing routing metadata")
-    for key in ("sendId", "failureFallbackMethod"):
+    for key in ("sendId", "failureFallbackMethod", "sourceIdentityHashHex"):
         if header.get(key) is not None and not isinstance(header[key], str):
             raise ValueError("invalid routing metadata")
     if body:

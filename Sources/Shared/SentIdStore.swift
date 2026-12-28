@@ -106,9 +106,16 @@ public final class SentIdStore: @unchecked Sendable {
     ///
     /// P1 #12: the contains-check consults the in-memory cache (O(1)) and the
     /// append keeps the store bounded by `maxCapacity` (pruning the oldest ids).
+    /// Scoped dedup key: the same `sendId` under different source identities is
+    /// a distinct send. A nil source keeps the legacy bare-id key.
+    static func scopedKey(_ id: String, sourceIdentityHashHex: String?) -> String {
+        guard let source = sourceIdentityHashHex, !source.isEmpty else { return id }
+        return "\(source)\u{1F}\(id)"
+    }
+
     @discardableResult
-    public func record(_ id: String) -> Bool {
-        let payload = Data(id.utf8)
+    public func record(_ id: String, sourceIdentityHashHex: String? = nil) -> Bool {
+        let payload = Data(Self.scopedKey(id, sourceIdentityHashHex: sourceIdentityHashHex).utf8)
         guard !payload.isEmpty else { return true }
         let length = UInt32(payload.count)
         var header = Data(count: Self.headerSize)
@@ -145,11 +152,11 @@ public final class SentIdStore: @unchecked Sendable {
         return recorded
     }
 
-    /// True if the id has been recorded (already sent).
-    public func contains(_ id: String) -> Bool {
+    /// True if the id has been recorded (already sent), scoped by source identity.
+    public func contains(_ id: String, sourceIdentityHashHex: String? = nil) -> Bool {
         withFileLock {
             ensureCacheLocked()
-            return cachedIds.contains(Data(id.utf8))
+            return cachedIds.contains(Data(Self.scopedKey(id, sourceIdentityHashHex: sourceIdentityHashHex).utf8))
         }
     }
 

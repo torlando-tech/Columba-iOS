@@ -310,7 +310,7 @@ enum NodeCommandDispatcher {
             }
             return .ok(try? JSONEncoder().encode([String]()))
 
-        case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
+        case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback, let sourceIdentityHashHex):
             // P1 #6: thread the app's stable sendId into the NE so the engine
             // dedups (a lost live reply + outbox replay can't double-send).
             guard fieldsData.count <= maxLiveFieldsBytes else {
@@ -319,7 +319,8 @@ enum NodeCommandDispatcher {
             if fieldsData.isEmpty {
                 return sendResponse(engine.lxmfSend(
                     destHashHex: destHashHex, content: content, method: method,
-                    fieldsHex: "", sendId: sendId, failureFallbackMethod: fallback
+                    fieldsHex: "", sendId: sendId, failureFallbackMethod: fallback,
+                    sourceIdentityHashHex: sourceIdentityHashHex
                 ))
             }
             do {
@@ -327,7 +328,8 @@ enum NodeCommandDispatcher {
                     sendResponse(engine.lxmfSend(
                         destHashHex: destHashHex, content: content, method: method,
                         fieldsHex: "", sendId: sendId, failureFallbackMethod: fallback,
-                        fieldsDescriptor: descriptor, fieldsLength: fieldsData.count
+                        fieldsDescriptor: descriptor, fieldsLength: fieldsData.count,
+                        sourceIdentityHashHex: sourceIdentityHashHex
                     ), fileBacked: true)
                 }
             } catch {
@@ -336,7 +338,7 @@ enum NodeCommandDispatcher {
                 return .error("live attachment staging failed")
             }
 
-        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback):
+        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback, let sourceIdentityHashHex):
             return dispatchStagedSend(
                 stagedFile, destHashHex: destHashHex, content: content, method: method,
                 sendId: sendId, fallback: fallback, containerURL: AppGroupPaths.containerURL()
@@ -344,7 +346,8 @@ enum NodeCommandDispatcher {
                 engine.lxmfSend(
                     destHashHex: dest, content: body, method: delivery, fieldsHex: "",
                     sendId: id, failureFallbackMethod: fallback,
-                    fieldsDescriptor: descriptor, fieldsOffset: offset, fieldsLength: length
+                    fieldsDescriptor: descriptor, fieldsOffset: offset, fieldsLength: length,
+                    sourceIdentityHashHex: sourceIdentityHashHex
                 )
             }
 

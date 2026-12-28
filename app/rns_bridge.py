@@ -4599,6 +4599,8 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
         result = {"send_id": header.get("sendId")}
         if header.get("stagedFile") is not None:
             result["staged_file"] = header["stagedFile"]
+        if header.get("sourceIdentityHashHex") is not None:
+            result["source_identity_hash_hex"] = header["sourceIdentityHashHex"]
         return result
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}

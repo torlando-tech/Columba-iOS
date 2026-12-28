@@ -221,11 +221,11 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     /// P1 #6): the NE dedups on it so a lost live reply + outbox replay cannot
     /// double-send. Optional and `encodeIfPresent` so an absent id (a non-proxy
     /// caller) is a no-op on the wire.
-    case lxmfSend(destHashHex: String, content: String, method: String, fieldsData: Data, sendId: String? = nil, failureFallbackMethod: String? = nil)
+    case lxmfSend(destHashHex: String, content: String, method: String, fieldsData: Data, sendId: String? = nil, failureFallbackMethod: String? = nil, sourceIdentityHashHex: String? = nil)
 
     /// Send fields borrowed from an App-Group file. Unlike `.lxmfSend`, this
     /// request carries only a stable staged-file reference and byte range.
-    case lxmfSendStaged(destHashHex: String, content: String, method: String, stagedFile: StagedFileReference, sendId: String? = nil, failureFallbackMethod: String? = nil)
+    case lxmfSendStaged(destHashHex: String, content: String, method: String, stagedFile: StagedFileReference, sendId: String? = nil, failureFallbackMethod: String? = nil, sourceIdentityHashHex: String? = nil)
 
     /// Native BLE peer snapshot. The NE's Python RNS owns the BLE
     /// interface in background hosting (the app can't enumerate BLE peers itself), so
@@ -308,7 +308,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
         case op, displayName, destHashHex, content, method, fieldsData, stagedFile, sendId
         case path, timeoutSeconds, formFields
         case aspect, identityPublicKeyHex, linkId, dataHex
-        case failureFallbackMethod
+        case failureFallbackMethod, sourceIdentityHashHex
         case stampCost, limitKB, publicKeyHex
         case maxSeq, interfaceName
     }
@@ -374,7 +374,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             try c.encode(Op.drainEvents, forKey: .op)
         case .wakeOutboxReplay:
             try c.encode(Op.wakeOutboxReplay, forKey: .op)
-        case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
+        case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback, let sourceIdentityHashHex):
             try c.encode(Op.lxmfSend, forKey: .op)
             try c.encode(destHashHex, forKey: .destHashHex)
             try c.encode(content, forKey: .content)
@@ -382,7 +382,8 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             try c.encode(fieldsData, forKey: .fieldsData)
             try c.encodeIfPresent(sendId, forKey: .sendId)
             try c.encodeIfPresent(fallback, forKey: .failureFallbackMethod)
-        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback):
+            try c.encodeIfPresent(sourceIdentityHashHex, forKey: .sourceIdentityHashHex)
+        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback, let sourceIdentityHashHex):
             try c.encode(Op.lxmfSendStaged, forKey: .op)
             try c.encode(destHashHex, forKey: .destHashHex)
             try c.encode(content, forKey: .content)
@@ -390,6 +391,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             try c.encode(stagedFile, forKey: .stagedFile)
             try c.encodeIfPresent(sendId, forKey: .sendId)
             try c.encodeIfPresent(fallback, forKey: .failureFallbackMethod)
+            try c.encodeIfPresent(sourceIdentityHashHex, forKey: .sourceIdentityHashHex)
         case .bleConnections:
             try c.encode(Op.bleConnections, forKey: .op)
         case .bleDisconnect(let identityHashHex):
@@ -474,7 +476,8 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
                 method: try c.decode(String.self, forKey: .method),
                 fieldsData: try c.decode(Data.self, forKey: .fieldsData),
                 sendId: try c.decodeIfPresent(String.self, forKey: .sendId),
-                failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
+                failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod),
+                sourceIdentityHashHex: try c.decodeIfPresent(String.self, forKey: .sourceIdentityHashHex)
             )
         case .lxmfSendStaged:
             self = .lxmfSendStaged(
@@ -483,7 +486,8 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
                 method: try c.decode(String.self, forKey: .method),
                 stagedFile: try c.decode(StagedFileReference.self, forKey: .stagedFile),
                 sendId: try c.decodeIfPresent(String.self, forKey: .sendId),
-                failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
+                failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod),
+                sourceIdentityHashHex: try c.decodeIfPresent(String.self, forKey: .sourceIdentityHashHex)
             )
         case .bleConnections:
             self = .bleConnections
