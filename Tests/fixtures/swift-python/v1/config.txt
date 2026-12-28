@@ -1,0 +1,24 @@
+[reticulum]
+  enable_transport = no
+  share_instance = no
+  panic_on_interface_error = no
+  low_memory_resource_receive = yes
+  discover_interfaces = yes
+  autoconnect_discovered_interfaces = 3
+
+[logging]
+  loglevel = 4
+
+[filter]
+  required_only = yes
+  allowed_types = lxmf.delivery, lxmf.propagation, nomadnetwork.node, lxst.telephony, rnstransport.discovery.interface
+  hop_limiter = 4
+
+[interfaces]
+  [[Home_Relay-abc123]]
+    enabled = yes
+    interface_enabled = yes
+    mode = full
+    type = TCPClientInterface
+    target_host = 192.0.2.10
+    target_port = 4242

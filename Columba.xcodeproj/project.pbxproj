@@ -256,6 +256,7 @@
 		MSGROWBFMB /* MessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSGROWREF /* MessageRow.swift */; };
 		MSGSTOREBFMB /* MessageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSGSTOREREF /* MessageStore.swift */; };
 		MSTST002 /* MessageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSTST001 /* MessageStoreTests.swift */; };
+		XPC002 /* SwiftPythonCompatibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = XPC001 /* SwiftPythonCompatibilityTests.swift */; };
 		N0C3 /* PythonNodeEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEC3 /* PythonNodeEngine.swift */; };
 		N0C4 /* PythonNodeBLEBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEC4 /* PythonNodeBLEBridge.swift */; };
 		NDC1B /* NEDiskCensus.swift in Sources */ = {isa = PBXBuildFile; fileRef = NDCF /* NEDiskCensus.swift */; };
@@ -563,6 +564,7 @@
 		MSGROWREF /* MessageRow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MessageRow.swift; path = Sources/ColumbaApp/Services/MessageStore/MessageRow.swift; sourceTree = SOURCE_ROOT; };
 		MSGSTOREREF /* MessageStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MessageStore.swift; path = Sources/ColumbaApp/Services/MessageStore/MessageStore.swift; sourceTree = SOURCE_ROOT; };
 		MSTST001 /* MessageStoreTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MessageStoreTests.swift; path = Tests/ColumbaAppTests/MessageStoreTests.swift; sourceTree = SOURCE_ROOT; };
+		XPC001 /* SwiftPythonCompatibilityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SwiftPythonCompatibilityTests.swift; path = Tests/ColumbaAppTests/SwiftPythonCompatibilityTests.swift; sourceTree = SOURCE_ROOT; };
 		NDCF /* NEDiskCensus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Shared/NEDiskCensus.swift; sourceTree = SOURCE_ROOT; };
 		NDCTSF /* NEDiskCensusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ColumbaAppTests/NEDiskCensusTests.swift; sourceTree = SOURCE_ROOT; };
 		NDDI /* NERNodeDiagLogShim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ColumbaNetworkExtension/NERNodeDiagLogShim.swift; sourceTree = SOURCE_ROOT; };
@@ -1135,6 +1137,7 @@
 				RQP01 /* ReplyQuoteParityTests.swift */,
 				DRAFT001 /* DraftMessageTests.swift */,
 				MSTST001 /* MessageStoreTests.swift */,
+				XPC001 /* SwiftPythonCompatibilityTests.swift */,
 				NIRDT001 /* NodeInboundReplayDiagTests.swift */,
 				DIAGROT001 /* DiagLogRotationTests.swift */,
 				853F1E1C2B6E5305277FCB2A /* MigrationRoundTripTests.swift */,
@@ -1639,6 +1642,7 @@
 				RQP02 /* ReplyQuoteParityTests.swift in Sources */,
 				DRAFT002 /* DraftMessageTests.swift in Sources */,
 				MSTST002 /* MessageStoreTests.swift in Sources */,
+				XPC002 /* SwiftPythonCompatibilityTests.swift in Sources */,
 				NIRDT002 /* NodeInboundReplayDiagTests.swift in Sources */,
 				DIAGROT002 /* DiagLogRotationTests.swift in Sources */,
 				0FF6A5C5596A39C092AADA29 /* MigrationRoundTripTests.swift in Sources */,
