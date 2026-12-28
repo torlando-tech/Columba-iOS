@@ -114,6 +114,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
       - name: Clone sibling packages
         run: |
           set -euo pipefail
@@ -155,6 +158,7 @@ jobs:
       - name: Build shipping artifact (embedded Python)
         run: |
           set -euo pipefail
+          rm -rf DerivedData-Python
           xcodebuild build \
             -project Columba.xcodeproj \
             -scheme Columba \
@@ -162,7 +166,10 @@ jobs:
             -sdk iphonesimulator \
             -destination "id=${{ steps.sim.outputs.device_id }}" \
             -derivedDataPath "$PWD/DerivedData-Python" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" 2>&1 | tee "$RUNNER_TEMP/swiftlint-xcodebuild.log"
+
+      - name: Run SwiftLint analyzer rules
+        run: make lint-swift-analyze PYTHON=python3 SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swiftlint-xcodebuild.log"
 
       - name: Verify unified host capabilities
         run: |

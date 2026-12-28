@@ -5,6 +5,7 @@ RUFF ?= ruff
 SHELLCHECK ?= shellcheck
 ACTIONLINT ?= actionlint
 SWIFTLINT ?= swiftlint
+SWIFTLINT_COMPILER_LOG ?=
 DEVICE_UDID ?=
 DEVICE_BUNDLE_ID ?= network.columba.Columba
 DEVICE_APP_GROUP ?= group.network.columba.Columba
@@ -19,19 +20,21 @@ IOS_DESTINATION ?= platform=iOS Simulator
 SIDEBAND_SRC ?= $(HOME)/repos/Sideband
 
 # The Linux SwiftLint binary may not have a loadable SourceKit. Keep the
-# sourcekit-independent correctness rules runnable; macOS CI runs the full set.
+# sourcekit-independent correctness rules runnable; macOS CI also runs the
+# analyzer rules with lint-swift-analyze and a clean xcodebuild log.
 ifeq ($(shell uname -s),Linux)
 SWIFTLINT_FLAGS += --disable-sourcekit
 endif
 
 DISCOVERY := $(PYTHON) support/python_test_discovery.py
 
-.PHONY: help check lint lint-tools lint-swift test-python test-swift test-memory test-contracts test-ios test-interop verify
+.PHONY: help check lint lint-tools lint-swift lint-swift-analyze test-python test-swift test-memory test-contracts test-ios test-interop verify
 
 help:
 	@printf '%s\n' \
 	  'make check          Validate Python test registration' \
 	  'make lint           Check registration and Python syntax' \
+	  'make lint-swift-analyze  Analyze Swift with a clean xcodebuild log' \
 	  'make test-python    Run static, reference, and pytest Python lanes' \
 	  'make test-swift     Run SwiftPM tests (macOS)' \
 	  'make test-memory    Run startup-memory and SQLite Python tests' \
@@ -64,6 +67,15 @@ lint-swift:
 	else \
 		echo "SKIP SwiftLint: not installed (set SWIFTLINT to run it on Linux)"; \
 	fi
+
+lint-swift-analyze:
+	@test "$$(uname -s)" = Darwin || { echo "error: SwiftLint analysis requires macOS" >&2; exit 1; }
+	@test -n "$(SWIFTLINT_COMPILER_LOG)" || { echo "error: set SWIFTLINT_COMPILER_LOG to a clean xcodebuild log" >&2; exit 1; }
+	$(SWIFTLINT) analyze --quiet --strict \
+	  --compiler-log-path "$(SWIFTLINT_COMPILER_LOG)" \
+	  --reporter json \
+	  --baseline support/lint-baselines/swiftlint.json \
+	  Sources Tests
 
 # The reference lane needs the host-compatible pinned RNS/LXMF environment;
 # use PYTHON to select the prepared virtual environment.
