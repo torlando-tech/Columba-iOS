@@ -109,7 +109,7 @@ try Data(repeating: 0xab, count: 2 * 1024 * 1024).write(to: source)
 try writeOnce(source, root, 100) // warm up Foundation before measuring
 let before = peak()
 for iteration in 0..<24 {
-    autoreleasepool {
+    try autoreleasepool {
         try writeOnce(source, root, iteration)
     }
 }

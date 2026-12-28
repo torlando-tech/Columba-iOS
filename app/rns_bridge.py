@@ -4752,8 +4752,9 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
             deferred = router.pending_deferred_stamps
             if len(pending) + len(deferred) >= 8:
                 return {"ok": False, "reason": "router-busy"}
-            if frame and (any(hasattr(m, "body") for m in pending)
-                          or any(hasattr(m, "body") for m in deferred.values())):
+            if (frame is not None or body is not None) and (
+                    any(hasattr(m, "body") for m in pending)
+                    or any(hasattr(m, "body") for m in deferred.values())):
                 return {"ok": False, "reason": "resource-busy"}
         local_dest = _state["destination"]
         try:

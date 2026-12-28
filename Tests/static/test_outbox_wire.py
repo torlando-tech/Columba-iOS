@@ -267,6 +267,11 @@ class OutboxWireTests(unittest.TestCase):
             self.assertEqual(result["staged_file"]["fileName"], path.name)
             self.assertLess(peak, 2 * 1024 * 1024)
             self.assertEqual(len(router.pending_outbound), 1)
+            with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+                busy = ns["send_outbox_frame"](
+                    self.queue.fileno(), 0, len(wire), staging_dir=staging)
+            self.assertEqual(busy, {"ok": False, "reason": "resource-busy"})
+            self.assertEqual(len(router.pending_outbound), 1)
             msg = router.pending_outbound[0]
             self.assertIsInstance(msg, w.FileMessage)
             self.assertEqual(b"".join(w._chunks(msg.body.fields)), packed)
