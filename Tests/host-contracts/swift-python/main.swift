@@ -3,7 +3,6 @@ import Foundation
 // AppGroupConstants.swift supplies the app-group constant required by
 // OutboxQueue's default initializer.
 
->>>>>>> theirs
 func required<T>(_ value: T?) throws -> T {
     guard let value else {
         throw CocoaError(.keyValueValidation)
