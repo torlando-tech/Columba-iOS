@@ -86,12 +86,12 @@ lint-columba:
 test-python:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
 	@$(PYTHON) -c 'import cryptography, pytest, serial, RNS, LXMF' >/dev/null 2>&1 || { echo "error: test-python requires pytest, cryptography, pyserial, and pinned RNS/LXMF; set PYTHON to the prepared environment" >&2; exit 1; }
-	@static_modules=`$(DISCOVERY) modules --lane static --runner unittest` || exit $$?; \
-	$(PYTHON) -B -m unittest -v $$static_modules
-	@reference_modules=`$(DISCOVERY) modules --lane reference --runner unittest` || exit $$?; \
-	$(PYTHON) -B -m unittest -v $$reference_modules
-	@static_paths=`$(DISCOVERY) paths --lane static --runner pytest` || exit $$?; \
-	$(PYTHON) -B -m pytest -q $$static_paths
+	@modules="$$($(DISCOVERY) modules --lane static --runner unittest)" || exit $$?; \
+	$(PYTHON) -B -m unittest -v $$modules
+	@modules="$$($(DISCOVERY) modules --lane reference --runner unittest)" || exit $$?; \
+	$(PYTHON) -B -m unittest -v $$modules
+	@paths="$$($(DISCOVERY) paths --lane static --runner pytest)" || exit $$?; \
+	$(PYTHON) -B -m pytest -q $$paths
 
 test-swift:
 	@test "$$(uname -s)" = Darwin || { echo "error: test-swift requires macOS and the Apple SwiftPM targets" >&2; exit 1; }
@@ -100,8 +100,8 @@ test-swift:
 
 test-memory:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
-	@startup_memory_modules=`$(DISCOVERY) modules --lane startup-memory --runner unittest` || exit $$?; \
-	$(PYTHON) -B -m unittest -v $$startup_memory_modules
+	@modules="$$($(DISCOVERY) modules --lane startup-memory --runner unittest)" || exit $$?; \
+	$(PYTHON) -B -m unittest -v $$modules
 
 .PHONY: test-memory-device
 
@@ -124,7 +124,7 @@ test-memory-device:
 test-contracts:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
 	@command -v "$(SWIFTC)" >/dev/null 2>&1 || { echo "error: test-contracts requires swiftc (set SWIFTC)" >&2; exit 1; }
-	@$(PYTHON) -B -m unittest -v Tests.static.test_unified_hosting.UnifiedHostingContracts.test_production_command_storage_and_ownership_contracts
+	@SWIFTC="$(SWIFTC)" $(PYTHON) -B -m unittest -v Tests.static.test_unified_hosting.UnifiedHostingContracts.test_production_command_storage_and_ownership_contracts
 
 test-ios:
 	@test "$$(uname -s)" = Darwin || { echo "error: test-ios requires macOS, Xcode, and an iOS simulator" >&2; exit 1; }
@@ -144,8 +144,8 @@ test-interop:
 	@$(PYTHON) -c 'import pytest, RNS, LXMF' >/dev/null 2>&1 || { echo "error: test-interop requires pytest, RNS, and LXMF; set PYTHON to the prepared environment" >&2; exit 1; }
 	@lxmd --status >/dev/null 2>&1 || { echo "error: lxmd is not running with the required transport status; see Tests/interop/README.md" >&2; exit 1; }
 	@xcrun simctl list devices booted | grep -q Booted || { echo "error: boot an iOS simulator and install the Debug app before test-interop" >&2; exit 1; }
-	@interop_paths=`$(DISCOVERY) paths --lane interop --runner pytest` || exit $$?; \
-	$(PYTHON) -m pytest -v -c Tests/interop/pytest.ini $$interop_paths
+	@paths="$$($(DISCOVERY) paths --lane interop --runner pytest)" || exit $$?; \
+	$(PYTHON) -m pytest -v -c Tests/interop/pytest.ini $$paths
 
 .PHONY: swift-concurrency swift-concurrency-check swift-concurrency-capture
 

@@ -1,15 +1,17 @@
 """Execute the production host seam without requiring an iOS runtime."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+SWIFTC = os.environ.get("SWIFTC") or shutil.which("swiftc")
 
 
 class UnifiedHostingContracts(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    @unittest.skipUnless(SWIFTC, "Swift compiler unavailable")
     def test_production_command_storage_and_ownership_contracts(self):
         sources = [
             "Sources/Shared/ProxyIPC.swift",
@@ -24,7 +26,7 @@ class UnifiedHostingContracts(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as directory:
             executable = str(Path(directory) / "host-contracts")
-            subprocess.run(["swiftc", *(str(ROOT / s) for s in sources), "-o", executable], check=True, capture_output=True, text=True)
+            subprocess.run([SWIFTC, *(str(ROOT / s) for s in sources), "-o", executable], check=True, capture_output=True, text=True)
             result = subprocess.run([executable], check=True, capture_output=True, text=True)
             self.assertIn("Host contracts passed", result.stdout)
 
