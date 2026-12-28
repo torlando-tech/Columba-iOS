@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.ingress_retry import IngressRetryStore
+from app.ingress_retry import IngressRetryStore, RetryRecordStale
 
 
 class IngressRetryStoreTests(unittest.TestCase):
@@ -78,6 +78,39 @@ class IngressRetryStoreTests(unittest.TestCase):
                 ).fetchone(),
             )
         self.assertEqual(0, store.retry())
+
+    def test_stale_record_is_quarantined_without_aborting_valid_retries(self):
+        self._create_database()
+        stale = self._record(b"\x03" * 32, b"stale-wire")
+        valid = self._record(b"\x04" * 32, b"valid-wire")
+        self.queue.write_text(
+            json.dumps(stale) + "\n" + json.dumps(valid) + "\n", encoding="utf-8"
+        )
+
+        def project_at(fields, database_path, generation, identity_hash):
+            if fields["message_id_hex"] == stale["message_id_hex"]:
+                raise RetryRecordStale
+            return self._project(fields)
+
+        store = IngressRetryStore(path=str(self.database), project=self._project)
+        # IngressRetryStore.retry() takes project_at per call.
+        self.assertEqual(1, store.retry(project_at=project_at))
+        self.assertEqual([stale], self._records())
+        with sqlite3.connect(self.database) as conn:
+            self.assertEqual(
+                [(b"valid-wire",)],
+                conn.execute(
+                    "SELECT packed_lxmf FROM messages WHERE message_id = ?",
+                    (b"\x04" * 32,),
+                ).fetchall(),
+            )
+            self.assertEqual(
+                0,
+                conn.execute(
+                    "SELECT COUNT(*) FROM messages WHERE message_id = ?",
+                    (b"\x03" * 32,),
+                ).fetchone()[0],
+            )
 
     def test_retry_merges_appends_and_deduplicates_snapshot_lines(self):
         self._create_database()
