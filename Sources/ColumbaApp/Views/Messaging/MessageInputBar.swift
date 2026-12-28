@@ -175,12 +175,13 @@ struct MessageInputBar: View {
 
     @Binding var text: String
     @Binding var attachedImage: UIImage?
-    @Binding var attachedFiles: [FileAttachment]
+    @Binding var attachedFiles: [RnsFileAttachment]
     var replyToMessage: Message?
     var onDismissReply: (() -> Void)?
     var onSend: () -> Void
     var onImagePicker: () -> Void
     var onAttachment: () -> Void
+    var onAttachmentRemove: ((RnsFileAttachment) -> Void)? = nil
     /// Mic tap: opens the voice quality picker and, on confirm, starts
     /// recording. nil hides the button (callers that don't support voice).
     var onVoiceRecord: (() -> Void)? = nil
@@ -432,7 +433,9 @@ struct MessageInputBar: View {
                 .foregroundColor(Theme.textPrimary)
                 .lineLimit(1)
             Button {
+                let attachment = attachedFiles[index]
                 withAnimation { _ = attachedFiles.remove(at: index) }
+                onAttachmentRemove?(attachment)
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.caption)

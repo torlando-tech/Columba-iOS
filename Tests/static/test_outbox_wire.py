@@ -1,4 +1,5 @@
 """Exercise the real file-backed send path with the pinned transport packages."""
+import ast
 import base64
 import copy
 import hashlib
@@ -54,7 +55,8 @@ class OutboxWireTests(unittest.TestCase):
                   _put=lambda kind, **payload: None)
         tree = ast.parse((APP / "rns_bridge.py").read_text())
         nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-                 and n.name in ("send_fields_file", "send_opportunistic")]
+                 and n.name in ("send_fields_file", "send_opportunistic",
+                                "send_outbox_frame", "outbox_header")]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "rns_bridge.py", "exec"), ns)
         return ns
 
@@ -165,18 +167,45 @@ class OutboxWireTests(unittest.TestCase):
         self.assertEqual(msg.hash, ordinary.hash)
         self.assertEqual(msg.packed, ordinary.packed)
 
-    def test_live_fields_file_rejects_oversize_and_truncated_input(self):
+    def test_live_fields_file_streams_beyond_legacy_data_cap(self):
+        w = self.w
+        size = 16 * 1024 * 1024 + 1
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.truncate(size)
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+        ns = self.live_send_namespace(router)
+        copied = []
+
+        def send_fields(_dest, _content, **kwargs):
+            body = kwargs["body"]
+            self.addCleanup(body.content.close)
+            self.addCleanup(body.fields.close)
+            remaining = size
+            offset = 0
+            while remaining:
+                chunk = os.pread(body.fields.fileno(), min(w._CHUNK, remaining), offset)
+                self.assertTrue(chunk)
+                self.assertEqual(chunk, bytes(len(chunk)))
+                copied.append(len(chunk))
+                remaining -= len(chunk)
+                offset += len(chunk)
+            return {"ok": True}
+
+        ns["send_opportunistic"] = send_fields
+        result = ns["send_fields_file"](
+            source.fileno(), 0, size, self.target.hash.hex(), "live")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(sum(copied), size)
+        self.assertTrue(all(0 < count <= w._CHUNK for count in copied))
+
+    def test_live_fields_file_rejects_truncated_and_invalid_input(self):
         w = self.w
         router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
         router.handle_outbound = lambda msg: router.pending_outbound.append(msg)
         ns = self.live_send_namespace(router)
         source = tempfile.TemporaryFile()
         self.addCleanup(source.close)
-        oversized = ns["send_fields_file"](
-            source.fileno(), 0, w.LIVE_FIELDS_MAX_BYTES + 1,
-            self.target.hash.hex(), "live")
-        self.assertFalse(oversized["ok"])
-        self.assertEqual(oversized["reason"], "fields-too-large")
         truncated = ns["send_fields_file"](
             source.fileno(), 0, 1, self.target.hash.hex(), "live")
         self.assertFalse(truncated["ok"])
@@ -190,7 +219,62 @@ class OutboxWireTests(unittest.TestCase):
                 invalid_source.fileno(), 0, 1, self.target.hash.hex(), "live")
         self.assertFalse(invalid["ok"])
         self.assertEqual(invalid["reason"], "invalid-fields")
+        large_invalid_source = tempfile.TemporaryFile()
+        self.addCleanup(large_invalid_source.close)
+        large_invalid_source.write(b"\xc1" + b"\0" * w.LIVE_INLINE_FIELDS_MAX_BYTES)
+        large_invalid_source.flush()
+        large_invalid = ns["send_fields_file"](
+            large_invalid_source.fileno(), 0, w.LIVE_INLINE_FIELDS_MAX_BYTES + 1,
+            self.target.hash.hex(), "live")
+        self.assertFalse(large_invalid["ok"])
+        self.assertEqual(large_invalid["reason"], "invalid-fields")
         self.assertEqual([], router.pending_outbound)
+
+    def test_staged_outbox_replay_streams_fields_without_base64(self):
+        w = self.w
+        size = 2 * 1024 * 1024 + 31
+        fields = {5: [["large.bin", bytes(range(256)) * (size // 256)]]}
+        packed = w.mp.packb(fields)
+        with tempfile.TemporaryDirectory() as staging:
+            path = Path(staging) / "canonical.fields"
+            path.write_bytes(packed)
+            record = dict(
+                destHashHex=self.target.hash.hex(), content="durable 你好",
+                method="direct", sendId="staged-send", createdAt=1.0,
+                stagedFile=dict(fileName=path.name, offset=0, length=len(packed)),
+            )
+            wire = json.dumps(record, ensure_ascii=False).encode()
+            self.queue.seek(0)
+            self.queue.write(wire)
+            self.queue.flush()
+            router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+            def enqueue(msg):
+                msg.pack()
+                router.pending_outbound.append(msg)
+
+            router.handle_outbound = enqueue
+            ns = self.live_send_namespace(router)
+            tracemalloc.start()
+            try:
+                with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+                    result = ns["send_outbox_frame"](
+                        self.queue.fileno(), 0, len(wire), staging_dir=staging)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["staged_file"]["fileName"], path.name)
+            self.assertLess(peak, 2 * 1024 * 1024)
+            self.assertEqual(len(router.pending_outbound), 1)
+            msg = router.pending_outbound[0]
+            self.assertIsInstance(msg, w.FileMessage)
+            self.assertEqual(b"".join(w._chunks(msg.body.fields)), packed)
+            self.assertEqual(b"".join(w._chunks(msg.body.content)), "durable 你好".encode())
+            msg.body.content.close()
+            msg.body.fields.close()
+            if msg.packed is not None:
+                msg.packed.close()
 
     def test_padded_base64_ends_exactly_at_chunk_boundary(self):
         for padding in (1, 2):

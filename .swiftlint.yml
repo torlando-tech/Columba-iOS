@@ -12,10 +12,14 @@ only_rules:
   - self_in_property_initialization
   - unowned_variable_capture
   - unused_control_flow_label
-  - unused_declaration
   - unused_enumerated
-  - unused_import
   - unused_optional_binding
   - unused_setter_value
   - void_function_in_ternary
   - weak_delegate
+
+# These rules require SourceKit and a clean compiler log; run them with
+# `make lint-swift-analyze`, not the sourcekit-independent lint command.
+analyzer_rules:
+  - unused_declaration
+  - unused_import

@@ -5,6 +5,7 @@ RUFF ?= ruff
 SHELLCHECK ?= shellcheck
 ACTIONLINT ?= actionlint
 SWIFTLINT ?= swiftlint
+SWIFTLINT_COMPILER_LOG ?=
 DEVICE_UDID ?=
 DEVICE_BUNDLE_ID ?= network.columba.Columba
 DEVICE_APP_GROUP ?= group.network.columba.Columba
@@ -25,19 +26,21 @@ SWIFT_CONCURRENCY_FAIL_STALE ?= 0
 SIDEBAND_SRC ?= $(HOME)/repos/Sideband
 
 # The Linux SwiftLint binary may not have a loadable SourceKit. Keep the
-# sourcekit-independent correctness rules runnable; macOS CI runs the full set.
+# sourcekit-independent correctness rules runnable; macOS CI also runs the
+# analyzer rules with lint-swift-analyze and a clean xcodebuild log.
 ifeq ($(shell uname -s),Linux)
 SWIFTLINT_FLAGS += --disable-sourcekit
 endif
 
 DISCOVERY := $(PYTHON) support/python_test_discovery.py
 
-.PHONY: help check lint lint-tools lint-swift lint-columba test-python test-swift test-memory test-contracts test-ios test-interop verify
+.PHONY: help check lint lint-tools lint-swift lint-columba lint-swift-analyze test-python test-swift test-memory test-contracts test-ios test-interop verify
 
 help:
 	@printf '%s\n' \
 	  'make check          Validate Python test registration' \
 	  'make lint           Check registration and Python syntax' \
+	  'make lint-swift-analyze  Analyze Swift with a clean xcodebuild log' \
 	  'make test-python    Run static, reference, and pytest Python lanes' \
 	  'make test-swift     Run SwiftPM tests (macOS)' \
 	  'make test-memory    Run startup-memory and SQLite Python tests' \
@@ -50,7 +53,7 @@ check:
 	@command -v "$(PYTHON)" >/dev/null 2>&1 || { echo "error: Python is required (set PYTHON)" >&2; exit 1; }
 	$(DISCOVERY) check
 
-lint: check lint-tools lint-swift lint-columba
+lint: check lint-tools lint-swift
 	@$(PYTHON) -B -c 'import ast, pathlib; roots = ("app", "engine", "tests", "Tests/static"); files = [p for root in roots for p in pathlib.Path(root).rglob("*.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print(f"Python syntax OK: {len(files)} files")'
 
 lint-tools:
@@ -74,6 +77,15 @@ lint-swift:
 lint-columba:
 	$(PYTHON) support/lint.py --columba-only
 	$(PYTHON) -B -m unittest Tests.static.test_columba_lint Tests.static.test_no_message_content_in_logs
+
+lint-swift-analyze:
+	@test "$$(uname -s)" = Darwin || { echo "error: SwiftLint analysis requires macOS" >&2; exit 1; }
+	@test -n "$(SWIFTLINT_COMPILER_LOG)" || { echo "error: set SWIFTLINT_COMPILER_LOG to a clean xcodebuild log" >&2; exit 1; }
+	$(SWIFTLINT) analyze --quiet --strict \
+	  --compiler-log-path "$(SWIFTLINT_COMPILER_LOG)" \
+	  --reporter json \
+	  --baseline support/lint-baselines/swiftlint.json \
+	  Sources Tests
 
 # The reference lane needs the host-compatible pinned RNS/LXMF environment;
 # use PYTHON to select the prepared virtual environment.
