@@ -633,7 +633,13 @@ final class PythonNodeEngine: @unchecked Sendable {
         var referenceScanComplete = true
         do {
             let result = try outboxReplay.queue.replay(large: { frame in
-                guard !Task.isCancelled else { return .retry }
+                // Cancellation before the header is read leaves this frame's
+                // staged file unrecorded; mark the scan incomplete so cleanup
+                // cannot delete a still-queued entry's fields.
+                guard !Task.isCancelled else {
+                    referenceScanComplete = false
+                    return .retry
+                }
                 var args: [String: Any] = [
                     "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
                 ]
