@@ -341,6 +341,34 @@ class OutboxWireTests(unittest.TestCase):
             self.assertNotIsInstance(msg, self.w.FileMessage)
             self.assertEqual(msg.method, self.w.LXMF.LXMessage.OPPORTUNISTIC)
 
+    def test_staged_replay_small_fields_large_content_uses_file_message(self):
+        fields = {5: [["file.bin", b"small attachment"]]}
+        packed = self.w.mp.packb(fields)
+        content = "x" * (2 * 1024 * 1024 + 31)
+        with tempfile.TemporaryDirectory() as staging:
+            Path(staging, "canonical.fields").write_bytes(packed)
+            wire = self._staged_record(packed, content=content, method="direct")
+            router, ns = self._router_namespace()
+            tracemalloc.start()
+            try:
+                with patch.object(self.w.RNS.Identity, "recall", return_value=self.target.identity):
+                    result = ns["send_outbox_frame"](
+                        self.queue.fileno(), 0, len(wire), staging_dir=staging)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertTrue(result["ok"], result)
+            self.assertLess(peak, 2 * 1024 * 1024)
+            self.assertEqual(len(router.pending_outbound), 1)
+            msg = router.pending_outbound[0]
+            self.assertIsInstance(msg, self.w.FileMessage)
+            self.assertEqual(b"".join(self.w._chunks(msg.body.fields)), packed)
+            self.assertEqual(b"".join(self.w._chunks(msg.body.content)), content.encode())
+            msg.body.content.close()
+            msg.body.fields.close()
+            if msg.packed is not None:
+                msg.packed.close()
+
     def test_staged_replay_transient_open_error_is_retryable(self):
         # A directory at the staged path makes pread fail with OSError: the
         # entry must be retryable, not unreadable (which would drop it).
