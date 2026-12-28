@@ -70,7 +70,7 @@ lint-swift:
 
 lint-columba:
 	$(PYTHON) support/lint.py --columba-only
-	$(PYTHON) -B -m unittest Tests.static.test_columba_lint Tests.static.test_no_message_content_in_logs
+	$(PYTHON) -B -m unittest Tests.static.test_columba_lint Tests.static.test_lint_baselines Tests.static.test_no_message_content_in_logs
 
 lint-swift-analyze:
 	@test "$$(uname -s)" = Darwin || { echo "error: SwiftLint analysis requires macOS" >&2; exit 1; }

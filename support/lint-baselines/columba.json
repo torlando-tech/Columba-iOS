@@ -1,303 +1,260 @@
 [
   {
-    "file": "Sources/RNSHost/LocalNodeAdapter.swift",
-    "line": 1,
-    "column": 1,
-    "rule": "xcode-target-membership",
-    "message": "missing Xcode target membership: ColumbaNetworkExtension"
-  },
-  {
     "file": "Sources/ColumbaApp/Services/IdentityManager.swift",
-    "line": 241,
-    "column": 9,
     "rule": "ignored-durable-write-error",
-    "message": "durable write uses try? and silently discards its error"
+    "expression": "try? FileManager.default.removeItem(atPath: dbPath)",
+    "occurrence": 1
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 973,
-    "column": 48,
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; avoid payload-sized NE staging/log copies"
+    "expression": ".linkSend(linkId: linkId, dataHex: data.toHex()),",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/RNSHost/LocalNodeAdapter.swift",
+    "rule": "xcode-target-membership",
+    "expression": "missing Xcode target membership: ColumbaNetworkExtension",
+    "occurrence": 1
   },
   {
     "file": "Sources/RNSHost/NodeHostObservers.swift",
-    "line": 122,
-    "column": 30,
     "rule": "ne-whole-file-read",
-    "message": "NE hot path reads an entire file; use bounded/chunked I/O"
+    "expression": "guard let raw = try? Data(contentsOf: URL(fileURLWithPath: payloadPath)) else {",
+    "occurrence": 1
   },
   {
     "file": "Sources/RNSHost/PythonNodeEngine.swift",
-    "line": 566,
-    "column": 32,
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; avoid payload-sized NE staging/log copies"
+    "expression": "fieldsHex: entry.fieldsData.map(OutboxEntry.hex) ?? \"\",",
+    "occurrence": 1
   },
   {
     "file": "Sources/Shared/AppGroupPaths.swift",
-    "line": 234,
-    "column": 21,
-    "rule": "ne-whole-file-read",
-    "message": "NE hot path reads an entire file; use bounded/chunked I/O"
-  },
-  {
-    "file": "Sources/Shared/AppGroupPaths.swift",
-    "line": 249,
-    "column": 9,
     "rule": "ignored-durable-write-error",
-    "message": "durable write uses try? and silently discards its error"
+    "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "return try? Data(contentsOf: url, options: .mappedIfSafe)",
+    "occurrence": 1
   },
   {
     "file": "Sources/Shared/OutboxEntry.swift",
-    "line": 110,
-    "column": 25,
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; avoid payload-sized NE staging/log copies"
+    "expression": "let fieldsIdentity = fieldsData.map(Self.hex) ?? stagedFile.map {",
+    "occurrence": 1
   },
   {
     "file": "Sources/Shared/OutboxQueue.swift",
-    "line": 365,
-    "column": 31,
-    "rule": "ne-whole-file-read",
-    "message": "NE hot path reads an entire file; use bounded/chunked I/O"
-  },
-  {
-    "file": "Sources/Shared/OutboxQueue.swift",
-    "line": 350,
-    "column": 17,
     "rule": "ignored-durable-write-error",
-    "message": "durable write uses try? and silently discards its error"
+    "expression": "try? writeLocked(survivors)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/OutboxQueue.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: fileURL),",
+    "occurrence": 1
   },
   {
     "file": "Sources/Shared/SentIdStore.swift",
-    "line": 171,
-    "column": 31,
     "rule": "ne-whole-file-read",
-    "message": "NE hot path reads an entire file; use bounded/chunked I/O"
+    "expression": "guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }",
+    "occurrence": 1
   },
   {
     "file": "Sources/Shared/SentIdStore.swift",
-    "line": 216,
-    "column": 31,
     "rule": "ne-whole-file-read",
-    "message": "NE hot path reads an entire file; use bounded/chunked I/O"
+    "expression": "let data = try? Data(contentsOf: fileURL) else { return }",
+    "occurrence": 1
   },
   {
     "file": "Sources/Shared/SharedFrameQueue.swift",
-    "line": 317,
-    "column": 35,
     "rule": "ne-whole-file-read",
-    "message": "NE hot path reads an entire file; use bounded/chunked I/O"
+    "expression": "let data = try? Data(contentsOf: fileURL),",
+    "occurrence": 1
   },
   {
     "file": "app/rnode/IOSRNodeInterface.py",
-    "line": 1022,
-    "column": 17,
+    "rule": "payload-to-hex",
+    "expression": "RNS.log(f\"RNode USB parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "payload-to-hex",
+    "expression": "RNS.log(f\"RNode parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
     "rule": "sensitive-logging",
-    "message": "log call includes message/attachment content"
+    "expression": "RNS.log(f\"RNode USB parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
   },
   {
     "file": "app/rnode/IOSRNodeInterface.py",
-    "line": 1151,
-    "column": 17,
     "rule": "sensitive-logging",
-    "message": "log call includes message/attachment content"
+    "expression": "RNS.log(f\"RNode parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
   },
   {
-    "file": "app/rnode/IOSRNodeInterface.py",
-    "line": 1022,
-    "column": 61,
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception:",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 2
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 3
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 4
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 5
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 6
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 7
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 8
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 9
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 10
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 11
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 12
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 13
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 14
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 15
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 16
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 17
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 18
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 19
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except OSError:",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
+    "expression": "\"content_hex\": bytes(getattr(message, \"content\", None) or b\"\").hex(),",
+    "occurrence": 1
   },
   {
-    "file": "app/rnode/IOSRNodeInterface.py",
-    "line": 1151,
-    "column": 65,
+    "file": "app/rns_bridge.py",
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
+    "expression": "\"title_hex\": bytes(getattr(message, \"title\", None) or b\"\").hex(),",
+    "occurrence": 1
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1539,
-    "column": 5,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1544,
-    "column": 5,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1574,
-    "column": 5,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1534,
-    "column": 9,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1615,
-    "column": 9,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1767,
-    "column": 9,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1497,
-    "column": 9,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1983,
-    "column": 26,
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
+    "expression": "_put(\"link_packet\", link_id=link_id, data_hex=data.hex() if data else \"\")",
+    "occurrence": 1
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1984,
-    "column": 28,
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
+    "expression": "fields[\"packed_hex\"] = bytes(view).hex()",
+    "occurrence": 1
   },
   {
     "file": "app/rns_bridge.py",
-    "line": 1995,
-    "column": 36,
     "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 2823,
-    "column": 26,
-    "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 4719,
-    "column": 13,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1531,
-    "column": 17,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1830,
-    "column": 17,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1922,
-    "column": 17,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1943,
-    "column": 17,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 2205,
-    "column": 13,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1729,
-    "column": 17,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1527,
-    "column": 21,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1902,
-    "column": 21,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 3881,
-    "column": 59,
-    "rule": "payload-to-hex",
-    "message": "payload is converted to hex; keep payload bytes out of logs and NE staging copies"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1828,
-    "column": 29,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1920,
-    "column": 29,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1935,
-    "column": 29,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1874,
-    "column": 33,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "line": 1941,
-    "column": 29,
-    "rule": "ignored-durable-write-error",
-    "message": "durable-write exception is silently ignored"
+    "expression": "fields_hex = umsgpack.packb(message.fields).hex()",
+    "occurrence": 1
   }
 ]

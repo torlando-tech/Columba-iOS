@@ -70,6 +70,15 @@ public enum AppGroupPaths {
 
     private static let outboundDraftOwnership = OutboundDraftOwnership()
 
+    private static func removeDraftItem(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            let nsError = error as NSError
+            NSLog("Outbound draft removal failed (domain=%@ code=%d)", nsError.domain, nsError.code)
+        }
+    }
+
     /// Keep a draft alive while any open composer or in-flight send owns it.
     public static func retainOutboundDraft(_ url: URL) {
         outboundDraftOwnership.retain(url)
@@ -227,7 +236,7 @@ public enum AppGroupPaths {
               !isDirectory.boolValue else {
             return
         }
-        try? FileManager.default.removeItem(at: url)
+        removeDraftItem(url)
     }
 
     /// Best-effort cleanup of old, unreferenced composer drafts. Current drafts
@@ -253,7 +262,7 @@ public enum AppGroupPaths {
                   modified < date else {
                 continue
             }
-            try? FileManager.default.removeItem(at: url)
+            removeDraftItem(url)
         }
     }
 

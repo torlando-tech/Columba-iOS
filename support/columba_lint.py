@@ -884,10 +884,12 @@ def membership_findings(project_text: str, swift_files: Iterable[str]) -> list[d
         expected = expected_xcode_targets(path)
         missing = expected - membership.get(path, set())
         if missing:
+            message = "missing Xcode target membership: " + ", ".join(sorted(missing))
             findings.append({
                 "file": path, "line": 1, "column": 1,
                 "rule": "xcode-target-membership",
-                "message": "missing Xcode target membership: " + ", ".join(sorted(missing)),
+                "message": message,
+                "expression": message,
             })
     return findings
 
@@ -932,11 +934,14 @@ if __name__ == "__main__":
     import json
     import sys
 
-    rows = columba_findings()
+    try:
+        from .lint import fingerprint_findings, write_baseline
+    except ImportError:  # Direct execution: python3 support/columba_lint.py
+        from lint import fingerprint_findings, write_baseline
+
+    rows = fingerprint_findings(columba_findings())
     if "--write-baseline" in sys.argv:
-        baseline = ROOT / "support/lint-baselines/columba.json"
-        baseline.parent.mkdir(parents=True, exist_ok=True)
-        baseline.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+        write_baseline("columba", rows)
         print(f"columba: wrote {len(rows)} baseline entries")
     else:
         print(json.dumps(rows, indent=2))
