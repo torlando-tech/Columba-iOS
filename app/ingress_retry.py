@@ -7,6 +7,7 @@ and the merge-aware replay that preserves deliveries appended during a retry.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -17,6 +18,10 @@ from typing import Any, Callable
 # Above the normal 128 KiB inline hex maximum, with room for metadata.
 # A failed conversion must never fall back to an unbounded read on retry.
 RETRY_LINE_LIMIT = 512 * 1024
+
+
+class RetryOwnershipChanged(Exception):
+    """The retry pass no longer owns the captured identity/database."""
 
 
 def retry_line(src):
@@ -69,19 +74,24 @@ class IngressRetryStore:
         self._log = log or _ignore_log
         self._lock = threading.Lock()
         self._retrying = False
+        self._generation = 0
 
-    @property
-    def path(self) -> str | None:
-        """The durable JSONL queue next to the configured GRDB store."""
-        if self._store_path is None:
+    @staticmethod
+    def _queue_path(store_path: str | None) -> str | None:
+        if store_path is None:
             return None
         try:
-            directory = os.path.dirname(self._store_path)
+            directory = os.path.dirname(store_path)
             if not directory:
                 return None
             return os.path.join(directory, "ingress-retry.jsonl")
         except Exception:  # noqa: BLE001
             return None
+
+    @property
+    def path(self) -> str | None:
+        """The durable JSONL queue next to the configured GRDB store."""
+        return self._queue_path(self._store_path)
 
     @property
     def lock(self) -> threading.Lock:
@@ -95,7 +105,9 @@ class IngressRetryStore:
 
     def set_path(self, path: str | None) -> None:
         """Select the per-identity GRDB store; ``None`` disables retention."""
-        self._store_path = path
+        if path != self._store_path:
+            self._store_path = path
+            self._generation += 1
 
     def has_pending(self) -> bool:
         """Return whether the configured artifact file exists and is non-empty."""
@@ -126,22 +138,34 @@ class IngressRetryStore:
             self._on_append_error(fields)
             self._log(f"rns_bridge: ingress-retry store failed: {e}", "LOG_ERROR")
 
-    def retry(self) -> int:
+    def retry(
+        self,
+        *,
+        database_path: str | None = None,
+        generation: int | None = None,
+        project_at: Callable[[dict, str, int], bool] | None = None,
+        rewrite_guard: Callable[[str, int], Any] | None = None,
+    ) -> int:
         """Project retained artifacts and return the committed count.
 
         The rewrite is merge-aware: records appended while projection runs are
         retained unless they are duplicates of an already-accounted snapshot
         line.  Invalid lines are dropped only when a rewrite is needed.  A
         failed rewrite leaves the original queue and its sidecars intact.
+        ``database_path`` and ``generation`` capture the bridge identity for
+        the whole pass; ``project_at`` and ``rewrite_guard`` enforce that
+        ownership while using the bridge's database lock.
         """
         if self._retrying:
             return 0
-        path = self.path
-        if path is None or not os.path.isfile(path):
-            return 0
         try:
             with self._lock:
-                if not os.path.isfile(path):
+                if database_path is None:
+                    database_path = self._store_path
+                if generation is None:
+                    generation = self._generation
+                path = self._queue_path(database_path)
+                if path is None or not os.path.isfile(path):
                     return 0
                 snapshot_end = os.path.getsize(path)
         except Exception as e:  # noqa: BLE001
@@ -185,7 +209,12 @@ class IngressRetryStore:
                             drop_keys.add(line_key)
                             continue
                         try:
-                            projected_ok = self._project(fields)
+                            if project_at is None:
+                                projected_ok = self._project(fields)
+                            else:
+                                projected_ok = project_at(fields, database_path, generation)
+                        except RetryOwnershipChanged:
+                            return projected
                         except Exception:  # noqa: BLE001
                             projected_ok = False
                         if projected_ok:
@@ -205,7 +234,12 @@ class IngressRetryStore:
             failure_path = path + ".tmp-" + os.urandom(8).hex()
             rewrite_ok = False
             try:
-                with self._lock:
+                guard = (
+                    rewrite_guard(database_path, generation)
+                    if rewrite_guard is not None
+                    else nullcontext()
+                )
+                with self._lock, guard:
                     with open(path, "rb") as src, open(failure_path, "w", encoding="utf-8") as out_fh:
                         # Stream the snapshot again and copy only retained failures.
                         while src.tell() < snapshot_end:
@@ -241,6 +275,8 @@ class IngressRetryStore:
                     # crash mid-rewrite must not orphan a retained record.
                     os.replace(failure_path, path)
                 rewrite_ok = True
+            except RetryOwnershipChanged:
+                return projected
             except Exception as e:  # noqa: BLE001
                 self._log(f"rns_bridge: ingress-retry rewrite failed: {e}", "LOG_ERROR")
                 try:

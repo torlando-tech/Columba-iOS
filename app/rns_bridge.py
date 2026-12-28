@@ -16,6 +16,7 @@ sole signal for typing peers vs relays vs audio vs sites.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import gc
 import hashlib
 import json
@@ -38,6 +39,7 @@ if __package__:
     from .ingress_retry import (
         IngressRetryStore,
         RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
+        RetryOwnershipChanged,
         retry_line as _retry_line,
         retry_lines as _retry_lines,
     )
@@ -47,6 +49,7 @@ else:
     from ingress_retry import (
         IngressRetryStore,
         RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
+        RetryOwnershipChanged,
         retry_line as _retry_line,
         retry_lines as _retry_lines,
     )
@@ -756,10 +759,20 @@ def _ingress_retry_log(text: str, level: str) -> None:
         RNS.log(text, getattr(RNS, level, 0))
 
 
-def _project_ingress_retry(fields: dict) -> bool:
+def _project_ingress_retry(
+    fields: dict, database_path: str | None = None, generation: int | None = None
+) -> bool:
+    if database_path is not None:
+        with _grdb_lock:
+            if _grdb_path != database_path or _ingress_retry_generation != generation:
+                raise RetryOwnershipChanged
     if fields.get("packed_file"):
         _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
-    return _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields))
+    return _write_inbound_to_grdb_impl(
+        _reconstruct_ingress_message(fields),
+        database_path=database_path,
+        generation=generation,
+    )
 
 
 def _ingress_retry_projected(fields: dict) -> None:
@@ -1627,9 +1640,28 @@ def _reconstruct_ingress_message(fields: dict) -> Any:
     )
 
 
+@contextmanager
+def _ingress_retry_rewrite_guard(database_path: str, generation: int):
+    """Hold the database lock while retaining or removing this pass's records."""
+    with _grdb_lock:
+        if _grdb_path != database_path or _ingress_retry_generation != generation:
+            raise RetryOwnershipChanged
+        yield
+
+
 def _retry_pending_ingress() -> int:
     """Project retained artifacts through the extracted retry store."""
-    return _sync_ingress_retry_store().retry()
+    with _grdb_lock:
+        database_path = _grdb_path
+        generation = _ingress_retry_generation
+    if database_path is None:
+        return 0
+    return _ingress_retry_store.retry(
+        database_path=database_path,
+        generation=generation,
+        project_at=_project_ingress_retry,
+        rewrite_guard=_ingress_retry_rewrite_guard,
+    )
 
 
 def _grdb_is_known_sender(source_hash: bytes) -> bool:
@@ -1656,7 +1688,9 @@ def _grdb_is_known_sender(source_hash: bytes) -> bool:
         return True
 
 
-def _write_inbound_to_grdb_impl(message: Any) -> bool:
+def _write_inbound_to_grdb_impl(
+    message: Any, *, database_path: str | None = None, generation: int | None = None
+) -> bool:
     """Persist one inbound message to the shared GRDB store, mirroring
     `MessageRecord(from:)` + `updateConversationForMessage`. Returns True on
     success. Best-effort; never raises (called from the LXMF delivery callback).
@@ -1672,9 +1706,15 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     owned_file = None
     try:
         with _grdb_lock:
+            if database_path is not None and (
+                _grdb_path != database_path or _ingress_retry_generation != generation
+            ):
+                raise RetryOwnershipChanged
             _open_grdb()
             conn = _grdb_conn
-            if conn is None:
+            if conn is None or (
+                database_path is not None and _grdb_bound_path != database_path
+            ):
                 return False
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
@@ -1847,6 +1887,8 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 raise
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
+    except RetryOwnershipChanged:
+        raise
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: grdb write failed: {e}", RNS.LOG_ERROR)
         return False
