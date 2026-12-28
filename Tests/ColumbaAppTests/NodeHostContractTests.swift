@@ -246,7 +246,7 @@ final class NodeHostContractTests: XCTestCase {
             if case .resolvePath = request {
                 return ProxyIPC.encodeResponse(.ok(Data("{\"ok\":true}".utf8)))
             }
-            guard case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback) = request else {
+            guard case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback, _) = request else {
                 return nil
             }
             probe.reference = reference
@@ -388,6 +388,30 @@ final class NodeHostContractTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: recentDraft.path))
     }
 
+    func testCleanupStaleStagedFieldsPreservesReferencedAndRecent() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = try XCTUnwrap(AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root))
+        let referenced = staged.appendingPathComponent("referenced.fields")
+        let orphan = staged.appendingPathComponent("orphan.fields")
+        let recent = staged.appendingPathComponent("recent.fields")
+        for url in [referenced, orphan, recent] { try Data("x".utf8).write(to: url) }
+        for url in [referenced, orphan] {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
+                ofItemAtPath: url.path)
+        }
+        AppGroupPaths.cleanupStaleStagedFields(
+            containerURL: root, referencedFileNames: ["referenced.fields"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: referenced.path),
+                      "referenced staged files must be preserved")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path),
+                       "old unreferenced staged files must be reclaimed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path),
+                      "recent (possibly in-flight) staged files must be preserved")
+    }
+
     @MainActor
     func testFileBackedSendFailsClosedWhenSourceCannotBeRead() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -428,7 +452,7 @@ final class NodeHostContractTests: XCTestCase {
         let probe = StagedProbe()
         let backend = ProxyRnsBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire),
-                  case .lxmfSendStaged(_, _, _, let reference, let id, _) = request else {
+                  case .lxmfSendStaged(_, _, _, let reference, let id, _, _) = request else {
                 return nil
             }
             probe.reference = reference
@@ -461,7 +485,7 @@ final class NodeHostContractTests: XCTestCase {
         let probe = StagedProbe()
         let backend = ProxyRnsBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire),
-                  case .lxmfSendStaged(_, _, _, let reference, _, _) = request else {
+                  case .lxmfSendStaged(_, _, _, let reference, _, _, _) = request else {
                 return nil
             }
             probe.reference = reference

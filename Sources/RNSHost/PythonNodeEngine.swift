@@ -590,7 +590,7 @@ final class PythonNodeEngine: @unchecked Sendable {
             _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
         }
         do {
-            return try outboxReplay.queue.replay(large: { frame in
+            let result = try outboxReplay.queue.replay(large: { frame in
                 guard !Task.isCancelled else { return .retry }
                 var args: [String: Any] = [
                     "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
@@ -638,6 +638,11 @@ final class PythonNodeEngine: @unchecked Sendable {
                 guard result?["ok"] as? Bool == true else { return .retry }
                 return result?["id_persisted"] as? Bool != false ? .confirmed : .retry
             })
+            // Reclaim staged files orphaned by failed admission: preserve every
+            // file still referenced by a pending entry (queue read under lock).
+            let referenced = Set(outboxReplay.queue.pending().compactMap { $0.stagedFile?.fileName })
+            AppGroupPaths.cleanupStaleStagedFields(referencedFileNames: referenced)
+            return result
         } catch {
             ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")
             return true

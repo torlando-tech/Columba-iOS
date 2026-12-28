@@ -61,7 +61,7 @@ let stagedRequest = ProxyRequest.lxmfSendStaged(
     sendId: "stable-staged", failureFallbackMethod: "propagated"
 )
 let stagedDecoded = try ProxyIPC.decodeRequest(ProxyIPC.encodeRequest(stagedRequest))
-guard case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback) = stagedDecoded else {
+guard case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback, _) = stagedDecoded else {
     fatalError("staged send command failed to round-trip")
 }
 require(hash == "peer" && body == "body" && method == "direct", "staged command must preserve send intent")

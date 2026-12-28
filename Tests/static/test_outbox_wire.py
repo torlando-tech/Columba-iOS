@@ -172,6 +172,8 @@ class OutboxWireTests(unittest.TestCase):
         size = 16 * 1024 * 1024 + 1
         source = tempfile.TemporaryFile()
         self.addCleanup(source.close)
+        # A valid MessagePack bin value: header + zero payload.
+        source.write(b"\xc6" + (size - 5).to_bytes(4, "big"))
         source.truncate(size)
         router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
         ns = self.live_send_namespace(router)
@@ -186,7 +188,11 @@ class OutboxWireTests(unittest.TestCase):
             while remaining:
                 chunk = os.pread(body.fields.fileno(), min(w._CHUNK, remaining), offset)
                 self.assertTrue(chunk)
-                self.assertEqual(chunk, bytes(len(chunk)))
+                if offset == 0:
+                    self.assertEqual(chunk[:5], b"\xc6" + (size - 5).to_bytes(4, "big"))
+                    self.assertEqual(chunk[5:], bytes(len(chunk) - 5))
+                else:
+                    self.assertEqual(chunk, bytes(len(chunk)))
                 copied.append(len(chunk))
                 remaining -= len(chunk)
                 offset += len(chunk)
@@ -280,6 +286,107 @@ class OutboxWireTests(unittest.TestCase):
             msg.body.fields.close()
             if msg.packed is not None:
                 msg.packed.close()
+
+    def _staged_record(self, packed, content="staged", method="opportunistic", send_id="staged-1"):
+        record = dict(
+            destHashHex=self.target.hash.hex(), content=content,
+            method=method, sendId=send_id, createdAt=1.0,
+            stagedFile=dict(fileName="canonical.fields", offset=0, length=len(packed)),
+        )
+        wire = json.dumps(record, ensure_ascii=False).encode()
+        self.queue.seek(0)
+        self.queue.write(wire)
+        self.queue.flush()
+        return wire
+
+    def _router_namespace(self):
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        return router, self.live_send_namespace(router)
+
+    def test_staged_replay_rejects_invalid_small_fields(self):
+        with tempfile.TemporaryDirectory() as staging:
+            Path(staging, "canonical.fields").write_bytes(b"\xc1")
+            wire = self._staged_record(b"\xc1")
+            _, ns = self._router_namespace()
+            result = ns["send_outbox_frame"](self.queue.fileno(), 0, len(wire), staging_dir=staging)
+            self.assertTrue(result.get("unreadable"), result)
+
+    def test_staged_replay_rejects_invalid_large_fields(self):
+        packed = b"\xc1" + b"\0" * (65537 - 1)
+        with tempfile.TemporaryDirectory() as staging:
+            Path(staging, "canonical.fields").write_bytes(packed)
+            wire = self._staged_record(packed)
+            _, ns = self._router_namespace()
+            result = ns["send_outbox_frame"](self.queue.fileno(), 0, len(wire), staging_dir=staging)
+            self.assertTrue(result.get("unreadable"), result)
+
+    def test_staged_replay_small_fields_uses_stock_message(self):
+        fields = {5: [["file.bin", b"small attachment"]]}
+        packed = self.w.mp.packb(fields)
+        with tempfile.TemporaryDirectory() as staging:
+            Path(staging, "canonical.fields").write_bytes(packed)
+            wire = self._staged_record(packed, method="opportunistic")
+            router, ns = self._router_namespace()
+            with patch.object(self.w.RNS.Identity, "recall", return_value=self.target.identity):
+                result = ns["send_outbox_frame"](self.queue.fileno(), 0, len(wire), staging_dir=staging)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(len(router.pending_outbound), 1)
+            msg = router.pending_outbound[0]
+            self.assertNotIsInstance(msg, self.w.FileMessage)
+            self.assertEqual(msg.method, self.w.LXMF.LXMessage.OPPORTUNISTIC)
+
+    def test_staged_replay_transient_open_error_is_retryable(self):
+        # A directory at the staged path makes pread fail with OSError: the
+        # entry must be retryable, not unreadable (which would drop it).
+        with tempfile.TemporaryDirectory() as staging:
+            Path(staging, "canonical.fields").mkdir()
+            wire = self._staged_record(b"\xc1")
+            _, ns = self._router_namespace()
+            result = ns["send_outbox_frame"](self.queue.fileno(), 0, len(wire), staging_dir=staging)
+            self.assertFalse(result.get("ok"), result)
+            self.assertNotIn("unreadable", result)
+
+    def test_legacy_replay_rejects_invalid_fields(self):
+        record = dict(fieldsData=base64.b64encode(b"\xc1").decode(),
+                      destHashHex=self.target.hash.hex(), content="legacy",
+                      sendId="legacy-1", method="opportunistic", createdAt=1.0)
+        wire = json.dumps(record).encode()
+        self.queue.seek(0)
+        self.queue.write(wire)
+        self.queue.flush()
+        _, ns = self._router_namespace()
+        result = ns["send_outbox_frame"](self.queue.fileno(), 0, len(wire))
+        self.assertTrue(result.get("unreadable"), result)
+
+    def test_legacy_replay_small_fields_uses_stock_message(self):
+        fields = {5: [["file.bin", b"small attachment"]]}
+        record = dict(fieldsData=base64.b64encode(self.w.mp.packb(fields)).decode(),
+                      destHashHex=self.target.hash.hex(), content="legacy",
+                      sendId="legacy-2", method="opportunistic", createdAt=1.0)
+        wire = json.dumps(record).encode()
+        self.queue.seek(0)
+        self.queue.write(wire)
+        self.queue.flush()
+        router, ns = self._router_namespace()
+        with patch.object(self.w.RNS.Identity, "recall", return_value=self.target.identity):
+            result = ns["send_outbox_frame"](self.queue.fileno(), 0, len(wire))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(router.pending_outbound), 1)
+        self.assertNotIsInstance(router.pending_outbound[0], self.w.FileMessage)
+
+    def test_validate_msgpack_file_rejects_trailing_bytes(self):
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.write(self.w.mp.packb({}) + b"\x00")
+        source.flush()
+        with self.assertRaises(ValueError):
+            self.w.validate_msgpack_file(source.fileno(), 0, 2)
 
     def test_padded_base64_ends_exactly_at_chunk_boundary(self):
         for padding in (1, 2):
