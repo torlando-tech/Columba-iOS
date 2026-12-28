@@ -847,7 +847,17 @@ class WorkflowContractTests(unittest.TestCase):
             'CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" '
             'PROVISIONING_PROFILE_SPECIFIER=""'
         )
-        build_steps = [step for step in workflow.split("      - name:") if "xcodebuild build" in step]
+        build_commands = ("xcodebuild build", "xcodebuild test", "make swift-concurrency")
+        build_steps = [
+            step
+            for step in workflow.split("      - name:")
+            if any(
+                line.strip().startswith(command)
+                for line in step.splitlines()
+                for command in build_commands
+            )
+        ]
+>>>>>>> theirs
         self.assertTrue(build_steps)
         for step in build_steps:
             self.assertIn(signing, step)

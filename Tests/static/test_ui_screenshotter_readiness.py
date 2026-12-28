@@ -121,7 +121,7 @@ class UIScreenshotterReadinessContractTests(unittest.TestCase):
         app = (ROOT / "Sources/ColumbaApp/App/ColumbaApp.swift").read_text()
         self.assertIn('arguments.contains("ui-screenshotter")', app)
         self.assertIn("!isScreenshotterLaunch", app)
-        self.assertIn("creating disposable screenshotter identity", app)
+        self.assertIn("creating disposable automation identity", app)
 
     def test_simulator_screenshot_launch_selects_foreground_before_host_activation(self):
         app = (ROOT / "Sources/ColumbaApp/App/ColumbaApp.swift").read_text()

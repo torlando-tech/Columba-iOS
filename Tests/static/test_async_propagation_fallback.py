@@ -599,11 +599,11 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
         self.assertIn("if rowUpdated, pendingDeliveryProofs[hashHex] == proof", messaging_view_model)
         self.assertIn("Tests.static.test_async_propagation_fallback", static_unittest_modules())
         ci_workflow = (ROOT / ".github/workflows/tests.yml").read_text()
-        self.assertRegex(
+        self.assertIn(
+            'module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"',
             ci_workflow,
-            r"python3 -B -m unittest -v \\\s*"
-            r"\$\(python3 support/python_test_discovery\.py modules --lane static --runner unittest\)",
         )
+        self.assertIn('python3 -B -m unittest -v "${modules[@]}"', ci_workflow)
 
     def test_default_delivery_method_controls_wire_request(self):
         view_model = (
