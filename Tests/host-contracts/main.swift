@@ -1,5 +1,6 @@
 import Foundation
 
+public let appGroupIdentifier = "group.invalid.test"
 #if os(Linux)
 extension FileManager {
     func containerURL(forSecurityApplicationGroupIdentifier: String) -> URL? { nil }

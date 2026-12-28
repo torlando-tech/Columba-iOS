@@ -96,14 +96,6 @@ public final class OutboxQueue: @unchecked Sendable {
     ///     (`"outbox"`). Each name gets its own backing file + its own `.lock` file.
     /// - Throws: `sharedStorageUnavailable` when the App Group container cannot be resolved.
     public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) throws {
-        #if DEBUG
-        if let testDirectory = AppGroupPaths.startupMemoryTestDirectory,
-           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
-            == AppGroupPaths.containerURL() {
-            self.fileURL = testDirectory.appendingPathComponent(name)
-            return
-        }
-        #endif
         guard let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) else {
@@ -366,10 +358,8 @@ public final class OutboxQueue: @unchecked Sendable {
     }
 
     /// Stamp every entry that has no `sourceIdentityHashHex` with the given
-    /// identity, preserving order. Returns how many entries were stamped.
-    /// Already-owned entries are never re-owned. Streams one frame at a time
-    /// (never holding the whole queue in memory) so a backlog of attachments
-    /// cannot exhaust the Network Extension's memory budget.
+    /// identity, under the file lock, preserving order. Returns how many entries
+    /// were stamped. Already-owned entries are never re-owned.
     @discardableResult
     public func stampUnowned(sourceIdentityHashHex: String) -> Int {
         do {
@@ -407,6 +397,7 @@ public final class OutboxQueue: @unchecked Sendable {
                 let next = offset + 4 + UInt64(length)
                 guard next <= end else { throw CocoaError(.fileReadCorruptFile) }
                 // Decode at most one frame at a time; copy owned frames raw.
+                // Preserve stagedFile so a staged send keeps its file reference.
                 let stampedEntry: OutboxEntry? = try autoreleasepool {
                     guard length > 0, let bytes = try input.read(upToCount: length),
                           bytes.count == length,
@@ -417,6 +408,7 @@ public final class OutboxQueue: @unchecked Sendable {
                         fieldsData: entry.fieldsData, messageHashHex: entry.messageHashHex,
                         sendId: entry.sendId, createdAt: entry.createdAt,
                         failureFallbackMethod: entry.failureFallbackMethod,
+                        stagedFile: entry.stagedFile,
                         sourceIdentityHashHex: sourceIdentityHashHex)
                 }
                 if let stampedEntry {
@@ -434,7 +426,6 @@ public final class OutboxQueue: @unchecked Sendable {
                     try out.write(contentsOf: header)
                     try out.write(contentsOf: payload)
                 } else {
-                    // Copy the raw frame (header + payload) without decoding.
                     try copy(input, offset..<next, to: writer())
                 }
                 offset = next

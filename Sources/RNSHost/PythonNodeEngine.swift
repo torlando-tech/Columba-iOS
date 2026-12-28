@@ -639,7 +639,10 @@ final class PythonNodeEngine: @unchecked Sendable {
             // Reclaim staged files orphaned by failed admission: preserve every
             // file still referenced by a pending entry (queue read under lock).
             let referenced = Set(outboxReplay.queue.pending().compactMap { $0.stagedFile?.fileName })
-            AppGroupPaths.cleanupStaleStagedFields(referencedFileNames: referenced)
+            AppGroupPaths.cleanupStaleStagedFields(
+                containerURL: AppGroupPaths.containerURL(),
+                referencedFileNames: referenced
+            )
             return result
         } catch {
             ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")

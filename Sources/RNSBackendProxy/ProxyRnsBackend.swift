@@ -782,7 +782,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 return await enqueueToOutbox(
                     destHashHex: destHashHex, content: content, method: method.rawValue,
                     fieldsData: nil, sendId: sendId,
-                    failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile
+                    failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile,
+                    sourceIdentityHashHex: sourceIdentityHashHex
                 )
             }
             removeStagedFile(stagedFile)
