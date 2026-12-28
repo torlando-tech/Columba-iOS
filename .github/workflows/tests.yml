@@ -172,6 +172,7 @@ jobs:
       - name: Build shipping artifact and check Swift concurrency warnings
         run: |
           set -euo pipefail
+          rm -rf DerivedData-Python
           make swift-concurrency \
             PYTHON=python3 \
             IOS_DESTINATION="id=${{ steps.sim.outputs.device_id }}" \

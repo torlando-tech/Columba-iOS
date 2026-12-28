@@ -259,6 +259,29 @@ class ColumbaLintTests(unittest.TestCase):
             )),
         )
 
+    def test_duplicate_persisted_constants_accept_typed_swift_declarations(self):
+        python = (
+            "_GRDB_LARGE_WIRE_THRESHOLD = 65536\n"
+            '_OUTBOX_LABEL = "ready"\n'
+            "_ORDINARY_LIMIT = 10\n"
+        )
+        swift = (
+            "final class Store {\n"
+            "    static let grdbLargeWireThreshold: Int = 65536\n"
+            '    static let outboxLabel: String = "ready"\n'
+            "    static let ordinaryLimit: Int = 10\n"
+            "}\n"
+        )
+        rows = LINT.duplicate_persisted_constant_findings(
+            [("app/rns_bridge.py", python)], [("Sources/Shared/Store.swift", swift)]
+        )
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rules(rows), {"duplicate-persisted-constant"})
+        self.assertEqual(
+            [row["line"] for row in rows if row["file"].endswith(".swift")],
+            [2, 3],
+        )
+
     def test_xcode_membership_flags_only_missing_expected_targets(self):
         project = """// pbxproj fixture
 A /* App */ = {
