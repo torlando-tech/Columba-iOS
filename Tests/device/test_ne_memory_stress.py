@@ -65,10 +65,13 @@ class SimulatedDevice:
             raise stress.DeviceError("simulated log unavailable")
         if source != "Library/ne-memory.bin":
             raise AssertionError(f"unexpected copy source: {source}")
-        if destination.name == "baseline-ne-memory.bin":
+        if destination.name in {
+            "baseline-ne-memory.bin", "ne-memory-before.bin", "ne-memory-at-finish.bin",
+        }:
             destination.write_bytes(self.baseline)
             # The baseline copy is the traffic-start boundary in the simulation.
-            self.now_ms = BASE_MS + 2_000
+            if destination.name != "ne-memory-at-finish.bin":
+                self.now_ms = BASE_MS + 2_000
         else:
             destination.write_bytes(self.final)
             self.now_ms = self.final_capture_ms

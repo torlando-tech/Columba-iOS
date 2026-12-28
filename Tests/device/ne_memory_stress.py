@@ -39,6 +39,7 @@ MB = 1024 * 1024
 MAGIC = 0x544D4243
 HEADER_SIZE = 64
 V2_RECORD_SIZE = 72
+POST_TRAFFIC_SAMPLE_GRACE_SECONDS = 6.0
 
 
 class DeviceError(RuntimeError):
@@ -103,9 +104,9 @@ def decode_ring(data: bytes) -> dict[str, Any]:
         raise DeviceError("unsupported or invalid memory ring header")
     record_size = _uint(data, 6, 2)
     capacity = _uint(data, 8, 4)
+    boot_count = _uint(data, 20, 4)
     if record_size != V2_RECORD_SIZE or capacity == 0:
         raise DeviceError("unsupported memory ring layout")
-    boot_count = _uint(data, 20, 4)
     records = []
     live = _record(data[HEADER_SIZE:HEADER_SIZE + record_size], record_size)
     if live is not None:
@@ -154,13 +155,13 @@ def decode_ring(data: bytes) -> dict[str, Any]:
     )
     return {
         "pid": newest["pid"],
+        "boot_count": boot_count,
         "sample_count": len(samples),
         "latest_footprint": latest["footprint"],
         "latest_wall_ms": latest["wall_ms"],
         "latest_uptime_ms": latest["uptime_ms"],
         "boot_wall_ms": latest_boot["wall_ms"] if latest_boot is not None else None,
         "boot_uptime_ms": latest_boot["uptime_ms"] if latest_boot is not None else None,
-        "boot_count": boot_count,
         "peak_footprint": peak,
         "limit_remaining": remaining,
         "reported_ceiling": ceiling,
@@ -183,9 +184,8 @@ def validate_stress_ring(
         raise DeviceError("NE restarted during traffic")
     baseline_boot = (baseline["boot_uptime_ms"], baseline["boot_wall_ms"])
     final_boot = (ring["boot_uptime_ms"], ring["boot_wall_ms"])
-    if baseline_boot[0] is None or final_boot[0] is None:
-        raise DeviceError("NE ring lacks a boot marker for generation validation")
-    if baseline_boot != final_boot:
+    if (baseline_boot[0] is not None and final_boot[0] is not None
+            and baseline_boot != final_boot):
         raise DeviceError("NE generation changed during traffic")
 
     # Both timestamps are intentionally strict.  A tolerance would let a sample
@@ -203,6 +203,26 @@ def validate_stress_ring(
         raise DeviceError("NE ring lacks a post-completion footprint sample")
     if ring["latest_wall_ms"] > final_captured_ms:
         raise DeviceError("NE sample timestamp is beyond the final device read")
+
+
+def validate_ring_sequence(
+    baseline: dict[str, Any], at_finish: dict[str, Any], final: dict[str, Any],
+) -> None:
+    """Require one unchanged NE generation and a sample after traffic completion.
+
+    ``at_finish`` is copied only after the driver's completion marker. A final
+    sample newer than both snapshots therefore proves sampling continued after
+    completion without comparing host and device clocks.
+    """
+    for ring in (at_finish, final):
+        if (ring["pid"] != baseline["pid"]
+                or ring["boot_count"] != baseline["boot_count"]):
+            raise DeviceError(
+                "NE process generation changed during traffic; no stress pass claimed"
+            )
+    previous_sample = max(baseline["latest_wall_ms"], at_finish["latest_wall_ms"])
+    if final["sample_count"] < 1 or final["latest_wall_ms"] <= previous_sample:
+        raise DeviceError("NE ring lacks a footprint sample written after traffic completion")
 
 
 def _last_numbers(lines: list[str], marker: str, fields: tuple[str, ...]) -> dict[str, int | float]:
@@ -285,11 +305,13 @@ def main(argv: list[str] | None = None) -> int:
             ], timeout=60)
             if args.launch_delay:
                 time.sleep(args.launch_delay)
-            baseline_ring_path = Path(directory) / "baseline-ne-memory.bin"
-            _copy_from_device(
-                args.device, args.app_group, "Library/ne-memory.bin", baseline_ring_path
-            )
-            baseline = decode_ring(baseline_ring_path.read_bytes())
+            ring_path = Path(directory) / "ne-memory.bin"
+            baseline_path = Path(directory) / "ne-memory-before.bin"
+            at_finish_path = Path(directory) / "ne-memory-at-finish.bin"
+            # Capture the existing generation before traffic. An already-running
+            # tunnel is valid; a PID or header boot-count change during the run is not.
+            _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", baseline_path)
+            baseline = decode_ring(baseline_path.read_bytes())
             traffic_started_ms = int(time.time() * 1000)
             _run(command, timeout=args.timeout, env=environment)
             try:
@@ -304,13 +326,28 @@ def main(argv: list[str] | None = None) -> int:
                     or completion.get("size") != args.size):
                 raise DeviceError("traffic completion marker does not match the requested workload")
             traffic_finished_ms = int(time.time() * 1000)
+            # This snapshot is taken after the completion marker. Requiring a
+            # later sample than both snapshots proves post-completion sampling
+            # without relying on host/device clock alignment. One live sample is
+            # sufficient; the boot marker is not counted as a footprint sample.
+            _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", at_finish_path)
+            at_finish = decode_ring(at_finish_path.read_bytes())
             if args.settle_seconds:
                 time.sleep(args.settle_seconds)
-            ring_path = Path(directory) / "ne-memory.bin"
+            previous_sample = max(baseline["latest_wall_ms"], at_finish["latest_wall_ms"])
+            deadline = time.monotonic() + POST_TRAFFIC_SAMPLE_GRACE_SECONDS
+            while True:
+                _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", ring_path)
+                ring = decode_ring(ring_path.read_bytes())
+                if ring["latest_wall_ms"] > previous_sample:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(1.0, remaining))
+            validate_ring_sequence(baseline, at_finish, ring)
             log_path = Path(directory) / "ext-diag.log"
-            _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", ring_path)
             final_captured_ms = int(time.time() * 1000)
-            ring = decode_ring(ring_path.read_bytes())
             validate_stress_ring(
                 baseline,
                 ring,

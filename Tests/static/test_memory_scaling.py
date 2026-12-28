@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from Tests.device.ne_memory_stress import decode_ring
+from Tests.device.ne_memory_stress import DeviceError, decode_ring, validate_ring_sequence
 from Tests.static.memory_scaling import (
     ABSOLUTE_PEAK_BUDGETS,
     MB,
@@ -142,6 +142,7 @@ class DeviceRingDecodingTests(unittest.TestCase):
         header[4:6] = (2).to_bytes(2, "little")
         header[6:8] = (72).to_bytes(2, "little")
         header[8:12] = (2).to_bytes(4, "little")
+        header[20:24] = (3).to_bytes(4, "little")
         live = self.record(4, 300, 40 * MB, 45 * MB, 5 * MB)
         bucket = self.record(1, 200, 30 * MB, 35 * MB, 10 * MB)
         # A stop marker may carry a lifetime field, but it is not a sample and
@@ -150,6 +151,7 @@ class DeviceRingDecodingTests(unittest.TestCase):
         ring = bytes(header) + live + bucket + stop
         decoded = decode_ring(ring)
         self.assertEqual(decoded["pid"], 7)
+        self.assertEqual(decoded["boot_count"], 3)
         self.assertEqual(decoded["sample_count"], 2)
         self.assertEqual(decoded["peak_footprint"], 45 * MB)
         self.assertEqual(decoded["reported_ceiling"], 45 * MB)
@@ -168,6 +170,52 @@ class DeviceRingDecodingTests(unittest.TestCase):
         self.assertEqual(decoded["sample_count"], 1)
         self.assertEqual(decoded["peak_footprint"], 35 * MB)
         self.assertEqual(decoded["reported_ceiling"], 40 * MB)
+
+
+class DeviceRingSequenceTests(unittest.TestCase):
+    @staticmethod
+    def ring(
+        pid: int = 7, boot_count: int = 1, boot_wall: int | None = 100,
+        latest: int = 100, count: int = 1,
+    ) -> dict:
+        return {
+            "pid": pid,
+            "boot_count": boot_count,
+            "boot_wall_ms": boot_wall,
+            "latest_wall_ms": latest,
+            "sample_count": count,
+        }
+
+    def test_one_post_completion_sample_in_existing_generation_is_valid(self) -> None:
+        validate_ring_sequence(
+            self.ring(latest=100),
+            self.ring(boot_wall=None, latest=150),
+            self.ring(boot_wall=None, latest=200, count=1),
+        )
+
+    def test_replacement_generation_cannot_hide_a_restart(self) -> None:
+        with self.assertRaises(DeviceError):
+            validate_ring_sequence(
+                self.ring(),
+                self.ring(pid=8, boot_count=2, latest=150),
+                self.ring(pid=8, boot_count=2, latest=200),
+            )
+
+    def test_same_pid_tunnel_restart_is_rejected(self) -> None:
+        with self.assertRaises(DeviceError):
+            validate_ring_sequence(
+                self.ring(),
+                self.ring(),
+                self.ring(boot_count=2, latest=200),
+            )
+
+    def test_sample_from_before_completion_is_not_enough(self) -> None:
+        with self.assertRaises(DeviceError):
+            validate_ring_sequence(
+                self.ring(latest=100),
+                self.ring(latest=150),
+                self.ring(latest=150),
+            )
 
 
 if __name__ == "__main__":
