@@ -847,10 +847,14 @@ class WorkflowContractTests(unittest.TestCase):
             'CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" '
             'PROVISIONING_PROFILE_SPECIFIER=""'
         )
-        build_steps = [step for step in workflow.split("      - name:") if "xcodebuild build" in step]
+        build_steps = [
+            step for step in workflow.split("      - name:")
+            if "xcodebuild build" in step or "make swift-concurrency" in step
+        ]
         self.assertTrue(build_steps)
         for step in build_steps:
             self.assertIn(signing, step)
+        self.assertEqual(workflow.count(signing), len(build_steps))
         selected = static_unittest_modules()
         for module in (
             "Tests.static.test_host_entitlements_contract",
@@ -863,8 +867,31 @@ class WorkflowContractTests(unittest.TestCase):
             workflow,
         )
         self.assertIn('python3 -B -m unittest -v "${modules[@]}"', workflow)
+        self.assertIn(
+            "$(python3 support/python_test_discovery.py modules --lane static --runner unittest)",
+            workflow,
+        )
         self.assertIn("--allow-empty-simulator-entitlements", workflow)
         self.assertNotIn("CODE_SIGNING_ALLOWED=NO", workflow)
+
+
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
 
 
 if __name__ == "__main__":

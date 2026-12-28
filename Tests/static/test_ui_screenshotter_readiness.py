@@ -95,6 +95,10 @@ class UIScreenshotterReadinessContractTests(unittest.TestCase):
             workflow,
         )
         self.assertIn('python3 -B -m unittest -v "${modules[@]}"', workflow)
+        self.assertIn(
+            "$(python3 support/python_test_discovery.py modules --lane static --runner unittest)",
+            workflow,
+        )
         self.assertIn("Install Maestro", workflow)
         self.assertIn("Run screenshot flows", workflow)
         self.assertIn("mobile-dev-inc/Maestro/releases/download/cli-", workflow)
