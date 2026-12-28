@@ -246,6 +246,11 @@ public enum MessageWireStore {
         ) else {
             return
         }
-        try? FileManager.default.removeItem(at: url)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            let nsError = error as NSError
+            NSLog("Wire removal failed (domain=%@ code=%d)", nsError.domain, nsError.code)
+        }
     }
 }
