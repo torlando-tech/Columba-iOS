@@ -573,6 +573,105 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "an aborted pass must retain every retry record",
         )
 
+    def test_initial_write_identity_switch_retains_in_originating_identity(self):
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+
+        msg = self._msg(content=b"origin-a")
+        msg.hash = b"\x33" * 32
+        msg.destination_hash = b"\xaa" * 32
+
+        def fail_and_switch(message, **kwargs):
+            ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xbb" * 32)}
+            ns["_grdb_path"] = str(b)
+            ns["_ingress_retry_generation"] = 2
+            ns["_ingress_retry_store"].set_path(str(b))
+            return False
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        ns["_write_inbound_to_grdb_impl"] = fail_and_switch
+        self.assertFalse(ns["_write_inbound_to_grdb"](msg))
+        ns["_write_inbound_to_grdb_impl"] = real_impl
+
+        a_queue = a_dir / "ingress-retry.jsonl"
+        self.assertTrue(a_queue.is_file(), "artifact must land in A's queue")
+        record = json.loads(a_queue.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual("aa" * 32, record["identity_hash"])
+        self.assertEqual(str(a), record["database_path"])
+        self.assertEqual(1, record["generation"])
+        self.assertFalse((b_dir / "ingress-retry.jsonl").exists(),
+                         "artifact must not land in B's queue")
+        self.assertEqual(0, self._grdb_message_count(a))
+        self.assertEqual(0, self._grdb_message_count(b))
+
+        self.assertEqual(0, ns["_retry_pending_ingress"](),
+                         "retry under B must not project A's artifact")
+        self.assertEqual(0, self._grdb_message_count(b))
+        self.assertEqual(1, len(a_queue.read_text(encoding="utf-8").splitlines()))
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual(0, self._grdb_message_count(b))
+
+    def test_initial_write_large_wire_sidecar_uses_originating_identity(self):
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+
+        msg = self._msg(content=b"large-a")
+        msg.hash = b"\x44" * 32
+        msg.destination_hash = b"\xaa" * 32
+        msg.packed = b"\x07" * 70_000
+
+        def fail_and_switch(message, **kwargs):
+            ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xbb" * 32)}
+            ns["_grdb_path"] = str(b)
+            ns["_ingress_retry_generation"] = 2
+            ns["_ingress_retry_store"].set_path(str(b))
+            return False
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        ns["_write_inbound_to_grdb_impl"] = fail_and_switch
+        self.assertFalse(ns["_write_inbound_to_grdb"](msg))
+        ns["_write_inbound_to_grdb_impl"] = real_impl
+
+        sidecar = a_dir / "ne-wire" / (msg.hash.hex() + ".lxmf")
+        self.assertTrue(sidecar.is_file(), "large wire sidecar must use A's captured path")
+        self.assertFalse((b_dir / "ne-wire" / (msg.hash.hex() + ".lxmf")).exists())
+        self.assertEqual(0, ns["_retry_pending_ingress"]())
+        self.assertEqual(0, self._grdb_message_count(b))
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual(0, self._grdb_message_count(b))
+
     def test_single_legacy_wire_stays_bounded_through_retry(self):
         ns = self._build()
         store = self._dir() / "lxmf-swift.db"
