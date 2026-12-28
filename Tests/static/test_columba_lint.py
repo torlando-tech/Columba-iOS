@@ -57,13 +57,15 @@ class ColumbaLintTests(unittest.TestCase):
             "    return conn.execute('SELECT seq FROM ne_inbox LIMIT ?', (10,)).fetchall()\n"
             "def aggregate_inbox():\n"
             "    return conn.execute('SELECT COUNT(*) FROM ne_inbox').fetchall()\n"
+            "def retry():\n"
+            "    return conn.execute('SELECT seq FROM ne_inbox').fetchall()\n"
             "def app_only_load():\n"
             "    return conn.execute('SELECT * FROM messages').fetchall()\n"
         )
         rows = LINT.analyze_python("app/rns_bridge.py", python, ne=True)
         self.assertEqual(
             [row["line"] for row in rows if row["rule"] == "ne-unbounded-db-read"],
-            [2],
+            [2, 8],
         )
 
         swift = (

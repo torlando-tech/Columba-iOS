@@ -38,9 +38,9 @@ NE_SWIFT_DIRECTORIES = (
     "Sources/ColumbaNode",
 )
 NE_SHARED_DIRECTORY = "Sources/Shared"
-NE_PYTHON_FILES = ("app/rns_bridge.py", "app/inbound_persistence.py")
+NE_PYTHON_FILES = ("app/rns_bridge.py", "app/inbound_persistence.py", "app/ingress_retry.py")
 NE_PYTHON_FUNCTION = re.compile(
-    r"(?:^|_)(?:ne|inbox|wire|outbox|durable|ingress|announce|drain|persist|send|receive)(?:_|$)",
+    r"(?:^|_)(?:ne|inbox|wire|outbox|durable|ingress|retry|announce|drain|persist|send|receive)(?:_|$)",
     re.IGNORECASE,
 )
 DURABLE_PYTHON_FUNCTION = re.compile(
