@@ -875,24 +875,5 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("CODE_SIGNING_ALLOWED=NO", workflow)
 
 
-def static_unittest_modules():
-    result = subprocess.run(
-        [
-            "python3",
-            "support/python_test_discovery.py",
-            "modules",
-            "--lane",
-            "static",
-            "--runner",
-            "unittest",
-        ],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.splitlines()
-
-
 if __name__ == "__main__":
     unittest.main()

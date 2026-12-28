@@ -593,6 +593,7 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
             REGISTRY["Tests/static/test_async_propagation_fallback.py"],
         )
         self.assertIn("Tests.static.test_async_propagation_fallback", static_unittest_modules())
+        ci_workflow = (ROOT / ".github/workflows/tests.yml").read_text()
         self.assertRegex(
             ci_workflow,
             r"python3 -B -m unittest -v \\\s*"

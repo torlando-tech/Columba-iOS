@@ -266,12 +266,6 @@
   {
     "file": "app/rns_bridge.py",
     "rule": "payload-to-hex",
-    "expression": "\"signature_hex\": bytes(getattr(message, \"signature\", None) or b\"\").hex(),",
-    "occurrence": 1
-  },
-  {
-    "file": "app/rns_bridge.py",
-    "rule": "payload-to-hex",
     "expression": "\"title_hex\": bytes(getattr(message, \"title\", None) or b\"\").hex(),",
     "occurrence": 1
   },
