@@ -153,11 +153,17 @@ class SwiftPythonCompatibilityTests(unittest.TestCase):
         captured = compat.process_outbox_frame(
             self._write_fixture("outbox-process", self.manifest["outbox"]["frameBase64"])
         )
-        self.assertEqual("", captured["args"][1])
+        self.assertEqual(self.manifest["outbox"]["entry"]["content"], captured["args"][1])
         self.assertEqual("ab" * 16, captured["args"][0])
         self.assertEqual("propagated", captured["kwargs"]["method"])
         self.assertEqual("direct", captured["kwargs"]["failure_fallback_method"])
         self.assertTrue(captured["kwargs"]["replay"])
+        self.assertEqual(
+            base64.b64decode(self.manifest["outbox"]["entry"]["fieldsData"]),
+            captured["kwargs"]["fields_data"],
+        )
+        self.assertNotIn("frame", captured["kwargs"])
+        self.assertNotIn("body", captured["kwargs"])
 
         legacy_path = self._write_fixture(
             "outbox-legacy", self.manifest["outbox"]["legacyFrameBase64"]
@@ -288,10 +294,17 @@ class SwiftPythonCompatibilityTests(unittest.TestCase):
                 self.manifest["outbox"]["entry"]["fieldsData"], frames[0]["fieldsData"]
             )
             processed = compat.process_outbox_frame(output / "outbox.bin")
+            self.assertEqual(self.manifest["outbox"]["entry"]["content"], processed["args"][1])
             self.assertEqual("ab" * 16, processed["args"][0])
             self.assertEqual("propagated", processed["kwargs"]["method"])
             self.assertEqual("direct", processed["kwargs"]["failure_fallback_method"])
-            self.assertEqual(4, processed["kwargs"]["frame"][1])
+            self.assertTrue(processed["kwargs"]["replay"])
+            self.assertEqual(
+                base64.b64decode(self.manifest["outbox"]["entry"]["fieldsData"]),
+                processed["kwargs"]["fields_data"],
+            )
+            self.assertNotIn("frame", processed["kwargs"])
+            self.assertNotIn("body", processed["kwargs"])
             request = self.manifest["proxy"]["requests"][0]
             self.assertEqual(
                 request["payload"],
