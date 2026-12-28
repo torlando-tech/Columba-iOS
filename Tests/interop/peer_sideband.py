@@ -119,7 +119,7 @@ class SidebandPeer:
                     pass
             finally:
                 if original is not None:
-                    return original(lxm)
+                    original(lxm)
         self._core.message_router._LXMRouter__delivery_callback = _wrapped
 
     def wait_for_tapped_message(

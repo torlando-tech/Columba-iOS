@@ -12,7 +12,9 @@ Usage:
   PYTHONPATH unneeded — paths injected below.
   python3 voice_caller.py <columba_identity_hex> [ring_seconds]
 """
-import sys, os, time
+import os
+import sys
+import time
 
 # LXST + Sideband are sibling checkouts; override with LXST_SRC / SIDEBAND_SRC
 # (SIDEBAND_SRC matches the interop conftest). Default to ~/repos/<name>.

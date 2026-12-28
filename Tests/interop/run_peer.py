@@ -52,7 +52,7 @@ def main() -> int:
     print(f"[peer] booting Sideband headless (config={args.config}) …", flush=True)
     peer.start(ready_timeout=60.0)
     print(f"[peer] identity_hex = {peer.identity_hex}", flush=True)
-    print(f"[peer] announce sent; share this hex with the iPhone:", flush=True)
+    print("[peer] announce sent; share this hex with the iPhone:", flush=True)
     print(f"[peer]   {peer.identity_hex}", flush=True)
 
     if args.send is not None:

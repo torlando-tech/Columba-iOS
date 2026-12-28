@@ -38,7 +38,6 @@ import sqlite3
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional
 
 import pytest
 
@@ -225,7 +224,6 @@ def test_real_incoming_call_produces_persistent_voice_history(
     out = tmp_path / "hier_details.json"
     texts = _hierarchy_texts(sim.udid, out)
     joined = "\n".join(texts)
-    prefix = "Peer " + identity[:8].upper()
     # The *caller's* hash (not the sim's) is the peer — assert the outcome and
     # the details identifiers rather than guessing the caller's fallback name.
     assert "Incoming" in joined, "details should show the Incoming direction"

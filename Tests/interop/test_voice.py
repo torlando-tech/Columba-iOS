@@ -27,13 +27,13 @@ Run with:
 """
 
 from __future__ import annotations
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 HERE = Path(__file__).parent
-import sys
 if str(HERE / "fixtures") not in sys.path:
     sys.path.insert(0, str(HERE / "fixtures"))
 

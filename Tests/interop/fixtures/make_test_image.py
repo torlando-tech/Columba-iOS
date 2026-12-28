@@ -18,7 +18,6 @@ Or import the functions from a pytest module.
 
 from __future__ import annotations
 import argparse
-import io
 import struct
 import sys
 import zlib
