@@ -1,63 +1,63 @@
 [
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 1608,
+    "line": 1615,
     "column": 35,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 1919,
+    "line": 1926,
     "column": 60,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4012,
+    "line": 3993,
     "column": 35,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4322,
+    "line": 4303,
     "column": 28,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4323,
+    "line": 4304,
     "column": 29,
     "kind": "SendableClosureCaptures",
     "message": "mutation of captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4332,
+    "line": 4313,
     "column": 39,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'errorDesc' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4332,
+    "line": 4313,
     "column": 58,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4333,
+    "line": 4314,
     "column": 29,
     "kind": "SendableClosureCaptures",
     "message": "mutation of captured var 'lastReportedError' in concurrently-executing code; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/ColumbaApp/Services/AppServices.swift",
-    "line": 4880,
+    "line": 4861,
     "column": 39,
     "kind": "SendableClosureCaptures",
     "message": "reference to captured var 'self' in concurrently-executing code; this is an error in the Swift 6 language mode"
@@ -259,323 +259,141 @@
     "message": "capture of 'cap' with non-Sendable type 'any VoicePcmCapture' in a '@Sendable' closure"
   },
   {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1570,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1570,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1575,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1575,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1580,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1580,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1585,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1585,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1590,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1590,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1608,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1608,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1645,
-    "column": 24,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1645,
-    "column": 55,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1887,
-    "column": 14,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1887,
-    "column": 35,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1891,
-    "column": 14,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1891,
-    "column": 35,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1895,
-    "column": 14,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1895,
-    "column": 35,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1899,
-    "column": 14,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1899,
-    "column": 35,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1904,
-    "column": 14,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1904,
-    "column": 35,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1913,
-    "column": 14,
-    "kind": "AsyncLock",
-    "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/RNSAPI/Compat.swift",
-    "line": 1919,
-    "column": 14,
-    "kind": "AsyncUnlock",
-    "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 205,
+    "line": 214,
     "column": 19,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 205,
+    "line": 214,
     "column": 73,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 216,
+    "line": 225,
     "column": 31,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 220,
+    "line": 229,
     "column": 35,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 224,
+    "line": 233,
     "column": 31,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 248,
+    "line": 257,
     "column": 19,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 263,
+    "line": 272,
     "column": 19,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 335,
+    "line": 344,
     "column": 33,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 343,
+    "line": 352,
     "column": 33,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 359,
+    "line": 368,
     "column": 19,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 361,
+    "line": 370,
     "column": 19,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 369,
+    "line": 378,
     "column": 19,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 371,
+    "line": 380,
     "column": 23,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 374,
+    "line": 383,
     "column": 19,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 391,
+    "line": 400,
     "column": 27,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 395,
+    "line": 404,
     "column": 27,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 481,
+    "line": 490,
     "column": 23,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 483,
+    "line": 492,
     "column": 23,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 498,
+    "line": 507,
     "column": 27,
     "kind": "AsyncLock",
     "message": "instance method 'lock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
   },
   {
     "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
-    "line": 500,
+    "line": 509,
     "column": 27,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
@@ -600,12 +418,5 @@
     "column": 32,
     "kind": "AsyncUnlock",
     "message": "instance method 'unlock' is unavailable from asynchronous contexts; Use async-safe scoped locking instead; this is an error in the Swift 6 language mode"
-  },
-  {
-    "file": "Sources/SwiftBLEBridge/SwiftBLEBridge.swift",
-    "line": 584,
-    "column": 41,
-    "kind": "SendableClosureCaptures",
-    "message": "capture of 'armedClient' with non-Sendable type 'BleGattClient' in a '@Sendable' closure"
   }
 ]
