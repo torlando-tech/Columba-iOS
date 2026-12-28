@@ -215,11 +215,10 @@ def validate_ring_sequence(
     completion without comparing host and device clocks.
     """
     for ring in (at_finish, final):
-        if (ring["pid"] != baseline["pid"]
-                or ring["boot_count"] != baseline["boot_count"]):
-            raise DeviceError(
-                "NE process generation changed during traffic; no stress pass claimed"
-            )
+        if ring["pid"] != baseline["pid"]:
+            raise DeviceError("NE generation changed during traffic")
+        if ring["boot_count"] != baseline["boot_count"]:
+            raise DeviceError("NE restarted during traffic")
     previous_sample = max(baseline["latest_wall_ms"], at_finish["latest_wall_ms"])
     if final["sample_count"] < 1 or final["latest_wall_ms"] <= previous_sample:
         raise DeviceError("NE ring lacks a footprint sample written after traffic completion")
