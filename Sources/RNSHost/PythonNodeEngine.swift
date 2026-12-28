@@ -611,13 +611,28 @@ final class PythonNodeEngine: @unchecked Sendable {
         if let current = currentSourceIdentityHashHex {
             _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
         }
-        // Collect only staged file names while streaming, never the queue
+        // Record only staged file names while streaming, never the queue
         // itself: a large deferred backlog must not be materialized into
         // `Data` just to learn which staged files are still referenced.
-        // Any incomplete scan (header failure, undecodable frame, or appends
-        // after the snapshot) disables cleanup entirely.
-        var referencedFileNames: Set<String> = []
+        // References go to a disk-backed store, so neither the reference set
+        // nor the staging directory listing is ever materialized in memory.
+        // Any incomplete scan (header failure, undecodable frame, appends
+        // after the snapshot, or a failed reference record) disables cleanup
+        // entirely.
         var referenceScanComplete = true
+        let referenceStore: StagedReferenceStore?
+        do {
+            referenceStore = try StagedReferenceStore(containerURL: AppGroupPaths.containerURL())
+        } catch {
+            referenceStore = nil
+            referenceScanComplete = false
+        }
+        defer { referenceStore?.remove() }
+        func recordReference(_ fileName: String) {
+            if let referenceStore, !referenceStore.record(fileName) {
+                referenceScanComplete = false
+            }
+        }
         do {
             let result = try outboxReplay.queue.replay(large: { frame in
                 // Cancellation before the header is read leaves this frame's
@@ -640,7 +655,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 }
                 if let staged = header["staged_file"] as? [String: Any],
                    let fileName = staged["fileName"] as? String {
-                    referencedFileNames.insert(fileName)
+                    recordReference(fileName)
                 }
                 let source = header["source_identity_hash_hex"] as? String
                 if Self.isReplayHeld(sourceIdentityHashHex: source, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
@@ -664,11 +679,11 @@ final class PythonNodeEngine: @unchecked Sendable {
                     Self.removeReplayStagedFile(result["staged_file"])
                 }
                 return confirmed ? .confirmed : .retry
-            }, onStagedFile: { referencedFileNames.insert($0) },
+            }, onStagedFile: { recordReference($0) },
                onIncompleteScan: { referenceScanComplete = false },
                confirm: { entry in
                 if let fileName = entry.stagedFile?.fileName {
-                    referencedFileNames.insert(fileName)
+                    recordReference(fileName)
                 }
                 guard !Task.isCancelled else { return .retry }
                 if Self.isReplayHeld(sourceIdentityHashHex: entry.sourceIdentityHashHex, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
@@ -690,10 +705,10 @@ final class PythonNodeEngine: @unchecked Sendable {
             // Reclaim staged files orphaned by failed admission, but only
             // when the streaming pass saw every entry: a partial reference
             // set could delete files still pending in the queue.
-            if referenceScanComplete {
+            if referenceScanComplete, let referenceStore {
                 AppGroupPaths.cleanupStaleStagedFields(
                     containerURL: AppGroupPaths.containerURL(),
-                    referencedFileNames: referencedFileNames
+                    referenceStore: referenceStore
                 )
             }
             return result

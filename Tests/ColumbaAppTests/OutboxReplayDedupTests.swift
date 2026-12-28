@@ -173,15 +173,19 @@ final class OutboxReplayDedupTests: XCTestCase {
         }
         let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
         XCTAssertTrue(queue.append(stagedEntry(sendId: "pending", fileName: "referenced.fields")))
-        var collected: Set<String> = []
+        let store = try StagedReferenceStore(containerURL: root)
+        defer { store.remove() }
         _ = try queue.replay(
             large: { _ in .retry },
-            onStagedFile: { collected.insert($0) },
+            onStagedFile: { _ = store.record($0) },
             confirm: { _ in .retry }
         )
-        XCTAssertEqual(collected, ["referenced.fields"])
+        XCTAssertTrue(store.contains("referenced.fields"),
+                      "streaming replay must record staged references in the disk-backed store")
+        XCTAssertFalse(store.contains("orphan.fields"),
+                       "unreferenced staged files must not be recorded")
         AppGroupPaths.cleanupStaleStagedFields(
-            containerURL: root, referencedFileNames: collected)
+            containerURL: root, referenceStore: store)
         XCTAssertTrue(FileManager.default.fileExists(atPath: referenced.path),
                       "referenced staged files must survive cleanup")
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path),

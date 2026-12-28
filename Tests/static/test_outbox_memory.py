@@ -197,33 +197,35 @@ check(queue.stampUnowned(sourceIdentityHashHex: current) == 1, "stamp count wron
 let stampDelta = peak() - stampBefore
 print("stamp peak growth in bytes:", stampDelta)
 check(stampDelta < 64 * 1024 * 1024, "stampUnowned peak grew by \(stampDelta) bytes")
-func drain() throws -> (Bool, Set<String>, Bool) {
-    var collected: Set<String> = []
+func drain() throws -> (Bool, StagedReferenceStore, Bool) {
+    let store = try! StagedReferenceStore(containerURL: root)
     var incomplete = false
     let pending = try queue.replay(
         large: { _ in .retry },
-        onStagedFile: { collected.insert($0) },
+        onStagedFile: { _ = store.record($0) },
         onIncompleteScan: { incomplete = true },
         confirm: { entry in
             if entry.sourceIdentityHashHex == foreign { return .held }
             if entry.sendId?.hasPrefix("deferred-") == true { return .retry }
             return .confirmed
         })
-    return (pending, collected, incomplete)
+    return (pending, store, incomplete)
 }
 let replayBefore = peak()
 do {
-    let (pending, collected, incomplete) = try drain()
+    let (pending, store, incomplete) = try drain()
     check(pending, "deferred backlog must keep the retry loop alive")
     check(!incomplete, "complete scan must not flag incomplete")
-    check(collected == ["referenced.fields"], "staged references: \(collected)")
+    check(store.contains("referenced.fields"), "staged reference not recorded in disk-backed store")
+    check(!store.contains("orphan.fields"), "unreferenced file recorded in disk-backed store")
     // Failed/deferred and foreign entries survive repeated drains.
     for _ in 0..<2 {
         let (again, _, _) = try drain()
         check(again, "deferred backlog must survive repeated drains")
     }
     // Orphan cleanup only after a complete scan.
-    AppGroupPaths.cleanupStaleStagedFields(containerURL: root, referencedFileNames: collected)
+    AppGroupPaths.cleanupStaleStagedFields(containerURL: root, referenceStore: store)
+    store.remove()
     check(FileManager.default.fileExists(atPath: referenced.path), "referenced staged file deleted")
     check(!FileManager.default.fileExists(atPath: orphan.path), "old orphan staged file kept")
     check(FileManager.default.fileExists(atPath: recent.path), "recent staged file deleted")
@@ -317,13 +319,92 @@ print("full replay sequence ok")
         self.assertIn("entry.stagedFile?.fileName", engine)
         self.assertIn("onStagedFile:", engine)
         self.assertIn("onIncompleteScan:", engine)
+        # References go to a disk-backed store, never an in-memory Set.
+        self.assertNotIn("var referencedFileNames: Set<String>", engine)
+        self.assertNotIn("referencedFileNames.insert", engine)
+        self.assertIn("StagedReferenceStore", engine)
+        self.assertIn(".record(", engine)
         # Cleanup runs only when the reference scan completed; a failed
         # stream (catch) must not reach it.
-        self.assertIn("if referenceScanComplete {", engine)
-        self.assertIn("referencedFileNames: referencedFileNames", engine)
+        self.assertIn("if referenceScanComplete", engine)
+        self.assertIn("referenceStore: referenceStore", engine)
         queue = (ROOT / "Sources/Shared/OutboxQueue.swift").read_text()
         self.assertIn("onStagedFile?(stagedFile.fileName)", queue)
         self.assertIn("onIncompleteScan?()", queue)
+        paths = (ROOT / "Sources/Shared/AppGroupPaths.swift").read_text()
+        cleanup = paths[paths.index("public static func cleanupStaleStagedFields("):]
+        cleanup = cleanup[:cleanup.index("\n    /// Resolve a staged reference")]
+        # Cleanup must enumerate the staging directory incrementally and
+        # consult the disk-backed store, never materialize the full listing
+        # or a full in-memory reference set.
+        self.assertIn("FileManager.default.enumerator(", cleanup)
+        self.assertIn("enumerator.nextObject()", cleanup)
+        self.assertNotIn("contentsOfDirectory", cleanup)
+        self.assertNotIn("Set<String>", cleanup)
+        self.assertIn("referenceStore.contains(", cleanup)
+        self.assertIn("public final class StagedReferenceStore", paths)
+        self.assertIn("public func contains(_ fileName: String) -> Bool", paths)
+        self.assertIn("public func record(_ fileName: String) -> Bool", paths)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "requires macOS Swift")
+    def test_staged_cleanup_constant_memory(self):
+        """Thousands of staged files: cleanup must not materialize the full
+        directory listing or a full in-memory reference set."""
+        with tempfile.TemporaryDirectory() as temp:
+            main = Path(temp) / "main.swift"
+            main.write_text(r'''
+import Foundation
+public let appGroupIdentifier = "group.invalid.test"
+func check(_ condition: Bool, _ message: String) {
+    if !condition {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+}
+func peak() -> Int {
+    var usage = rusage()
+    check(getrusage(RUSAGE_SELF, &usage) == 0, "getrusage failed")
+    return Int(usage.ru_maxrss)
+}
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
+let staged = AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root)!
+let count = 3000
+let store = try! StagedReferenceStore(containerURL: root)
+for i in 0..<count {
+    let url = staged.appendingPathComponent("referenced-\(i).fields")
+    try! Data("x".utf8).write(to: url)
+    try! FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)], ofItemAtPath: url.path)
+    check(store.record("referenced-\(i).fields"), "record failed for referenced-\(i)")
+    let orphan = staged.appendingPathComponent("orphan-\(i).fields")
+    try! Data("x".utf8).write(to: orphan)
+    try! FileManager.default.setAttributes(
+        [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)], ofItemAtPath: orphan.path)
+}
+let recent = staged.appendingPathComponent("recent.fields")
+try! Data("x".utf8).write(to: recent)
+let before = peak()
+AppGroupPaths.cleanupStaleStagedFields(containerURL: root, referenceStore: store)
+store.remove()
+let delta = peak() - before
+print("cleanup peak growth in bytes:", delta)
+check(delta < 8 * 1024 * 1024, "cleanup peak grew by \(delta) bytes")
+for i in 0..<count {
+    check(FileManager.default.fileExists(atPath: staged.appendingPathComponent("referenced-\(i).fields").path),
+          "referenced file \(i) deleted")
+    check(!FileManager.default.fileExists(atPath: staged.appendingPathComponent("orphan-\(i).fields").path),
+          "old orphan file \(i) kept")
+}
+check(FileManager.default.fileExists(atPath: recent.path), "recent file deleted")
+print("constant-memory cleanup ok")
+''')
+            binary = Path(temp) / "probe"
+            subprocess.run(["swiftc", "-O", ROOT / "Sources/Shared/AppGroupPaths.swift",
+                            main, "-o", binary], check=True)
+            result = subprocess.run([binary, Path(temp) / "root"],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            print(result.stdout)
 
     def test_live_dispatch_uses_bounded_file_fields(self):
         dispatcher = (ROOT / "Sources/RNSHost/NodeCommandDispatcher.swift").read_text()
