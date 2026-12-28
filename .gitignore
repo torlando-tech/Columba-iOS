@@ -46,3 +46,7 @@ wheels-iphonesimulator/
 # Python build artifacts
 __pycache__/
 *.pyc
+
+# Swift concurrency warning gate
+swift-concurrency-warnings.log
+DerivedData-SwiftConcurrency/

@@ -16,6 +16,13 @@ SWIFT ?= swift
 SWIFTC ?= swiftc
 XCODEBUILD ?= xcodebuild
 IOS_DESTINATION ?= platform=iOS Simulator
+SWIFT_CONCURRENCY_BASELINE ?= support/lint-baselines/swift-concurrency.json
+SWIFT_CONCURRENCY_LOG ?= swift-concurrency-warnings.log
+SWIFT_CONCURRENCY_DERIVED_DATA ?= DerivedData-SwiftConcurrency
+SWIFT_CONCURRENCY_XCODE_ARGS ?=
+SWIFT_CONCURRENCY_CLEAN ?= 0
+SWIFT_CONCURRENCY_ACTION ?= check
+SWIFT_CONCURRENCY_FAIL_STALE ?= 0
 SIDEBAND_SRC ?= $(HOME)/repos/Sideband
 
 # The Linux SwiftLint binary may not have a loadable SourceKit. Keep the
@@ -129,5 +136,50 @@ test-interop:
 	@lxmd --status >/dev/null 2>&1 || { echo "error: lxmd is not running with the required transport status; see Tests/interop/README.md" >&2; exit 1; }
 	@xcrun simctl list devices booted | grep -q Booted || { echo "error: boot an iOS simulator and install the Debug app before test-interop" >&2; exit 1; }
 	@$(PYTHON) -m pytest -v -c Tests/interop/pytest.ini `$(DISCOVERY) paths --lane interop --runner pytest`
+
+.PHONY: swift-concurrency swift-concurrency-check swift-concurrency-capture
+
+# Compare a saved log without invoking Xcode. This is the inexpensive local
+# check; CI uses swift-concurrency so the build and gate cannot drift apart.
+swift-concurrency-check:
+	@stale_flag=""; \
+	if [ "$(SWIFT_CONCURRENCY_FAIL_STALE)" = "1" ]; then stale_flag="--fail-stale"; fi; \
+	$(PYTHON) support/swift_concurrency_warnings.py check \
+	  --log "$(SWIFT_CONCURRENCY_LOG)" \
+	  --baseline "$(SWIFT_CONCURRENCY_BASELINE)" $$stale_flag
+
+# A hosted CI checkout has fresh DerivedData and therefore emits the complete
+# warning inventory. Local incremental builds can reuse swift-concurrency-check
+# with a saved log; set SWIFT_CONCURRENCY_CLEAN=1 only for an explicit fresh
+# inventory. Stale entries are allowed by default for Xcode-version subsets and
+# progressive fixes; set SWIFT_CONCURRENCY_FAIL_STALE=1 for an exact inventory.
+# The optional Xcode arguments carry the same signing overrides as the shipping
+# build.
+swift-concurrency:
+	@test "$$(uname -s)" = Darwin || { echo "error: swift-concurrency requires macOS and xcodebuild" >&2; exit 1; }
+	@command -v "$(XCODEBUILD)" >/dev/null 2>&1 || { echo "error: xcodebuild is required (set XCODEBUILD)" >&2; exit 1; }
+	@log="$(SWIFT_CONCURRENCY_LOG)"; derived="$(SWIFT_CONCURRENCY_DERIVED_DATA)"; \
+	mkdir -p "$$(dirname "$$log")"; \
+	if [ "$(SWIFT_CONCURRENCY_CLEAN)" = "1" ]; then \
+	  $(XCODEBUILD) clean -project Columba.xcodeproj -scheme Columba \
+	    -derivedDataPath "$$derived" || exit $$?; \
+	fi; \
+	$(XCODEBUILD) build -project Columba.xcodeproj -scheme Columba \
+	  -configuration Debug -sdk iphonesimulator -destination "$(IOS_DESTINATION)" \
+	  -derivedDataPath "$$derived" $(SWIFT_CONCURRENCY_XCODE_ARGS) > "$$log" 2>&1; \
+	build_status=$$?; cat "$$log"; \
+	if [ $$build_status -ne 0 ]; then exit $$build_status; fi; \
+	if [ "$(SWIFT_CONCURRENCY_ACTION)" = "capture" ]; then \
+	  $(PYTHON) support/swift_concurrency_warnings.py capture \
+	    --log "$$log" --output "$(SWIFT_CONCURRENCY_BASELINE)"; \
+	else \
+	  stale_flag=""; \
+	  if [ "$(SWIFT_CONCURRENCY_FAIL_STALE)" = "1" ]; then stale_flag="--fail-stale"; fi; \
+	  $(PYTHON) support/swift_concurrency_warnings.py check \
+	    --log "$$log" --baseline "$(SWIFT_CONCURRENCY_BASELINE)" $$stale_flag; \
+	fi
+
+swift-concurrency-capture: SWIFT_CONCURRENCY_ACTION = capture
+swift-concurrency-capture: swift-concurrency
 
 verify: check lint test-python test-swift test-memory test-contracts test-ios
