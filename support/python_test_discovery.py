@@ -3,9 +3,10 @@
 
 The workflow selects tests from REGISTRY instead of maintaining another list of
 module names.  Every discovered test module must have exactly one lane and
-runner.  The two existing test roots are intentional: Tests/ contains the
-static and SwiftPM suites, while tests/ contains the standalone bridge tests.
-Consolidating them is not required for unambiguous CI discovery.
+runner.  Top-level Python suites live under Tests/.  A regular package marker
+keeps imports anchored to this checkout on case-insensitive filesystems, even
+when an installed distribution provides a lowercase test package.  The engine
+package has a separate package-local suite.
 """
 from __future__ import annotations
 
@@ -89,7 +90,7 @@ REGISTRY = {
     "Tests/static/test_unified_hosting.py": ("static", "unittest"),
     "Tests/static/test_voice_messages.py": ("static", "unittest"),
     "Tests/static/test_wheel_cache_freshness.py": ("static", "unittest"),
-    "tests/test_rns_bridge_discovery.py": ("static", "unittest"),
+    "Tests/static/test_rns_bridge_discovery.py": ("static", "unittest"),
     "engine/columba_node/tests/test_canonical.py": ("startup-memory", "unittest"),
     "engine/columba_node/tests/test_control.py": ("startup-memory", "unittest"),
     "engine/columba_node/tests/test_engine.py": ("startup-memory", "unittest"),

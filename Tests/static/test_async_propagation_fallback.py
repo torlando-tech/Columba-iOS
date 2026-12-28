@@ -2,6 +2,7 @@ import ast
 import copy
 import inspect
 import json
+import subprocess
 import threading
 import time
 import types
@@ -12,6 +13,25 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "app" / "rns_bridge.py"
+
+
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
 
 
 class FakeHash:
@@ -577,7 +597,12 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
         self.assertIn(") async throws -> Bool", message_repository)
         self.assertIn("let rowUpdated = try await repository.updateMessageState", messaging_view_model)
         self.assertIn("if rowUpdated, pendingDeliveryProofs[hashHex] == proof", messaging_view_model)
-        self.assertIn("Tests.static.test_async_propagation_fallback", ci_workflow)
+        self.assertIn("Tests.static.test_async_propagation_fallback", static_unittest_modules())
+        self.assertRegex(
+            ci_workflow,
+            r"python3 -B -m unittest -v \\\s*"
+            r"\$\(python3 support/python_test_discovery\.py modules --lane static --runner unittest\)",
+        )
 
     def test_default_delivery_method_controls_wire_request(self):
         view_model = (
