@@ -95,6 +95,14 @@ public final class OutboxQueue: @unchecked Sendable {
     ///     (`"outbox"`). Each name gets its own backing file + its own `.lock` file.
     /// - Throws: `sharedStorageUnavailable` when the App Group container cannot be resolved.
     public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) throws {
+        #if DEBUG
+        if let testDirectory = AppGroupPaths.startupMemoryTestDirectory,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
+            == AppGroupPaths.containerURL() {
+            self.fileURL = testDirectory.appendingPathComponent(name)
+            return
+        }
+        #endif
         guard let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) else {
