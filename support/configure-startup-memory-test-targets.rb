@@ -64,25 +64,76 @@ module StartupMemoryTargetConfiguration
     target.build_configuration_list = list
 
     source.build_phases.each { |phase| target.build_phases << clone_phase(project, phase) }
-    source.package_product_dependencies.each { |dependency| target.package_product_dependencies << dependency }
+    source.package_product_dependencies.each do |dependency|
+      copy = project.new(dependency.class)
+      copy_simple(dependency, copy)
+      copy.package = dependency.package if dependency.respond_to?(:package)
+      target.package_product_dependencies << copy
+    end
     target
   end
 
+  def same_file?(source_file, target_file)
+    (source_file.file_ref && source_file.file_ref == target_file.file_ref) ||
+      (source_file.product_ref && source_file.product_ref == target_file.product_ref)
+  end
+
   def sync_source_phase(project, source_phase, target_phase)
-    desired_refs = source_phase.files_references
+    desired_files = source_phase.files.to_a
     target_phase.files.to_a.each do |file|
-      target_phase.remove_build_file(file) unless desired_refs.include?(file.file_ref)
+      target_phase.remove_build_file(file) unless desired_files.any? { |source_file| same_file?(source_file, file) }
     end
-    source_phase.files.each do |file|
-      existing = target_phase.build_file(file.file_ref)
+    desired_files.each do |file|
+      existing = target_phase.build_file(file.file_ref) if file.file_ref
+      existing ||= target_phase.build_file(file.product_ref) if file.product_ref
       if existing
         copy_simple(file, existing)
+        existing.file_ref = file.file_ref if file.file_ref
+        existing.product_ref = file.product_ref if file.product_ref
         next
       end
       build_file = project.new(PBXBuildFile)
       copy_simple(file, build_file)
-      build_file.file_ref = file.file_ref
+      build_file.file_ref = file.file_ref if file.file_ref
+      build_file.product_ref = file.product_ref if file.product_ref
       target_phase.files << build_file
+    end
+  end
+
+  def sync_build_phases(project, source, target)
+    source.build_phases.each do |source_phase|
+      target_phase = target.build_phases.find do |phase|
+        phase.isa == source_phase.isa && phase.name == source_phase.name
+      end
+      unless target_phase
+        target_phase = clone_phase(project, source_phase)
+        target.build_phases << target_phase
+      end
+      copy_simple(source_phase, target_phase)
+      if source_phase.respond_to?(:files) && target_phase.respond_to?(:files)
+        sync_source_phase(project, source_phase, target_phase)
+      end
+    end
+  end
+
+  def sync_package_product_dependencies(project, source, target)
+    desired = source.package_product_dependencies.to_a
+    target.package_product_dependencies.to_a.each do |dependency|
+      matches = desired.any? do |source_dependency|
+        source_dependency.productName == dependency.productName && source_dependency.package == dependency.package
+      end
+      target.package_product_dependencies.delete(dependency) unless matches
+    end
+    desired.each do |dependency|
+      existing = target.package_product_dependencies.find do |candidate|
+        candidate.productName == dependency.productName && candidate.package == dependency.package
+      end
+      unless existing
+        existing = project.new(dependency.class)
+        target.package_product_dependencies << existing
+      end
+      copy_simple(dependency, existing)
+      existing.package = dependency.package if dependency.respond_to?(:package)
     end
   end
 
@@ -108,9 +159,8 @@ module StartupMemoryTargetConfiguration
     config.build_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = (conditions + [CONDITION]).join(' ')
     target.build_configuration_list.default_configuration_name = 'Debug'
 
-    if target.source_build_phase && source.source_build_phase
-      sync_source_phase(project, source.source_build_phase, target.source_build_phase)
-    end
+    sync_build_phases(project, source, target)
+    sync_package_product_dependencies(project, source, target)
   end
 
   def retarget_embed(test_app, production_ne, test_ne)

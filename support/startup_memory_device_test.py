@@ -107,9 +107,16 @@ def launch_command(
     return command
 
 
-def parse_active_hard_mb(text: str) -> int | None:
-    match = re.search(r"ActiveHard\s+(\d+)\s*MB", text, re.IGNORECASE)
-    return int(match.group(1)) if match else None
+def parse_active_hard_mb(text: str, pid: int | None = None) -> int | None:
+    for line in text.splitlines():
+        if pid is not None and not re.search(
+            rf"(?:\bpid\s*=\s*|\bpid\s+|\[){pid}(?!\d)", line, re.IGNORECASE
+        ):
+            continue
+        match = re.search(r"ActiveHard\s+(\d+)\s*MB", line, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+    return None
 
 
 def summarize_trace(records: list[dict[str, int]], active_hard_mb: int | None = None) -> dict[str, Any]:
@@ -124,10 +131,11 @@ def summarize_trace(records: list[dict[str, int]], active_hard_mb: int | None = 
             return
         peak = max(max(record["footprint"], record["lifetime_peak"]) for record in current)
         positive_limits = [record["limit_remaining"] for record in current if record["limit_remaining"] > 0]
-        if positive_limits:
+        if active_hard_mb is not None:
+            ceiling_headroom = max(0, active_hard_mb * 1024 * 1024 - peak)
+            headroom = min(positive_limits + [ceiling_headroom]) if positive_limits else ceiling_headroom
+        elif positive_limits:
             headroom = min(positive_limits)
-        elif active_hard_mb is not None:
-            headroom = max(0, active_hard_mb * 1024 * 1024 - peak)
         else:
             headroom = None
         generations.append({
@@ -293,6 +301,7 @@ class DeviceCtl:
             ("appDataContainer", self.target.bundle_id, "Documents/diag.log", "diag.log"),
         )
         attempt = 0
+        wait_id = uuid.uuid4().hex
         while time.monotonic() < deadline:
             # A failed copy may leave a partial destination. Always advance
             # the path, including on the `continue` below, so devicectl never
@@ -302,7 +311,7 @@ class DeviceCtl:
             for domain, identifier, source, name in sources:
                 # devicectl refuses to overwrite an existing destination. A
                 # fresh path prevents an old log from being polled forever.
-                destination = temporary / f"{name}.{attempt}"
+                destination = temporary / f"{wait_id}-{name}.{attempt}"
                 try:
                     self.copy_from(source, destination, domain_type=domain, identifier=identifier)
                 except RuntimeError:
@@ -335,7 +344,19 @@ class DeviceCtl:
                     if "memorystatus" in line.lower() or "jetsamevent" in line.lower()
                 ]
                 text = "\n".join(lines)
-            except (OSError, subprocess.TimeoutExpired) as error:
+            except subprocess.TimeoutExpired as error:
+                captured = []
+                for output in (error.stdout, error.stderr):
+                    if isinstance(output, bytes):
+                        captured.append(output.decode("utf-8", errors="replace"))
+                    elif output:
+                        captured.append(output)
+                lines = [
+                    line for line in "\n".join(captured).splitlines()
+                    if "memorystatus" in line.lower() or "jetsamevent" in line.lower()
+                ]
+                text = "\n".join(lines) or f"idevicesyslog unavailable: {error}"
+            except OSError as error:
                 text = f"idevicesyslog unavailable: {error}"
         destination.write_text(text + ("\n" if text else ""), encoding="utf-8")
         return text
@@ -660,7 +681,7 @@ def run_scenario(
             records = [record for record in ring_records if record["pid"] == scenario_ne_pid]
             if not records:
                 raise RuntimeError(f"no trace records for scenario NE PID {scenario_ne_pid}")
-            active_hard = parse_active_hard_mb(kernel)
+            active_hard = parse_active_hard_mb(kernel, pid=scenario_ne_pid)
             summary = summarize_trace(records, active_hard_mb=active_hard)
             summary["ring_record_count"] = len(ring_records)
             summary["scenario_ne_pid"] = scenario_ne_pid
@@ -681,6 +702,15 @@ def run_scenario(
             (output / "result.json").write_text(
                 json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+            failures = []
+            if not summary["headroom_gate_pass"]:
+                failures.append("memory headroom gate failed or has no measurements")
+            if not summary["clean_stop"]:
+                failures.append("scenario NE did not stop cleanly")
+            if scenario in ("271", "all") and summary["app_memory"].get("samples", 0) == 0:
+                failures.append("app memory probe produced no samples")
+            if failures:
+                raise RuntimeError("; ".join(failures))
             return summary
         finally:
             if marker_written:
