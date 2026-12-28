@@ -304,7 +304,6 @@ def main(argv: list[str] | None = None) -> int:
             ], timeout=60)
             if args.launch_delay:
                 time.sleep(args.launch_delay)
-            ring_path = Path(directory) / "ne-memory.bin"
             baseline_path = Path(directory) / "ne-memory-before.bin"
             at_finish_path = Path(directory) / "ne-memory-at-finish.bin"
             # Capture the existing generation before traffic. An already-running
@@ -335,7 +334,10 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(args.settle_seconds)
             previous_sample = max(baseline["latest_wall_ms"], at_finish["latest_wall_ms"])
             deadline = time.monotonic() + POST_TRAFFIC_SAMPLE_GRACE_SECONDS
+            poll_attempt = 0
             while True:
+                ring_path = Path(directory) / f"ne-memory-poll-{poll_attempt}.bin"
+                poll_attempt += 1
                 _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", ring_path)
                 ring = decode_ring(ring_path.read_bytes())
                 if ring["latest_wall_ms"] > previous_sample:
