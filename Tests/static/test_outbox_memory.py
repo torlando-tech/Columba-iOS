@@ -171,7 +171,7 @@ let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let current = "aa"
 let foreign = "bb"
 let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
-let staged = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root)!
+let staged = AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root)!
 func oldFile(_ name: String) -> URL {
     let url = staged.appendingPathComponent(name)
     try! Data("x".utf8).write(to: url)
@@ -259,7 +259,7 @@ do {
 // Queue read failure during cleanup: a directory at the queue path makes
 // the stream throw, so cleanup must not run and nothing is deleted.
 let root2 = URL(fileURLWithPath: CommandLine.arguments[2])
-let staged2 = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root2)!
+let staged2 = AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root2)!
 let orphan2 = staged2.appendingPathComponent("orphan2.fields")
 try! Data("x".utf8).write(to: orphan2)
 try! FileManager.default.setAttributes(
