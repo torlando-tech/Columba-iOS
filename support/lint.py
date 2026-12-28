@@ -10,6 +10,7 @@ findings; normal lint runs fail for new findings and stale baseline entries.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ except ImportError:  # Direct execution: python3 support/lint.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / "support" / "lint-baselines"
-PYTHON_PATHS = ("app", "engine", "Tests/static", "support")
+PYTHON_PATHS = ("app", "engine", "Tests", "support")
 SHELL_DIRECTORIES = ("support", "ci_scripts")
 BASELINE_KEYS = ("file", "rule", "expression", "occurrence")
 
@@ -62,6 +63,38 @@ def finding_expression(finding, root):
         raise ValueError(f"{finding['file']}:{line}: finding location is outside the file")
     expression = normalized_expression(lines[line - 1])
     return expression or normalized_expression(finding["message"])
+
+
+def actionlint_expression(item, root):
+    """Identify the command and ShellCheck code behind an Actionlint finding."""
+    message = normalized_expression(item["message"])
+    match = re.search(r"\bSC(?P<code>\d+):\w+:(?P<line>\d+):\d+:", message)
+    if not match:
+        return message
+
+    path = Path(item.get("filepath") or item.get("file") or "")
+    if not path.is_absolute():
+        path = root / path
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return message
+
+    run_line = int(item["line"])
+    if not 1 <= run_line <= len(lines):
+        return message
+    if not re.search(r"\brun:\s*\|[+-]?\s*(?:#.*)?$", lines[run_line - 1]):
+        return message
+
+    # Actionlint reports the run: position and a line within the script. For
+    # literal blocks, the first script line immediately follows the header.
+    source_line = run_line + int(match.group("line"))
+    if source_line > len(lines):
+        return message
+    expression = normalized_expression(lines[source_line - 1])
+    if not expression:
+        return message
+    return f"{expression} [SC{match.group('code')}]"
 
 
 def fingerprint_findings(findings, root=ROOT):
@@ -187,16 +220,18 @@ def actionlint_findings(actionlint, shellcheck):
             *workflows,
         ]
     )
-    return [
-        make_finding(
+    findings = []
+    for item in raw:
+        finding = make_finding(
             item.get("filepath") or item.get("file"),
             item["line"],
             item["column"],
             item.get("kind") or "unknown",
             item["message"],
         )
-        for item in raw
-    ]
+        finding["expression"] = actionlint_expression(item, ROOT)
+        findings.append(finding)
+    return findings
 
 
 def parse_args():

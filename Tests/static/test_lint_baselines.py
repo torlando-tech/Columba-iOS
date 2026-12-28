@@ -69,6 +69,36 @@ class LintBaselineTests(unittest.TestCase):
         self.assertEqual([row["occurrence"] for row in rows], [1, 2])
         self.assertEqual(len({lint.finding_key(row) for row in rows}), 2)
 
+    def test_actionlint_expression_uses_command_and_shellcheck_code(self):
+        workflow = self.root / ".github/workflows/tests.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text(
+            "jobs:\n  test:\n    steps:\n      - run: |\n"
+            "          set -e\n          echo old\n",
+            encoding="utf-8",
+        )
+        finding = {
+            "filepath": ".github/workflows/tests.yml",
+            "line": 4,
+            "column": 9,
+            "kind": "shellcheck",
+            "message": "shellcheck reported issue in this script: SC2012:info:2:9: Use find instead of ls",
+        }
+
+        before = lint.actionlint_expression(finding, self.root)
+        self.assertIn("echo old [SC2012]", before)
+
+        finding["message"] = finding["message"].replace("SC2012", "SC2086")
+        self.assertNotEqual(before, lint.actionlint_expression(finding, self.root))
+
+        finding["message"] = finding["message"].replace("SC2086", "SC2012")
+        workflow.write_text(
+            "jobs:\n  test:\n    steps:\n      - run: |\n"
+            "          set -e\n          echo new\n",
+            encoding="utf-8",
+        )
+        self.assertNotEqual(before, lint.actionlint_expression(finding, self.root))
+
 
 if __name__ == "__main__":
     unittest.main()
