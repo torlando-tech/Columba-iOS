@@ -201,9 +201,9 @@ final class OutboxReplayDedupTests: XCTestCase {
             [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
             ofItemAtPath: orphan.path)
         let url = root.appendingPathComponent("outbox")
-        // A frame header claiming 100 bytes with only one byte present makes
-        // the stream throw instead of returning a partial reference set.
-        try Data([0, 0, 0, 100, 123]).write(to: url)
+        // A directory at the queue path makes opening the stream throw
+        // instead of returning a partial reference set.
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         let queue = OutboxQueue(fileURL: url)
         var cleaned = false
         do {
