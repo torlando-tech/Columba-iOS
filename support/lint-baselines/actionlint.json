@@ -2,25 +2,25 @@
   {
     "file": ".github/workflows/tests.yml",
     "rule": "shellcheck",
-    "expression": "run: |",
+    "expression": "XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1) [SC2012]",
     "occurrence": 1
   },
   {
     "file": ".github/workflows/tests.yml",
     "rule": "shellcheck",
-    "expression": "run: |",
+    "expression": "XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1) [SC2012]",
     "occurrence": 2
   },
   {
     "file": ".github/workflows/tests.yml",
     "rule": "shellcheck",
-    "expression": "run: |",
+    "expression": "XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1) [SC2012]",
     "occurrence": 3
   },
   {
     "file": ".github/workflows/tests.yml",
     "rule": "shellcheck",
-    "expression": "run: |",
+    "expression": "XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1) [SC2012]",
     "occurrence": 4
   }
 ]

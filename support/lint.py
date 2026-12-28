@@ -9,9 +9,12 @@ findings; normal lint runs fail for new findings and stale baseline entries.
 """
 
 import argparse
+import io
 import json
+import re
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
 
 try:
@@ -21,7 +24,7 @@ except ImportError:  # Direct execution: python3 support/lint.py
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / "support" / "lint-baselines"
-PYTHON_PATHS = ("app", "engine", "Tests/static", "support")
+PYTHON_PATHS = ("app", "engine", "Tests", "support")
 SHELL_DIRECTORIES = ("support", "ci_scripts")
 BASELINE_KEYS = ("file", "rule", "expression", "occurrence")
 
@@ -50,21 +53,116 @@ def normalized_expression(value):
     return " ".join(str(value).split())
 
 
-def finding_expression(finding, root):
+def python_logical_expression(source, line, column):
+    """Return the complete logical Python statement containing a finding."""
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        logical_lines = []
+        start = None
+        end = None
+        for token in tokens:
+            if token.type == tokenize.COMMENT:
+                if start is not None:
+                    end = token.end
+                continue
+            if token.type in {
+                tokenize.ENCODING,
+                tokenize.ENDMARKER,
+                tokenize.INDENT,
+                tokenize.DEDENT,
+                tokenize.NL,
+            }:
+                continue
+            if token.type == tokenize.NEWLINE:
+                if start is not None:
+                    logical_lines.append((start, end))
+                    start = end = None
+                continue
+            if start is None:
+                start = token.start
+            end = token.end
+        if start is not None:
+            logical_lines.append((start, end))
+    except (SyntaxError, tokenize.TokenError):
+        return None
+
+    candidates = [
+        (start, end)
+        for start, end in logical_lines
+        if start[0] <= line <= end[0]
+    ]
+    if not candidates:
+        return None
+    start, end = min(
+        candidates,
+        key=lambda item: (
+            item[1][0] - item[0][0],
+            abs(item[0][1] - (column - 1)),
+        ),
+    )
+    lines = source.splitlines()
+    if start[0] == end[0]:
+        return lines[start[0] - 1][start[1]:end[1]]
+    parts = [lines[start[0] - 1][start[1]:]]
+    parts.extend(lines[start[0]:end[0] - 1])
+    parts.append(lines[end[0] - 1][:end[1]])
+    return "\n".join(parts)
+
+
+def finding_expression(finding, root, logical_python=False):
     if finding.get("expression"):
         return normalized_expression(finding["expression"])
     path = Path(finding["file"])
     if not path.is_absolute():
         path = root / path
-    lines = path.read_text(encoding="utf-8").splitlines()
+    source = path.read_text(encoding="utf-8")
+    lines = source.splitlines()
     line = int(finding["line"])
     if not 1 <= line <= len(lines):
         raise ValueError(f"{finding['file']}:{line}: finding location is outside the file")
+    if logical_python and path.suffix == ".py":
+        expression = python_logical_expression(
+            source, line, int(finding.get("column", 1))
+        )
+        if expression:
+            return normalized_expression(expression)
     expression = normalized_expression(lines[line - 1])
     return expression or normalized_expression(finding["message"])
 
 
-def fingerprint_findings(findings, root=ROOT):
+def actionlint_expression(item, root):
+    """Identify the command and ShellCheck code behind an Actionlint finding."""
+    message = normalized_expression(item["message"])
+    match = re.search(r"\bSC(?P<code>\d+):\w+:(?P<line>\d+):\d+:", message)
+    if not match:
+        return message
+
+    path = Path(item.get("filepath") or item.get("file") or "")
+    if not path.is_absolute():
+        path = root / path
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return message
+
+    run_line = int(item["line"])
+    if not 1 <= run_line <= len(lines):
+        return message
+    if not re.search(r"\brun:\s*\|[+-]?\s*(?:#.*)?$", lines[run_line - 1]):
+        return message
+
+    # Actionlint reports the run: position and a line within the script. For
+    # literal blocks, the first script line immediately follows the header.
+    source_line = run_line + int(match.group("line"))
+    if source_line > len(lines):
+        return message
+    expression = normalized_expression(lines[source_line - 1])
+    if not expression:
+        return message
+    return f"{expression} [SC{match.group('code')}]"
+
+
+def fingerprint_findings(findings, root=ROOT, logical_python=False):
     ordered = sorted(
         findings,
         key=lambda item: (
@@ -74,7 +172,7 @@ def fingerprint_findings(findings, root=ROOT):
     occurrences = {}
     result = []
     for finding in ordered:
-        expression = finding_expression(finding, root)
+        expression = finding_expression(finding, root, logical_python=logical_python)
         base = (finding["file"], finding["rule"], expression)
         occurrence = occurrences.get(base, 0) + 1
         occurrences[base] = occurrence
@@ -214,16 +312,18 @@ def actionlint_findings(actionlint, shellcheck):
             *workflows,
         ]
     )
-    return [
-        make_finding(
+    findings = []
+    for item in raw:
+        finding = make_finding(
             item.get("filepath") or item.get("file"),
             item["line"],
             item["column"],
             item.get("kind") or "unknown",
             item["message"],
         )
-        for item in raw
-    ]
+        finding["expression"] = actionlint_expression(item, ROOT)
+        findings.append(finding)
+    return findings
 
 
 def parse_args():
@@ -255,8 +355,13 @@ def main():
                 "shellcheck": shellcheck_findings(args.shellcheck),
                 "actionlint": actionlint_findings(args.actionlint, args.shellcheck),
             }
+        # Ruff points at the start of multiline expressions. Other tools keep
+        # physical-line identities, including Columba's inline noqa comments.
         current = {
-            tool: fingerprint_findings(findings) for tool, findings in current.items()
+            tool: fingerprint_findings(
+                findings, logical_python=(tool == "ruff")
+            )
+            for tool, findings in current.items()
         }
     except (KeyError, OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

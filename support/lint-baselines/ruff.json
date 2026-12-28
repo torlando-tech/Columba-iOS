@@ -38,7 +38,7 @@
   {
     "file": "Tests/static/test_ios_ble_driver_callbacks.py",
     "rule": "B010",
-    "expression": "setattr(",
+    "expression": "setattr( bridge, \"set_ble_callback\", lambda slot, callback: callbacks.__setitem__(slot, callback), )",
     "occurrence": 1
   },
   {
@@ -134,7 +134,7 @@
   {
     "file": "Tests/static/test_memory_attribution.py",
     "rule": "B023",
-    "expression": "self.ns.update(time=types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),",
+    "expression": "self.ns.update(time=types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep), threading=types.SimpleNamespace(Thread=Thread), _memory_attribution_lines=sample, _table_census=lambda: {\"pt\": 1}, _census_line=lambda _: \"[MEM] pt=1\", _diag_append=output, print=output)",
     "occurrence": 1
   },
   {
@@ -146,7 +146,7 @@
   {
     "file": "Tests/static/test_nomadnet_request_payload.py",
     "rule": "B010",
-    "expression": "setattr(",
+    "expression": "setattr( fake_vendor, \"umsgpack\", types.SimpleNamespace(packb=lambda _value: b\"prematurely-packed\"), )",
     "occurrence": 1
   },
   {
@@ -158,19 +158,19 @@
   {
     "file": "Tests/static/test_rns_memory_limits.py",
     "rule": "B905",
-    "expression": "objs = [cls() for cls, count in zip(types_, (80, 70, 60, 50, 40, 30, 20, 10))",
+    "expression": "objs = [cls() for cls, count in zip(types_, (80, 70, 60, 50, 40, 30, 20, 10)) for _ in range(count)]",
     "occurrence": 1
   },
   {
     "file": "Tests/static/test_tag_version_stamp.py",
     "rule": "E741",
-    "expression": "l.strip() for l in XCCONFIG.read_text().splitlines()",
+    "expression": "lines = [ l.strip() for l in XCCONFIG.read_text().splitlines() if l.strip().startswith(\"MARKETING_VERSION\") ]",
     "occurrence": 1
   },
   {
     "file": "Tests/static/test_tag_version_stamp.py",
     "rule": "E741",
-    "expression": "l.strip() for l in self.xcconfig.read_text().splitlines()",
+    "expression": "lines = [ l.strip() for l in self.xcconfig.read_text().splitlines() if l.strip().startswith(\"MARKETING_VERSION\") ]",
     "occurrence": 1
   },
   {
@@ -260,20 +260,20 @@
   {
     "file": "support/verify-flavor-artifact.py",
     "rule": "B904",
-    "expression": "raise VerificationError(",
+    "expression": "raise VerificationError( \"{} tool invocation failed: {}\".format(description, error) )",
     "occurrence": 1
   },
   {
     "file": "support/verify-flavor-artifact.py",
     "rule": "B904",
-    "expression": "raise VerificationError(",
-    "occurrence": 2
+    "expression": "raise VerificationError( \"{} contains a non-UTF-8 @rpath dependency\".format(label) )",
+    "occurrence": 1
   },
   {
     "file": "support/verify-flavor-artifact.py",
     "rule": "B904",
-    "expression": "raise VerificationError(",
-    "occurrence": 3
+    "expression": "raise VerificationError( \"codesign returned malformed entitlements for {}: {}\".format(label, error) )",
+    "occurrence": 1
   },
   {
     "file": "support/verify-flavor-artifact.py",
