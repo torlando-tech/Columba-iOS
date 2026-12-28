@@ -39,6 +39,7 @@ MB = 1024 * 1024
 MAGIC = 0x544D4243
 HEADER_SIZE = 64
 V2_RECORD_SIZE = 72
+POST_TRAFFIC_SAMPLE_GRACE_SECONDS = 6.0
 
 
 class DeviceError(RuntimeError):
@@ -143,6 +144,26 @@ def decode_ring(data: bytes) -> dict[str, Any]:
     }
 
 
+def validate_ring_sequence(
+    baseline: dict[str, Any], at_finish: dict[str, Any], final: dict[str, Any],
+) -> None:
+    """Require one unchanged NE generation and a sample after traffic completion.
+
+    ``at_finish`` is copied only after the driver's completion marker. A final
+    sample newer than both snapshots therefore proves sampling continued after
+    completion without comparing host and device clocks.
+    """
+    for ring in (at_finish, final):
+        if (ring["pid"] != baseline["pid"]
+                or ring["boot_wall_ms"] != baseline["boot_wall_ms"]):
+            raise DeviceError(
+                "NE process generation changed during traffic; no stress pass claimed"
+            )
+    previous_sample = max(baseline["latest_wall_ms"], at_finish["latest_wall_ms"])
+    if final["sample_count"] < 1 or final["latest_wall_ms"] <= previous_sample:
+        raise DeviceError("NE ring lacks a footprint sample written after traffic completion")
+
+
 def _last_numbers(lines: list[str], marker: str, fields: tuple[str, ...]) -> dict[str, int | float]:
     result: dict[str, int | float] = {}
     pattern = re.compile(r"(?:^|\s)(" + "|".join(fields) + r")=([0-9]+(?:\.[0-9]+)?)")
@@ -217,13 +238,19 @@ def main(argv: list[str] | None = None) -> int:
                 "COLUMBA_STRESS_SIZE": str(args.size),
                 "COLUMBA_STRESS_COMPLETION_MARKER": str(marker),
             })
-            launched_at_ms = int(time.time() * 1000)
             _run([
                 "xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
                 "--terminate-existing", args.bundle_id,
             ], timeout=60)
             if args.launch_delay:
                 time.sleep(args.launch_delay)
+            ring_path = Path(directory) / "ne-memory.bin"
+            baseline_path = Path(directory) / "ne-memory-before.bin"
+            at_finish_path = Path(directory) / "ne-memory-at-finish.bin"
+            # Capture the existing generation before traffic. An already-running
+            # tunnel is valid; a PID or boot change during the run is not.
+            _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", baseline_path)
+            baseline = decode_ring(baseline_path.read_bytes())
             _run(command, timeout=args.timeout, env=environment)
             try:
                 completion = json.loads(marker.read_text(encoding="utf-8"))
@@ -236,23 +263,27 @@ def main(argv: list[str] | None = None) -> int:
                     or completion.get("workload") != args.workload
                     or completion.get("size") != args.size):
                 raise DeviceError("traffic completion marker does not match the requested workload")
-            traffic_finished_ms = int(time.time() * 1000)
+            # This snapshot is taken after the completion marker. Requiring a
+            # later sample than both snapshots proves post-completion sampling
+            # without relying on host/device clock alignment. One live sample is
+            # sufficient; the boot marker is not counted as a footprint sample.
+            _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", at_finish_path)
+            at_finish = decode_ring(at_finish_path.read_bytes())
             if args.settle_seconds:
                 time.sleep(args.settle_seconds)
-            ring_path = Path(directory) / "ne-memory.bin"
+            previous_sample = max(baseline["latest_wall_ms"], at_finish["latest_wall_ms"])
+            deadline = time.monotonic() + POST_TRAFFIC_SAMPLE_GRACE_SECONDS
+            while True:
+                _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", ring_path)
+                ring = decode_ring(ring_path.read_bytes())
+                if ring["latest_wall_ms"] > previous_sample:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(1.0, remaining))
+            validate_ring_sequence(baseline, at_finish, ring)
             log_path = Path(directory) / "ext-diag.log"
-            _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", ring_path)
-            ring = decode_ring(ring_path.read_bytes())
-            # Do not validate an idle/stale ring: the current generation must
-            # have booted for this launch and sampled after the traffic driver.
-            # The tolerance only accommodates host/device clock skew; a missing
-            # fresh generation or sample is unverified, never a pass.
-            freshness_tolerance_ms = 60_000
-            if (ring["boot_wall_ms"] is None
-                    or ring["boot_wall_ms"] < launched_at_ms - freshness_tolerance_ms
-                    or ring["sample_count"] < 2
-                    or ring["latest_wall_ms"] < traffic_finished_ms - freshness_tolerance_ms):
-                raise DeviceError("NE ring lacks a fresh boot and post-traffic footprint sample")
             try:
                 _copy_from_device(args.device, args.app_group, "Library/ext-diag.log", log_path)
                 diagnostics = parse_numeric_diagnostics(
