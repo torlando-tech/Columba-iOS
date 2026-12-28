@@ -627,6 +627,43 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self.assertEqual(1, self._grdb_message_count(a))
         self.assertEqual(0, self._grdb_message_count(b))
 
+    def test_durable_record_retries_after_same_identity_restart(self):
+        # Same-process stop/start bumps _ingress_retry_generation while the
+        # identity and database stay the same. Durable records must still
+        # project; generation is a session counter, not durable provenance.
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        a = a_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+
+        msg = self._msg(content=b"restart-a")
+        msg.hash = b"\x55" * 32
+        msg.destination_hash = b"\xaa" * 32
+
+        def fail(message, **kwargs):
+            return False
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        ns["_write_inbound_to_grdb_impl"] = fail
+        self.assertFalse(ns["_write_inbound_to_grdb"](msg))
+        ns["_write_inbound_to_grdb_impl"] = real_impl
+
+        a_queue = a_dir / "ingress-retry.jsonl"
+        self.assertTrue(a_queue.is_file(), "artifact must be retained")
+        record = json.loads(a_queue.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(1, record["generation"])
+
+        # Restart: same identity and database, generation counter moved on.
+        ns["_ingress_retry_generation"] = 2
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual([], a_queue.read_text(encoding="utf-8").splitlines())
+
     def test_initial_write_large_wire_sidecar_uses_originating_identity(self):
         ns = self._build()
         root = self._dir()
