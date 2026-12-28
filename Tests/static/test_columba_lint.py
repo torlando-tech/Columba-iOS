@@ -79,6 +79,23 @@ class ColumbaLintTests(unittest.TestCase):
             [2],
         )
 
+    def test_sql_constant_and_grouped_queries_are_not_assumed_bounded(self):
+        source = (
+            "def constant_inbox():\n"
+            "    return conn.execute('SELECT 1').fetchall()\n"
+            "def constant_rows_inbox():\n"
+            "    return conn.execute('SELECT 1 FROM ne_inbox').fetchall()\n"
+            "def grouped_count_inbox():\n"
+            "    return conn.execute('SELECT COUNT(*) FROM ne_inbox GROUP BY kind').fetchall()\n"
+            "def count_inbox():\n"
+            "    return conn.execute('SELECT COUNT(*) FROM ne_inbox').fetchall()\n"
+        )
+        rows = LINT.analyze_python("app/rns_bridge.py", source, ne=True)
+        self.assertEqual(
+            [4, 6],
+            [row["line"] for row in rows if row["rule"] == "ne-unbounded-db-read"],
+        )
+
     def test_length_guarded_blob_read_is_not_unbounded(self):
         source = (
             "def drain_inbox():\n"
@@ -95,12 +112,66 @@ class ColumbaLintTests(unittest.TestCase):
             [7],
         )
 
+    def test_length_guard_checks_comparison_and_read_branch(self):
+        source = (
+            "def drain_inbox():\n"
+            "    with conn.blobopen('ne_inbox', 'payload', seq) as blob:\n"
+            "        if len(blob) > 128:\n"
+            "            return blob.read()\n"
+            "def drain_other_inbox():\n"
+            "    with conn.blobopen('ne_inbox', 'payload', seq) as blob:\n"
+            "        if len(blob) <= 128:\n"
+            "            return None\n"
+            "        else:\n"
+            "            return blob.read()\n"
+            "def drain_named_inbox():\n"
+            "    with conn.blobopen('ne_inbox', 'payload', seq) as blob:\n"
+            "        oversized = len(blob) > 128\n"
+            "        if oversized:\n"
+            "            return None\n"
+            "        else:\n"
+            "            return blob.read()\n"
+        )
+        rows = LINT.analyze_python("app/rns_bridge.py", source, ne=True)
+        self.assertEqual(
+            [4, 10],
+            [row["line"] for row in rows if row["rule"] == "ne-unbounded-db-read"],
+        )
+
+    def test_sql_cursor_assignments_are_scoped_and_ordered(self):
+        source = (
+            "def drain_inbox():\n"
+            "    cursor = conn.execute('SELECT seq FROM ne_inbox')\n"
+            "    return cursor.fetchall()\n"
+            "def bounded_inbox():\n"
+            "    cursor = conn.execute('SELECT seq FROM ne_inbox LIMIT 1')\n"
+            "    return cursor\n"
+        )
+        rows = LINT.analyze_python("app/rns_bridge.py", source, ne=True)
+        self.assertEqual(
+            [3],
+            [row["line"] for row in rows if row["rule"] == "ne-unbounded-db-read"],
+        )
+
+        later = (
+            "def later_inbox():\n"
+            "    result = cursor.fetchall()\n"
+            "    cursor = conn.execute('SELECT seq FROM ne_inbox')\n"
+            "    return result\n"
+        )
+        rows = LINT.analyze_python("app/rns_bridge.py", later, ne=True)
+        self.assertEqual(
+            [],
+            [row["line"] for row in rows if row["rule"] == "ne-unbounded-db-read"],
+        )
+
     def test_payload_hex_ignores_hashes_and_metadata(self):
         python = (
             "def f(message):\n"
             "    a = message.content.hex()\n"
             "    b = message_id.hex()\n"
             "    c = bytes(view).hex()\n"
+            "    d = getattr(message, 'signature', b'').hex()\n"
         )
         rows = LINT.analyze_python("app/rns_bridge.py", python)
         self.assertEqual(
@@ -197,6 +268,7 @@ P /* Sources */ = {
   isa = PBXSourcesBuildPhase;
   files = (B /* A.swift in Sources */,);
 };
+N /* Python.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 B /* A.swift in Sources */ = {isa = PBXBuildFile; fileRef = R /* A.swift */; };
 R /* A.swift */ = {isa = PBXFileReference; path = Sources/ColumbaApp/A.swift; };
 }

@@ -28,7 +28,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -312,8 +312,26 @@ def _unbounded_sql(sql: str) -> bool:
         return False
     if re.search(r"\bLIMIT\b", sql, re.IGNORECASE):
         return False
-    # Aggregate and existence queries return at most one row.
-    if re.search(r"\bSELECT\s+(?:COUNT\s*\(|1\b|EXISTS\s*\()", sql, re.IGNORECASE):
+    normalized = " ".join(sql.split())
+    if re.search(r"\bGROUP\s+BY\b", normalized, re.IGNORECASE) or re.search(
+        r"\bUNION\b", normalized, re.IGNORECASE
+    ):
+        return True
+    # Only a bare constant or an ungrouped aggregate/existence query is
+    # guaranteed to return one row. A constant with FROM can return many rows.
+    if re.fullmatch(
+        r"SELECT\s+1(?:\s+AS\s+[A-Za-z_]\w*)?\s*;?",
+        normalized,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.match(
+        r"SELECT\s+COUNT\s*\([^)]*\)(?:\s+AS\s+[A-Za-z_]\w*)?\s+FROM\b",
+        normalized,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.match(r"SELECT\s+EXISTS\s*\(", normalized, re.IGNORECASE):
         return False
     return True
 
@@ -346,6 +364,28 @@ def _python_function_names(
                 names[node] = current.name
                 break
     return names
+
+
+def _python_function_scope(
+    node: ast.AST, parents: dict[ast.AST, ast.AST]
+) -> ast.AST | None:
+    current = node
+    while current in parents:
+        current = parents[current]
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return current
+    return None
+
+
+def _prior_assignment(
+    assignments: list[tuple[int, int, Any]], node: ast.AST
+) -> Any | None:
+    """Return the latest assignment before an AST node, if one exists."""
+    position = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+    prior = [item for item in assignments if item[:2] < position]
+    if not prior:
+        return None
+    return max(prior, key=lambda item: item[:2])[2]
 
 
 def _normalized_name(name: str) -> str:
@@ -401,7 +441,12 @@ def _expression_has_payload(expression: ast.AST) -> bool:
     if isinstance(expression, ast.Call):
         if isinstance(expression.func, ast.Name) and expression.func.id == "len":
             return False
-        if isinstance(expression.func, ast.Attribute) and expression.func.attr == "getattr":
+        is_getattr = (
+            isinstance(expression.func, ast.Name) and expression.func.id == "getattr"
+        ) or (
+            isinstance(expression.func, ast.Attribute) and expression.func.attr == "getattr"
+        )
+        if is_getattr:
             if len(expression.args) >= 2 and isinstance(expression.args[1], ast.Constant):
                 key = expression.args[1].value
                 if isinstance(key, str):
@@ -455,8 +500,12 @@ def analyze_python(path: str, text: str, *, ne: bool = False) -> list[dict]:
     findings: list[dict] = []
     parents = _python_parents(tree)
     function_names = _python_function_names(tree, parents)
-    execute_variables: dict[str, str] = {}
-    size_checks: dict[str, str] = {}
+    execute_variables: dict[
+        tuple[int, str], list[tuple[int, int, str]]
+    ] = {}
+    size_checks: dict[
+        tuple[int, str], list[tuple[int, int, ast.Compare]]
+    ] = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             value = node.value
@@ -465,21 +514,25 @@ def analyze_python(path: str, text: str, *, ne: bool = False) -> list[dict]:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
                     if sql and isinstance(target, ast.Name):
-                        execute_variables[target.id] = sql
+                        scope_key = id(_python_function_scope(node, parents))
+                        execute_variables.setdefault(
+                            (scope_key, target.id), []
+                        ).append((node.lineno, node.col_offset, sql))
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Compare):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for comparison in [node.value.left, *node.value.comparators]:
-                if not (
-                    isinstance(comparison, ast.Call)
-                    and isinstance(comparison.func, ast.Name)
-                    and comparison.func.id == "len"
-                    and len(comparison.args) == 1
-                ):
-                    continue
-                receiver = ast.unparse(comparison.args[0])
+            if any(
+                isinstance(comparison, ast.Call)
+                and isinstance(comparison.func, ast.Name)
+                and comparison.func.id == "len"
+                and len(comparison.args) == 1
+                for comparison in [node.value.left, *node.value.comparators]
+            ):
+                scope_key = id(_python_function_scope(node, parents))
                 for target in targets:
                     if isinstance(target, ast.Name):
-                        size_checks[target.id] = receiver
+                        size_checks.setdefault(
+                            (scope_key, target.id), []
+                        ).append((node.lineno, node.col_offset, node.value))
 
     for node in ast.walk(tree):
         function_name = function_names.get(node, "")
@@ -499,7 +552,11 @@ def analyze_python(path: str, text: str, *, ne: bool = False) -> list[dict]:
                 if isinstance(node.func.value, ast.Call):
                     sql = _execute_sql(node.func.value)
                 elif isinstance(node.func.value, ast.Name):
-                    sql = execute_variables.get(node.func.value.id, "")
+                    scope_key = id(_python_function_scope(node, parents))
+                    assignments = execute_variables.get(
+                        (scope_key, node.func.value.id), []
+                    )
+                    sql = _prior_assignment(assignments, node) or ""
                 if _unbounded_sql(sql):
                     findings.append(_finding(path, text, _offset_for_node(text, node), "ne-unbounded-db-read", "NE database read has no LIMIT or bounded aggregate"))
             if is_ne_function and attribute in {"read", "read_bytes", "read_text"}:
@@ -526,28 +583,70 @@ def _offset_for_node(text: str, node: ast.AST) -> int:
     return sum(len(item) for item in lines[: line - 1]) + column
 
 
+def _length_guard(
+    expression: ast.AST,
+    receiver: str,
+    parents: dict[ast.AST, ast.AST],
+    size_checks: dict[tuple[int, str], list[tuple[int, int, ast.Compare]]],
+) -> tuple[bool, bool] | None:
+    """Return whether true/false branches guarantee a length upper bound."""
+    if isinstance(expression, ast.UnaryOp) and isinstance(expression.op, ast.Not):
+        guard = _length_guard(expression.operand, receiver, parents, size_checks)
+        return (guard[1], guard[0]) if guard is not None else None
+    if isinstance(expression, ast.Name):
+        scope_key = id(_python_function_scope(expression, parents))
+        assignments = size_checks.get((scope_key, expression.id), [])
+        comparison = _prior_assignment(assignments, expression)
+        if comparison is None:
+            return None
+        return _length_guard(comparison, receiver, parents, size_checks)
+    if not isinstance(expression, ast.Compare) or len(expression.ops) != 1:
+        return None
+    left = expression.left
+    if not (
+        isinstance(left, ast.Call)
+        and isinstance(left.func, ast.Name)
+        and left.func.id == "len"
+        and len(left.args) == 1
+        and ast.unparse(left.args[0]) == receiver
+    ):
+        return None
+    if isinstance(expression.ops[0], (ast.Lt, ast.LtE, ast.Eq)):
+        return (True, False)
+    if isinstance(expression.ops[0], (ast.Gt, ast.GtE, ast.NotEq)):
+        return (False, True)
+    return None
+
+
 def _read_has_bound(
     node: ast.Call,
     receiver: str,
     parents: dict[ast.AST, ast.AST],
-    size_checks: dict[str, str],
+    size_checks: dict[tuple[int, str], list[tuple[int, int, ast.Compare]]],
 ) -> bool:
-    """Recognize an enclosing length guard, including a named guard variable."""
+    """Recognize only guards that bound the branch containing the read."""
     current = node
     while current in parents:
         parent = parents[current]
-        if isinstance(parent, (ast.If, ast.IfExp)):
-            for candidate in ast.walk(parent.test):
-                if (
-                    isinstance(candidate, ast.Call)
-                    and isinstance(candidate.func, ast.Name)
-                    and candidate.func.id == "len"
-                    and candidate.args
-                    and ast.unparse(candidate.args[0]) == receiver
-                ):
-                    return True
-                if isinstance(candidate, ast.Name) and size_checks.get(candidate.id) == receiver:
-                    return True
+        if isinstance(parent, (ast.If, ast.IfExp)) and parent.test is not current:
+            if isinstance(parent, ast.If):
+                if current in parent.body:
+                    branch = True
+                elif current in parent.orelse:
+                    branch = False
+                else:
+                    current = parent
+                    continue
+            elif current is parent.body:
+                branch = True
+            elif current is parent.orelse:
+                branch = False
+            else:
+                current = parent
+                continue
+            guard = _length_guard(parent.test, receiver, parents, size_checks)
+            if guard is not None and (guard[0] if branch else guard[1]):
+                return True
         current = parent
     return False
 
@@ -698,8 +797,10 @@ def duplicate_persisted_constant_findings(
 def _pbx_entries(text: str) -> Iterable[tuple[str, str]]:
     # PBX entries used here have no nested dictionaries. Restricting the block
     # body to non-braces avoids accidentally consuming the next project entry.
+    # Comments are single-line; crossing newlines can skip a nested settings
+    # dictionary and associate the next entry with this identifier.
     pattern = re.compile(
-        r"(?ms)^[ \t]*([A-Za-z0-9_]+)(?:[ \t]+/\*.*?\*/)?[ \t]*=[ \t]*\{([^{}]*)\};"
+        r"(?m)^[ \t]*([A-Za-z0-9_]+)(?:[ \t]+/\*[^\n]*?\*/)?[ \t]*=[ \t]*\{([^{}]*)\};"
     )
     for match in pattern.finditer(text):
         yield match.group(1), match.group(2)
