@@ -858,11 +858,11 @@ class WorkflowContractTests(unittest.TestCase):
             "Tests.static.test_ios_ble_bridge_contract",
         ):
             self.assertIn(module, selected)
-        self.assertRegex(
+        self.assertIn(
+            'module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"',
             workflow,
-            r"python3 -B -m unittest -v \\\s*"
-            r"\$\(python3 support/python_test_discovery\.py modules --lane static --runner unittest\)",
         )
+        self.assertIn('python3 -B -m unittest -v "${modules[@]}"', workflow)
         self.assertIn("--allow-empty-simulator-entitlements", workflow)
         self.assertNotIn("CODE_SIGNING_ALLOWED=NO", workflow)
 
