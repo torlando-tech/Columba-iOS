@@ -1048,6 +1048,8 @@ public final class AppServices {
 
     /// Interface state observer task (cancelled on deinit).
     private var stateObserverTask: Task<Void, Never>?
+    /// Last connection error reported by the state observer, reset with each observer.
+    private var lastReportedConnectionError: String?
 
     /// Registry of interface ids that were spawned as peer-children of an
     /// AutoInterface / BLEInterface / MPCInterface parent, recorded from
@@ -1612,7 +1614,7 @@ public final class AppServices {
         // (it may not be assigned until startPythonBackend, and
         // restartPythonBackend reassigns it).
         let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
-            await MainActor.run { self?.backend?.telephony }
+            await MainActor.run { [weak self] in self?.backend?.telephony }
         }
         await cm.initialize(identity: newIdentity, transport: newTransport, pathTable: newPathTable, database: newDatabase, backendProvider: mbProvider)
         cm.callHistoryRepository = self.callHistoryRepository
@@ -1923,7 +1925,7 @@ public final class AppServices {
             // state from a Sendable async context — see `applyPythonInterfaceStatus`
             // callers). `TunnelManager` is Sendable and `proxySend` is non-isolated,
             // so the IPC call itself needs no hop.
-            guard let tunnel = await MainActor.run(body: { self?.tunnelManager }) else {
+            guard let tunnel = await MainActor.run(body: { [weak self] in self?.tunnelManager }) else {
                 return nil
             }
             return await tunnel.proxySend(data)
@@ -3990,7 +3992,7 @@ public final class AppServices {
         // restartPythonBackend reassigning `self.backend`). Foreground hosting builds
         // its in-process transport from `transport` and ignores this.
         let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
-            await MainActor.run { self?.backend?.telephony }
+            await MainActor.run { [weak self] in self?.backend?.telephony }
         }
         await cm.initialize(identity: identity, transport: newTransport, pathTable: newPathTable, database: newDatabase, backendProvider: mbProvider)
         cm.callHistoryRepository = self.callHistoryRepository
@@ -4232,9 +4234,8 @@ public final class AppServices {
     /// then batches all @MainActor property mutations into a single MainActor.run.
     private func startStateObserver() {
         stateObserverTask?.cancel()
+        lastReportedConnectionError = nil
         stateObserverTask = Task.detached { [weak self] in
-            // Track the last error we reported to avoid spamming logs
-            var lastReportedError: String?
 
             // Poll interface state periodically
             // (TCPInterface doesn't expose AsyncStream for state changes)
@@ -4287,6 +4288,7 @@ public final class AppServices {
 
                 let anyConnected = tcpConnected || autoConnected || rnodeConnected || bleConnected || auxOnlineCount > 0
                 let tcpReconnecting = anyTCPReconnecting && !anyTCPConnected
+                let connectionErrorDescription = errorDesc
 
                 // Batch all UI mutations into a single MainActor.run
                 let shouldAnnounce: Bool = await MainActor.run {
@@ -4300,8 +4302,8 @@ public final class AppServices {
                             self.logger.info("Connection state changed: connected")
                             needsAnnounce = true
                         }
-                        if lastReportedError != nil {
-                            lastReportedError = nil
+                        if self.lastReportedConnectionError != nil {
+                            self.lastReportedConnectionError = nil
                             self.connectionError = nil
                         }
                     } else if tcpReconnecting {
@@ -4310,8 +4312,8 @@ public final class AppServices {
                             self.isReconnecting = true
                             self.logger.info("Connection state changed: reconnecting")
                         }
-                        if let desc = errorDesc, desc != lastReportedError {
-                            lastReportedError = desc
+                        if let desc = connectionErrorDescription, desc != self.lastReportedConnectionError {
+                            self.lastReportedConnectionError = desc
                             self.connectionError = desc
                         }
                     } else {
@@ -4858,7 +4860,7 @@ public final class AppServices {
             // restartPythonBackend reassigns it). Foreground hosting ignores the provider
             // and builds its in-process transport from `transport`.
             let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
-                await MainActor.run { self?.backend?.telephony }
+                await MainActor.run { [weak self] in self?.backend?.telephony }
             }
             await cm.initialize(identity: identity, transport: transport, pathTable: pt, database: db, backendProvider: mbProvider)
             cm.callHistoryRepository = self.callHistoryRepository

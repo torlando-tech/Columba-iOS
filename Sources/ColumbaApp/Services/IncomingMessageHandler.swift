@@ -113,7 +113,7 @@ public final class IncomingMessageHandler: LXMRouterDelegate {
 
     /// In-process notification posted when a new message is saved to the database.
     /// The `userInfo` contains "sourceHash" (Data) for the conversation that changed.
-    public static let messageReceivedNotification = Notification.Name("com.columba.messageReceived")
+    nonisolated public static let messageReceivedNotification = Notification.Name("com.columba.messageReceived")
 
     // MARK: - Properties
 

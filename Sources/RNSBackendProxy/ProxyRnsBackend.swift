@@ -221,7 +221,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         var lastError: Error = RNSError.backendNotReady
         // Snapshot the generation up front; if stop() bumps it while we're still
         // handshaking, abandon the result instead of resurrecting cleared state.
-        stateLock.lock(); let myGeneration = startGeneration; stateLock.unlock()
+        let myGeneration = stateLock.withLock { startGeneration }
         for attempt in 0..<maxAttempts {
             do {
                 let response = try await roundTrip(.start(displayName: params.displayName), op: "start")
@@ -232,15 +232,16 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                         throw BackendError.ipcFailed(operation: "start")
                     }
                     let local = LocalInfo(identityHash: info.identityHash, destinationHash: info.destinationHash)
-                    stateLock.lock()
-                    guard myGeneration == startGeneration else {
+                    let generationIsCurrent = stateLock.withLock {
+                        guard myGeneration == startGeneration else { return false }
+                        cachedLocalInfo = local
+                        return true
+                    }
+                    guard generationIsCurrent else {
                         // stop() ran while this handshake was in flight — do NOT cache
                         // or register the event-drain observer; honor the stop.
-                        stateLock.unlock()
                         throw RNSError.backendNotReady
                     }
-                    cachedLocalInfo = local
-                    stateLock.unlock()
                     startEventDrain(expectedGeneration: myGeneration)
                     return local
                 case .error(let message):
@@ -264,22 +265,22 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     public func stop() async {
         _ = try? await roundTrip(.stop, op: "stop")
-        stateLock.lock()
-        startGeneration &+= 1   // invalidate any in-flight start() handshake loop
-        cachedLocalInfo = nil
-        lastSeenAnnounce.removeAll()
-        draining = false
-        rescanRequested = false
-        if let token = eventDrainObserverToken {
-            CFNotificationCenterRemoveObserver(
-                CFNotificationCenterGetDarwinNotifyCenter(),
-                token,
-                CFNotificationName(Self.eventsDarwinName),
-                nil
-            )
-            eventDrainObserverToken = nil
+        stateLock.withLock {
+            startGeneration &+= 1   // invalidate any in-flight start() handshake loop
+            cachedLocalInfo = nil
+            lastSeenAnnounce.removeAll()
+            draining = false
+            rescanRequested = false
+            if let token = eventDrainObserverToken {
+                CFNotificationCenterRemoveObserver(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    token,
+                    CFNotificationName(Self.eventsDarwinName),
+                    nil
+                )
+                eventDrainObserverToken = nil
+            }
         }
-        stateLock.unlock()
     }
 
     /// Event-driven drain of the NE's durable event inbox (background hosting) — NO poll.
@@ -351,16 +352,19 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         stateLock.unlock()
         Task { [weak self] in
             defer {
-                self?.stateLock.lock()
-                // A stopped worker must not clear a restarted worker's state.
-                let ownsDrain = self?.startGeneration == drainGeneration
-                let again = ownsDrain && (self?.rescanRequested ?? false)
-                if ownsDrain {
-                    self?.draining = false
-                    self?.rescanRequested = false
+                if let self {
+                    let again = self.stateLock.withLock {
+                        // A stopped worker must not clear a restarted worker's state.
+                        let ownsDrain = self.startGeneration == drainGeneration
+                        let again = ownsDrain && self.rescanRequested
+                        if ownsDrain {
+                            self.draining = false
+                            self.rescanRequested = false
+                        }
+                        return again
+                    }
+                    if again { self.requestDrain(expectedGeneration: drainGeneration) }
                 }
-                self?.stateLock.unlock()
-                if again { self?.requestDrain(expectedGeneration: drainGeneration) }
             }
             await self?.drainNow(expectedGeneration: drainGeneration)
         }
@@ -375,9 +379,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// stale drain discards its payload instead of yielding events or resurrecting
     /// `lastSeenAnnounce` for a node that is stopped.
     private func drainNow(expectedGeneration myGeneration: Int) async {
-        stateLock.lock()
-        let isLive = myGeneration == startGeneration
-        stateLock.unlock()
+        let isLive = stateLock.withLock { myGeneration == startGeneration }
         guard isLive else { return }
         guard let response = try? await roundTrip(.drainEvents, op: "drainEvents"),
               case .ok(let payload) = response, let payload,
@@ -385,12 +387,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         else { return }
         // Re-check under the lock: if stop() ran during the await, this drain is
         // a stale incarnation - discard its payload entirely (no yield, no state).
-        stateLock.lock()
-        guard myGeneration == startGeneration else {
-            stateLock.unlock()
-            return
-        }
-        stateLock.unlock()
+        let stillLive = stateLock.withLock { myGeneration == startGeneration }
+        guard stillLive else { return }
         // Contract §5: `drainEvents` is now a bounded, non-destructive read. After
         // we have re-emitted the whole batch on the event stream, ack the highest
         // `seq` so the NE advances its cursor and deletes only the processed
@@ -407,11 +405,12 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 // Diff + update under the lock: stop() clears lastSeenAnnounce
                 // under the same lock, so an unguarded access here was a data
                 // race (and could resurrect an entry after a stop).
-                stateLock.lock()
-                let prevSeen = lastSeenAnnounce[dh]
-                let fresh = (prevSeen == nil) || (prevSeen! < e.t)
-                if fresh { lastSeenAnnounce[dh] = e.t }
-                stateLock.unlock()
+                let fresh = stateLock.withLock {
+                    let prevSeen = lastSeenAnnounce[dh]
+                    let fresh = (prevSeen == nil) || (prevSeen! < e.t)
+                    if fresh { lastSeenAnnounce[dh] = e.t }
+                    return fresh
+                }
                 guard fresh else { continue }
                 eventContinuation.yield(.announce(
                     destHash: dh,
@@ -497,9 +496,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // batch would advance the cursor past rows the new incarnation has not
         // yet seen (the new node re-emits its own events on its own drain).
         if let ackSeq {
-            stateLock.lock()
-            let stillLive = (myGeneration == startGeneration)
-            stateLock.unlock()
+            let stillLive = stateLock.withLock { myGeneration == startGeneration }
             if stillLive {
                 let reply = try? await roundTrip(.ackInbox(maxSeq: ackSeq), op: "ackInbox")
                 let acknowledged: Bool
@@ -514,9 +511,9 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 if !acknowledged {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
-                stateLock.lock()
-                if myGeneration == startGeneration { rescanRequested = true }
-                stateLock.unlock()
+                stateLock.withLock {
+                    if myGeneration == startGeneration { rescanRequested = true }
+                }
             }
         }
     }

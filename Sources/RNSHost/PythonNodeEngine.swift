@@ -299,9 +299,7 @@ final class PythonNodeEngine: @unchecked Sendable {
         replayRetryTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
-                self.stateLock.lock()
-                let running = self.isRunning
-                self.stateLock.unlock()
+                let running = self.stateLock.withLock { self.isRunning }
                 if !running { return }
                 guard self.replayOutbox() else { return }
                 try? await Task.sleep(nanoseconds: Self.replayRetryIntervalNs)

@@ -253,21 +253,29 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
             try? FileManager.default.removeItem(at: container)
         }
 
+        // The committed fixture is checkpointed in WAL mode without sidecars.
+        // Keep a writable connection alive so read-only GRDB connections can
+        // open the WAL shared memory beside the simulated NE writer.
+        let writerPool = try DatabasePool(path: database.path)
+        defer { try? writerPool.close() }
+        try await writerPool.write { _ in }
+
         var configuration = Configuration()
         configuration.readonly = true
         let pool = try DatabasePool(path: database.path, configuration: configuration)
-        let messageColumns = try pool.read { db in
+        defer { try? pool.close() }
+        let messageColumns = try await pool.read { db in
             try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('messages')")
         }
-        let conversationColumns = try pool.read { db in
+        let conversationColumns = try await pool.read { db in
             try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('conversations')")
         }
-        let indexes = try pool.read { db in
+        let indexes = try await pool.read { db in
             try Set(String.fetchAll(
                 db, sql: "SELECT name FROM sqlite_master WHERE type = 'index'"
             ))
         }
-        let userVersion = try pool.read { db in
+        let userVersion = try await pool.read { db in
             try Int.fetchOne(db, sql: "PRAGMA user_version")
         }
         let schema = try dictionary(manifest["schema"])
