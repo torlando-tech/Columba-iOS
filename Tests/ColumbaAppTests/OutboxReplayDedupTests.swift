@@ -10,19 +10,19 @@ import Foundation
 /// naive "unconditional drain" would then send it twice). A nil-id entry
 /// (pre-migration / unknown) is always a replay target.
 ///
-/// Each test gets its OWN backing files (a unique `name` under the tmp fallback,
-/// since the App-Group container is absent on the simulator) so tests are
-/// hermetic and order-independent.
+/// Each test gets its OWN explicitly injected backing files (a unique name in
+/// the temporary directory, since the App-Group container is absent on the
+/// simulator) so tests are hermetic and order-independent.
 final class OutboxReplayDedupTests: XCTestCase {
 
     /// An isolated coordinator whose outbox + sent-id store live in fresh, unique
-    /// temp files (the `name` differs per call; an invalid app group forces the
-    /// tmp fallback deterministically on the simulator).
+    /// explicitly injected temporary files.
     private func isolated() -> OutboxReplayCoordinator {
         let name = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory
         return OutboxReplayCoordinator(
-            queue: OutboxQueue(appGroupIdentifier: "group.test.nonexistent", name: "ob-\(name)"),
-            sentIds: SentIdStore(appGroupIdentifier: "group.test.nonexistent", name: "si-\(name)")
+            queue: OutboxQueue(fileURL: root.appendingPathComponent("ob-\(name)")),
+            sentIds: SentIdStore(tempFileURL: root.appendingPathComponent("si-\(name)"))
         )
     }
 
@@ -38,17 +38,37 @@ final class OutboxReplayDedupTests: XCTestCase {
         )
     }
 
+    func testProductionInitializationFailsWithoutSharedStorage() {
+        let group = "group.test.nonexistent.\(UUID().uuidString)"
+        XCTAssertThrowsError(try OutboxQueue(appGroupIdentifier: group)) { error in
+            XCTAssertEqual(error as? OutboxQueueError, .sharedStorageUnavailable)
+        }
+    }
+
+    func testInjectedTemporaryStorageStillAdmitsEntries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
+        let record = entry(sendId: "injected")
+
+        XCTAssertTrue(queue.append(record))
+        XCTAssertEqual(queue.pending(), [record])
+    }
+
     func testStreamingReplayPreservesDeferredFailedAndConcurrentAppends() throws {
         let queue = isolated().queue
         let large = entry(sendId: "deferred", content: String(repeating: "a", count: 128 * 1024))
         let legacy = entry(sendId: nil)
         let failed = entry(sendId: "failed")
         let later = entry(sendId: "appended")
-        [large, legacy, failed, legacy].forEach(queue.append)
+        for item in [large, legacy, failed, legacy] {
+            XCTAssertTrue(queue.append(item))
+        }
         var seen: [OutboxEntry] = []
         let retry = try queue.replay(large: { _ in .retry }) { item in
             seen.append(item)
-            if seen.count == 1 { queue.append(later) }
+            if seen.count == 1 { XCTAssertTrue(queue.append(later)) }
             return seen.count == 1
         }
         XCTAssertTrue(retry)
@@ -67,8 +87,36 @@ final class OutboxReplayDedupTests: XCTestCase {
             method: "direct", fieldsData: attachment, messageHashHex: nil,
             sendId: "upload", createdAt: 42, failureFallbackMethod: "propagated"
         )
-        queue.append(record)
+        XCTAssertTrue(queue.append(record))
         XCTAssertEqual(queue.pending(), [record])
+    }
+
+    func testAppendReturnsFalseWhenDataFileCannotBeOpened() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("outbox")
+        // A directory at the data path makes the durable write open fail.
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let queue = OutboxQueue(fileURL: url)
+
+        XCTAssertFalse(queue.append(entry(sendId: "write-failure")))
+    }
+
+    func testAppendReturnsFalseWhenLockCannotBeAcquired() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("outbox")
+        let lockURL = URL(fileURLWithPath: url.path + ".lock")
+        // Opening a directory for writing fails, so the queue must not fall back
+        // to an unlocked append when the interprocess lock cannot be acquired.
+        try FileManager.default.createDirectory(at: lockURL, withIntermediateDirectories: true)
+        let queue = OutboxQueue(fileURL: url)
+
+        XCTAssertFalse(queue.append(entry(sendId: "lock-failure")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path),
+                       "a failed lock acquisition must not append without the lock")
     }
 
     func testAppendRepairsInterruptedFrameBeforeAnyReplay() throws {
@@ -78,12 +126,12 @@ final class OutboxReplayDedupTests: XCTestCase {
             let queue = OutboxQueue(fileURL: url)
             let before = entry(sendId: "before")
             let after = entry(sendId: "after")
-            queue.append(before)
+            XCTAssertTrue(queue.append(before))
             let file = try FileHandle(forWritingTo: url)
             try file.seekToEnd()
             try file.write(contentsOf: tail)
             try file.close()
-            queue.append(after)
+            XCTAssertTrue(queue.append(after))
             var seen: [OutboxEntry] = []
             XCTAssertTrue(try queue.replay(large: { _ in .retry }) {
                 seen.append($0)
@@ -99,7 +147,7 @@ final class OutboxReplayDedupTests: XCTestCase {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: url) }
             let queue = OutboxQueue(fileURL: url)
-            queue.append(entry(sendId: "keep"))
+            XCTAssertTrue(queue.append(entry(sendId: "keep")))
             let stream = try FileHandle(forWritingTo: url)
             try stream.seekToEnd()
             try stream.write(contentsOf: tail)
@@ -108,7 +156,7 @@ final class OutboxReplayDedupTests: XCTestCase {
             XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in true }))
             XCTAssertEqual(try Data(contentsOf: url), tail.count == 5 && tail[3] == 1 ? tail : Data())
             XCTAssertFalse(try queue.replay(large: { _ in .retry }, confirm: { _ in false }))
-            queue.append(entry(sendId: "after-repair"))
+            XCTAssertTrue(queue.append(entry(sendId: "after-repair")))
             XCTAssertEqual(queue.pending(), [entry(sendId: "after-repair")])
         }
     }
@@ -121,7 +169,7 @@ final class OutboxReplayDedupTests: XCTestCase {
     /// A sendId the NE has not recorded yet is a replay target.
     func testUnrecordedIdIsReplayed() {
         let coord = isolated()
-        coord.queue.append(entry(sendId: "id-1"))
+        XCTAssertTrue(coord.queue.append(entry(sendId: "id-1")))
         let pending = coord.pendingReplays()
         XCTAssertEqual(pending.count, 1, "an unrecorded id should be replayed")
         XCTAssertEqual(pending.first?.sendId, "id-1")
@@ -131,13 +179,13 @@ final class OutboxReplayDedupTests: XCTestCase {
     /// id (a lost live reply -> the app queued it again) must NOT be replayed.
     func testRecordedIdIsNotReplayedAgain() {
         let coord = isolated()
-        coord.queue.append(entry(sendId: "id-2", content: "first"))
+        XCTAssertTrue(coord.queue.append(entry(sendId: "id-2", content: "first")))
         // First drain: it is pending (not yet sent).
         XCTAssertEqual(coord.pendingReplays().count, 1)
         // NE sends it -> records the id.
         coord.markSent("id-2")
         // The live reply was lost, so the app re-enqueued the SAME id.
-        coord.queue.append(entry(sendId: "id-2", content: "dup"))
+        XCTAssertTrue(coord.queue.append(entry(sendId: "id-2", content: "dup")))
         // A correct coordinator must NOT replay it again.
         let pending = coord.pendingReplays()
         XCTAssertEqual(pending.count, 0, "an already-sent id must not be replayed (double-send guard): \(pending)")
@@ -146,16 +194,16 @@ final class OutboxReplayDedupTests: XCTestCase {
     /// A pre-migration / unknown entry (no stable id) is always a replay target.
     func testNilIdIsAlwaysReplayed() {
         let coord = isolated()
-        coord.queue.append(entry(sendId: nil))
+        XCTAssertTrue(coord.queue.append(entry(sendId: nil)))
         XCTAssertEqual(coord.pendingReplays().count, 1, "a nil-id entry should be replayed")
     }
 
     /// Distinct unrecorded ids all replay; recording one drops only that one.
     func testMixedIdsReplayOnlyUnsent() {
         let coord = isolated()
-        coord.queue.append(entry(sendId: "a"))
-        coord.queue.append(entry(sendId: "b"))
-        coord.queue.append(entry(sendId: nil))
+        XCTAssertTrue(coord.queue.append(entry(sendId: "a")))
+        XCTAssertTrue(coord.queue.append(entry(sendId: "b")))
+        XCTAssertTrue(coord.queue.append(entry(sendId: nil)))
         coord.markSent("b")
         let pending = coord.pendingReplays()
         XCTAssertEqual(coord.pendingReplays().count, 2, "only the unrecorded ids replay: \(pending.map { $0.sendId ?? "nil" })")
@@ -169,7 +217,7 @@ final class OutboxReplayDedupTests: XCTestCase {
     func testConfirmedLegacyEntryIsPruned() {
         let coord = isolated()
         let legacy = entry(sendId: nil, content: "legacy")
-        coord.queue.append(legacy)
+        XCTAssertTrue(coord.queue.append(legacy))
         XCTAssertEqual(coord.pendingReplays().count, 1, "a nil-id entry is a replay target")
         // The NE sends it and confirms it -> commitSent with its legacyKey.
         coord.commitSent(legacyKeys: [legacy.legacyKey])
@@ -181,7 +229,7 @@ final class OutboxReplayDedupTests: XCTestCase {
     /// confirmed-sent entry, nothing else).
     func testFailedLegacyEntryIsKept() {
         let coord = isolated()
-        coord.queue.append(entry(sendId: nil, content: "legacy-fail"))
+        XCTAssertTrue(coord.queue.append(entry(sendId: nil, content: "legacy-fail")))
         // No legacyKey confirmed (the send failed) -> nothing pruned.
         coord.commitSent(legacyKeys: [])
         XCTAssertEqual(coord.pendingReplays().count, 1, "a failed legacy entry must stay for retry")
@@ -202,8 +250,8 @@ final class OutboxReplayDedupTests: XCTestCase {
         let second = OutboxEntry(destHashHex: dest, content: "hi", method: "opportunistic",
                                  fieldsData: nil, messageHashHex: nil, sendId: nil,
                                  createdAt: 1_700_000_001.0)
-        coord.queue.append(first)
-        coord.queue.append(second)
+        XCTAssertTrue(coord.queue.append(first))
+        XCTAssertTrue(coord.queue.append(second))
         XCTAssertEqual(coord.pendingReplays().count, 2)
         // The keys must be distinct (createdAt disambiguates).
         XCTAssertNotEqual(first.legacyKey, second.legacyKey,

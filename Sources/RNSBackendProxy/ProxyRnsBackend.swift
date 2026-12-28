@@ -44,6 +44,10 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// `ProxyResponse`), or `nil` on a transport-level failure.
     private let send: @Sendable (Data) async -> Data?
 
+    /// Durable admission target. The internal initializer allows tests to use an
+    /// explicit backing file without App Group entitlements.
+    private let outboxQueue: OutboxQueue
+
     /// Last `LocalInfo` learned from a `.start` response. The protocol's
     /// `localInfo` is synchronous (`get`-only), so cache the async-fetched value
     /// here. Guarded by `stateLock`.
@@ -89,8 +93,13 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     private let eventStream: AsyncStream<BackendEvent>
     private let eventContinuation: AsyncStream<BackendEvent>.Continuation
 
-    public init(send: @escaping @Sendable (Data) async -> Data?) {
+    public convenience init(send: @escaping @Sendable (Data) async -> Data?) throws {
+        self.init(send: send, outboxQueue: try OutboxQueue())
+    }
+
+    init(send: @escaping @Sendable (Data) async -> Data?, outboxQueue: OutboxQueue) {
         self.send = send
+        self.outboxQueue = outboxQueue
         (eventStream, eventContinuation) = AsyncStream.makeStream()
     }
 
@@ -654,7 +663,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // when the NE is unreachable (nil / garbled reply). Catch that here and
         // treat it the same as the NE answering `.error` / `.unsupported`: the NE
         // did NOT accept the send, so persist it to the App-Group outbox and
-        // return optimistically (`.queued`) — the NE replays it on its next start.
+        // return `.queued` only when that durable append succeeds — the NE replays
+        // it on its next start. A failed append returns a failed send outcome.
         //
         // P1 #6 (send-response ambiguity): assign ONE stable `sendId` to this
         // logical send and use it in BOTH the live IPC request and the outbox
@@ -695,7 +705,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     /// Persist an undelivered send to the durable App-Group outbox and return an
     /// optimistic `.queued` outcome so the UI shows it pending (the NE replays the
-    /// queue on its next `start()`, A5c).
+    /// queue on its next `start()`, A5c). If durable admission fails, return a
+    /// failed `.other` outcome instead of falsely reporting the send as queued.
     ///
     /// `sendId` (P1 #6) is the stable id this logical send was sent with over IPC;
     /// the NE's replay dedups on it. `messageHashHex` is stored `nil`: the real
@@ -715,9 +726,12 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             createdAt: Date().timeIntervalSince1970,
             failureFallbackMethod: failureFallbackMethod
         )
-        OutboxQueue().append(entry)
         let destPrefix = String(destHashHex.prefix(8))
-        Self.log.info("Node unreachable - queued LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…)")
+        guard outboxQueue.append(entry) else {
+            Self.log.error("Node unreachable - could not append LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…")
+            return .other("The message could not be saved for retry.")
+        }
+        Self.log.info("Node unreachable - queued LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…")
         return .queued(messageHash: "")
     }
 

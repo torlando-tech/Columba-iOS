@@ -3,8 +3,18 @@ import RNSAPI
 @testable import ColumbaApp
 
 final class NodeHostContractTests: XCTestCase {
+
+    private func makeBackend(send: @escaping @Sendable (Data) async -> Data?) -> ProxyRnsBackend {
+        ProxyRnsBackend(
+            send: send,
+            outboxQueue: OutboxQueue(
+                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            )
+        )
+    }
+
     func testFacadeCarriesFallbackThroughLiveSend() async throws {
-        let backend = ProxyRnsBackend { wire in
+        let backend = makeBackend { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .resolvePath:

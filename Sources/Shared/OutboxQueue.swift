@@ -12,8 +12,8 @@
 //
 //    • ENQUEUE (app side, `ProxyRnsBackend`): on an IPC failure (nil reply, or the
 //      NE answering `.error` / `.unsupported`, i.e. the NE did NOT accept the
-//      send) the proxy appends an `OutboxEntry` here and returns optimistically so
-//      the UI shows the message pending instead of failed.
+//      send) the proxy appends an `OutboxEntry` here. A successful append is
+//      reported as `.queued`; a failed append is reported as a send failure.
 //
 //    • DRAIN (NE side, `PythonNodeEngine.replayOutbox` at node start): once the
 //      in-NE Python node is fully up (transport + router + delivery destination),
@@ -46,6 +46,14 @@
 import Foundation
 
 // MARK: - OutboxQueue
+
+public enum OutboxQueueError: Error, LocalizedError, Equatable {
+    case sharedStorageUnavailable
+
+    public var errorDescription: String? {
+        "The shared App Group outbox is unavailable."
+    }
+}
 
 /// Durable App-Group queue of pending outbound LXMF sends. The app appends on an
 /// IPC failure. The node streams a snapshot and prunes confirmed frames.
@@ -85,14 +93,12 @@ public final class OutboxQueue: @unchecked Sendable {
     ///     `appGroupIdentifier` constant both targets already use).
     ///   - name: File name within the container. Defaults to `defaultFileName`
     ///     (`"outbox"`). Each name gets its own backing file + its own `.lock` file.
-    public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) {
+    /// - Throws: `sharedStorageUnavailable` when the App Group container cannot be resolved.
+    public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) throws {
         guard let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) else {
-            // Fallback to tmp if the App-Group container is unavailable (shouldn't
-            // happen in production — same fallback posture as `SharedFrameQueue`).
-            self.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-            return
+            throw OutboxQueueError.sharedStorageUnavailable
         }
         self.fileURL = containerURL.appendingPathComponent(name)
     }
@@ -110,26 +116,40 @@ public final class OutboxQueue: @unchecked Sendable {
     ///
     /// Preserve the existing JSON frame format without making a second
     /// attachment-sized allocation. The caller already owns the source data.
-    public func append(_ entry: OutboxEntry) {
-        withFileLock {
-            if !FileManager.default.fileExists(atPath: fileURL.path) {
-                FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-            }
-            guard let file = try? FileHandle(forUpdating: fileURL) else { return }
-            defer { try? file.close() }
-            guard let start = try? repairTailLocked(file) else { return }
-            do {
-                try file.write(contentsOf: Data(repeating: 0xff, count: Self.headerSize))
-                try writeEntry(entry, to: file)
-                let end = try file.offset()
-                guard var size = UInt32(exactly: end - start - 4)?.bigEndian, size != UInt32.max else {
-                    throw CocoaError(.fileWriteUnknown)
+    ///
+    /// - Returns: `true` only when the entry was written under the interprocess
+    ///   lock; `false` for lock, file-open, repair, or write failures.
+    @discardableResult
+    public func append(_ entry: OutboxEntry) -> Bool {
+        do {
+            return try withFileLock {
+                if !FileManager.default.fileExists(atPath: fileURL.path) {
+                    guard FileManager.default.createFile(atPath: fileURL.path, contents: nil) else {
+                        return false
+                    }
                 }
-                try file.seek(toOffset: start)
-                try file.write(contentsOf: withUnsafeBytes(of: &size) { Data($0) })
-            } catch {
-                try? file.truncate(atOffset: start)
+                guard let file = try? FileHandle(forUpdating: fileURL) else { return false }
+                defer { try? file.close() }
+                let start = try repairTailLocked(file)
+                do {
+                    try file.write(contentsOf: Data(repeating: 0xff, count: Self.headerSize))
+                    try writeEntry(entry, to: file)
+                    let end = try file.offset()
+                    guard end >= start + 4,
+                          var size = UInt32(exactly: end - start - 4)?.bigEndian,
+                          size != UInt32.max else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    try file.seek(toOffset: start)
+                    try file.write(contentsOf: withUnsafeBytes(of: &size) { Data($0) })
+                    return true
+                } catch {
+                    try? file.truncate(atOffset: start)
+                    return false
+                }
             }
+        } catch {
+            return false
         }
     }
 
@@ -204,11 +224,15 @@ public final class OutboxQueue: @unchecked Sendable {
     ///
     /// - Returns: All decoded entries in append order, possibly empty.
     public func drainAll() -> [OutboxEntry] {
-        withFileLock {
-            let entries = readAllLocked()
-            // Truncate the file (read-all-and-clear).
-            try? Data().write(to: fileURL, options: .atomic)
-            return entries
+        do {
+            return try withFileLock {
+                let entries = readAllLocked()
+                // Truncate the file (read-all-and-clear).
+                try? Data().write(to: fileURL, options: .atomic)
+                return entries
+            }
+        } catch {
+            return []
         }
     }
 
@@ -229,14 +253,12 @@ public final class OutboxQueue: @unchecked Sendable {
     @discardableResult
     func replay(large: (Frame) -> ReplayOutcome,
                 confirm: (OutboxEntry) -> Bool) throws -> Bool {
-        let snapshot: Result<(FileHandle, UInt64)?, Error> = withFileLock {
-            Result {
-                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-                let file = try FileHandle(forUpdating: fileURL)
-                return (file, try repairTailLocked(file))
-            }
+        let snapshot = try withFileLock { () -> (FileHandle, UInt64)? in
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+            let file = try FileHandle(forUpdating: fileURL)
+            return (file, try repairTailLocked(file))
         }
-        guard let (input, end) = try snapshot.get() else { return false }
+        guard let (input, end) = snapshot else { return false }
         let temporary = fileURL.appendingPathExtension(UUID().uuidString)
         var output: FileHandle?
         defer {
@@ -287,18 +309,15 @@ public final class OutboxQueue: @unchecked Sendable {
             offset = next
         }
         // Preserve concurrent appends after the locked snapshot boundary.
-        let result: Result<Bool, Error> = withFileLock {
-            Result {
-                let currentEnd = try input.seekToEnd()
-                if let output {
-                    try copy(input, retainedStart..<currentEnd, to: output)
-                    try output.synchronize()
-                    _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
-                }
-                return retry || currentEnd > end
+        return try withFileLock {
+            let currentEnd = try input.seekToEnd()
+            if let output {
+                try copy(input, retainedStart..<currentEnd, to: output)
+                try output.synchronize()
+                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
             }
+            return retry || currentEnd > end
         }
-        return try result.get()
     }
 
     private func copy(_ input: FileHandle, _ range: Range<UInt64>, to output: FileHandle) throws {
@@ -316,8 +335,10 @@ public final class OutboxQueue: @unchecked Sendable {
 
     /// Full snapshot for inspection. The node uses replay(large:confirm:).
     public func pending() -> [OutboxEntry] {
-        withFileLock {
-            readAllLocked()
+        do {
+            return try withFileLock { readAllLocked() }
+        } catch {
+            return []
         }
     }
 
@@ -328,11 +349,15 @@ public final class OutboxQueue: @unchecked Sendable {
     /// entries removed.
     @discardableResult
     public func remove(where keep: (OutboxEntry) -> Bool) -> Int {
-        withFileLock {
-            let all = readAllLocked()
-            let survivors = all.filter(keep)
-            try? writeLocked(survivors)
-            return all.count - survivors.count
+        do {
+            return try withFileLock {
+                let all = readAllLocked()
+                let survivors = all.filter(keep)
+                try? writeLocked(survivors)
+                return all.count - survivors.count
+            }
+        } catch {
+            return 0
         }
     }
 
@@ -404,39 +429,36 @@ public final class OutboxQueue: @unchecked Sendable {
     // MARK: - File Locking
 
     /// Execute a closure while holding a POSIX exclusive lock on a sibling `.lock`
-    /// file. Identical strategy to `SharedFrameQueue.withFileLock` — a separate lock
-    /// file keeps the advisory lock off the data file itself, and a separate `.lock`
-    /// per queue name means the outbox never contends with the frame queues.
+    /// file. A separate lock file keeps the advisory lock off the data file itself,
+    /// and a separate `.lock` per queue name means the outbox never contends with
+    /// the frame queues. Lock acquisition is mandatory: callers never run `body`
+    /// without the interprocess lock.
     private static let processLock = NSLock()
 
-    private func withFileLock<T>(_ body: () -> T) -> T {
+    private func withFileLock<T>(_ body: () throws -> T) throws -> T {
         Self.processLock.lock()
         defer { Self.processLock.unlock() }
         let lockPath = fileURL.path + ".lock"
 
-        if !FileManager.default.fileExists(atPath: lockPath) {
-            FileManager.default.createFile(atPath: lockPath, contents: nil)
-        }
-
-        let lockFd = Darwin.open(lockPath, O_RDWR)
+        let lockFd = Darwin.open(lockPath, O_RDWR | O_CREAT, 0o600)
         guard lockFd >= 0 else {
-            // Can't open the lock file - run without the lock (best effort), same
-            // as `SharedFrameQueue`.
-            return body()
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
+        defer { Darwin.close(lockFd) }
 
         var fl = flock()
         fl.l_type = Int16(F_WRLCK)
         fl.l_whence = Int16(SEEK_SET)
         fl.l_start = 0
         fl.l_len = 0
-        _ = fcntl(lockFd, F_SETLKW, &fl)
+        guard fcntl(lockFd, F_SETLKW, &fl) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer {
+            fl.l_type = Int16(F_UNLCK)
+            _ = fcntl(lockFd, F_SETLK, &fl)
+        }
 
-        let result = body()
-
-        fl.l_type = Int16(F_UNLCK)
-        _ = fcntl(lockFd, F_SETLK, &fl)
-        Darwin.close(lockFd)
-        return result
+        return try body()
     }
 }

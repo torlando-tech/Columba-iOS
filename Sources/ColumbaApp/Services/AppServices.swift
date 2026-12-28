@@ -2029,7 +2029,7 @@ public final class AppServices {
             DiagLog.log("[TUNNEL] foreground teardown end status=\(String(describing: tunnelManager?.status))")
         }
         hostingMode = NodeHostingMode.current
-        let backend = BackendFactory.make(mode: NodeHostingMode.current, proxySend: proxySend)
+        let backend = try BackendFactory.make(mode: NodeHostingMode.current, proxySend: proxySend)
         self.backend = backend
         backendGeneration &+= 1
 
