@@ -108,6 +108,16 @@ private final class HealthyOutboxNode: @unchecked Sendable {
 
 final class ProxyDrainRaceTests: XCTestCase {
 
+    private func makeBackend(
+        send: @escaping @Sendable (Data) async -> Data?,
+        outboxQueue: OutboxQueue? = nil
+    ) -> ProxyRnsBackend {
+        let queue = outboxQueue ?? OutboxQueue(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        )
+        return ProxyRnsBackend(send: send, outboxQueue: queue)
+    }
+
     // MARK: - IPC reply latch (control the drainEvents reply from the test)
 
     /// Lets the test (a) know the drain worker has reached the `.drainEvents`
@@ -225,7 +235,7 @@ final class ProxyDrainRaceTests: XCTestCase {
     /// Proves the pipeline works, so the stale-drain test's "no event" is meaningful.
     func testLiveDrainYieldsAnnounce() async throws {
         let gate = DrainGate()
-        let backend = ProxyRnsBackend(send: stub(gate))
+        let backend = makeBackend(send: stub(gate))
         var events: [BackendEvent] = []
         let lock = NSLock()
         let consumer = Task {
@@ -241,7 +251,7 @@ final class ProxyDrainRaceTests: XCTestCase {
     }
 
     func testReleasingStartedFacadeRemovesDarwinObserver() async throws {
-        var backend: ProxyRnsBackend? = ProxyRnsBackend(send: { wire in
+        var backend: ProxyRnsBackend? = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             if case .start = request {
                 return ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode(
@@ -268,7 +278,7 @@ final class ProxyDrainRaceTests: XCTestCase {
     /// stale event (the node is stopped).
     func testStaleDrainDoesNotYieldAfterStop() async throws {
         let gate = DrainGate()
-        let backend = ProxyRnsBackend(send: stub(gate))
+        let backend = makeBackend(send: stub(gate))
         var events: [BackendEvent] = []
         let lock = NSLock()
         let consumer = Task {
@@ -302,7 +312,7 @@ extension ProxyDrainRaceTests {
         let lock = NSLock()
         var acknowledged: [Int] = []
         var reads = 0
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -342,7 +352,7 @@ extension ProxyDrainRaceTests {
         var ackAttempts = 0
         var reads = 0
         var failedAt: Date?
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -388,7 +398,7 @@ extension ProxyDrainRaceTests {
         let ackGate = DrainGate()
         let lock = NSLock()
         var reads = 0
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -428,7 +438,7 @@ extension ProxyDrainRaceTests {
         let empty = ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode([ProxyEvent]())))
         let ack = ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode(true)))
         defer { oldAck.resolve(ack); newDrain.resolve(empty) }
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -532,7 +542,7 @@ extension ProxyDrainRaceTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("outbox")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        let backend = ProxyRnsBackend(send: { _ in nil }, outboxQueue: OutboxQueue(fileURL: url))
+        let backend = makeBackend(send: { _ in nil }, outboxQueue: OutboxQueue(fileURL: url))
 
         let outcome = try await backend.sendLxmfMessage(
             destHashHex: "aa", content: "hi", method: .propagated,

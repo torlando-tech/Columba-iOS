@@ -21,7 +21,7 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// appends the outbox), so a send recorded here is visible across an NE restart.
     /// The NE is the sole runtime, so it owns both the read (`replayOutbox` at
     /// start) and the dedup (`lxmfSend` consults `sentIds` before sending).
-    private let outboxReplay = OutboxReplayCoordinator()
+    private let outboxReplay: Result<OutboxReplayCoordinator, Error>
     private let replayLock = NSLock()
 
     /// The in-flight outbox-retry task (P1 #4). Non-nil while the node is up and
@@ -39,7 +39,9 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// so the keychain access-group probe isn't repeated on every start).
     private var cachedAccessGroup: String?
 
-    private init() {}
+    private init() {
+        outboxReplay = Result { try OutboxReplayCoordinator() }
+    }
 
     /// The engine instance owned by the running NE. Constructed lazily so the
     /// CPython interpreter is only touched from the tunnel provider's tasks.
@@ -478,6 +480,10 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// descriptor is supplied, live bytes are borrowed from that file instead of
     /// being hex-encoded; replay callers keep the existing inline/frame paths.
     func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false, fieldsDescriptor: Int32? = nil, fieldsOffset: UInt64 = 0, fieldsLength: Int = 0) -> [String: Any]? {
+        guard let outboxReplay = try? self.outboxReplay.get() else {
+            ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend unavailable: durable outbox initialization failed")
+            return ["ok": false, "reason": "durable-outbox-unavailable"]
+        }
         if let sendId, outboxReplay.sentIds.contains(sendId) {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
@@ -563,6 +569,13 @@ final class PythonNodeEngine: @unchecked Sendable {
         replayLock.lock()
         defer { replayLock.unlock() }
         guard !Task.isCancelled else { return false }
+        let outboxReplay: OutboxReplayCoordinator
+        do {
+            outboxReplay = try self.outboxReplay.get()
+        } catch {
+            ExtensionDiagLog.log("[NE-PY-RNS] durable outbox initialization failed; retaining queue")
+            return true
+        }
         do {
             return try outboxReplay.queue.replay(large: { frame in
                 guard !Task.isCancelled else { return .retry }
