@@ -232,7 +232,8 @@ jobs:
           if ! command -v lxmd >/dev/null 2>&1; then
             LXMD_BIN="${LXMD_BIN:-$HOME/.reticulum-host/venv/bin/lxmd}"
             if [ -x "$LXMD_BIN" ]; then
-              export PATH="$(dirname "$LXMD_BIN"):$PATH"
+              PATH="$(dirname "$LXMD_BIN"):$PATH"
+              export PATH
             fi
           fi
           command -v lxmd
