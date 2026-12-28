@@ -153,7 +153,7 @@ let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let current = "aa"
 let foreign = "bb"
 let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
-let staged = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root)
+let staged = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root)!
 func oldFile(_ name: String) -> URL {
     let url = staged.appendingPathComponent(name)
     try! Data("x".utf8).write(to: url)
@@ -217,29 +217,31 @@ do {
     check(pending, "deferred backlog must keep the retry loop alive")
     check(!incomplete, "complete scan must not flag incomplete")
     check(collected == ["referenced.fields"], "staged references: \(collected)")
-    check(queue.pending().count == 303, "survivors after drain 1: \(queue.pending().count)")
-    check(queue.pending().first?.sourceIdentityHashHex == current, "legacy frame not stamped")
     // Failed/deferred and foreign entries survive repeated drains.
     for _ in 0..<2 {
         let (again, _, _) = try drain()
         check(again, "deferred backlog must survive repeated drains")
-        check(queue.pending().count == 303, "survivors drifted: \(queue.pending().count)")
     }
     // Orphan cleanup only after a complete scan.
     AppGroupPaths.cleanupStaleStagedFields(containerURL: root, referencedFileNames: collected)
     check(FileManager.default.fileExists(atPath: referenced.path), "referenced staged file deleted")
     check(!FileManager.default.fileExists(atPath: orphan.path), "old orphan staged file kept")
     check(FileManager.default.fileExists(atPath: recent.path), "recent staged file deleted")
+    // Measure the peak before any pending() reads: each pending() decodes
+    // the whole queue (including the 30 MB legacy frame) and would inflate
+    // the peak with the test's own allocations, not replay's.
     let replayDelta = peak() - replayBefore
     print("replay+cleanup peak growth in bytes:", replayDelta)
     check(replayDelta < 24 * 1024 * 1024, "replay peak grew by \(replayDelta) bytes")
+    check(queue.pending().count == 303, "survivors after drains: \(queue.pending().count)")
+    check(queue.pending().first?.sourceIdentityHashHex == current, "legacy frame not stamped")
 } catch {
     check(false, "replay sequence failed: \(error)")
 }
 // Queue read failure during cleanup: a directory at the queue path makes
 // the stream throw, so cleanup must not run and nothing is deleted.
 let root2 = URL(fileURLWithPath: CommandLine.arguments[2])
-let staged2 = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root2)
+let staged2 = try! AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root2)!
 let orphan2 = staged2.appendingPathComponent("orphan2.fields")
 try! Data("x".utf8).write(to: orphan2)
 try! FileManager.default.setAttributes(
