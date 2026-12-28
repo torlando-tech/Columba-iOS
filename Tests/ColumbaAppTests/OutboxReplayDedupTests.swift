@@ -544,6 +544,32 @@ final class OutboxReplayDedupTests: XCTestCase {
         XCTAssertTrue(queue.pending().isEmpty)
     }
 
+    func testBusyStagedDispatchReturnsErrorWithoutDeletingStagedFile() throws {
+        // A resource-busy / router-busy live send was not accepted by
+        // Python, so the dispatcher must surface a transport error (the
+        // proxy then durably queues it, preserving the staged file and
+        // sendId) instead of an .ok outcome that would release the file.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data(repeating: 0xab, count: 1024)
+        let reference = try StagedFileReference(fileName: "busy.fields", length: UInt64(payload.count))
+        guard let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+            XCTFail("staged URL unavailable"); return
+        }
+        try payload.write(to: url)
+        for reason in ["resource-busy", "router-busy"] {
+            let response = NodeCommandDispatcher.dispatchStagedSend(
+                reference, destHashHex: "aa".padding(toLength: 64, withPad: "0", startingAt: 0),
+                content: "busy", method: "opportunistic", sendId: "busy-1",
+                fallback: nil, containerURL: root
+            ) { _, _, _, _, _, _, _, _ in ["ok": false, "reason": reason] }
+            XCTAssertEqual(response, .error(reason), "\(reason) must route to durable replay")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path),
+                          "\(reason) must not delete the staged file")
+        }
+    }
+
     func testConcurrentStagedDispatchesEachBorrowDescriptorExactlyOnce() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

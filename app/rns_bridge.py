@@ -4814,17 +4814,20 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         if not _state["started"]:
             return {"ok": False, "reason": "not-started"}
         router = _state["router"]
-        if replay:
+        pending = router.pending_outbound
+        deferred = router.pending_deferred_stamps
+        if replay and len(pending) + len(deferred) >= 8:
             # Bound retained router work too. Leave excess records in the
             # durable queue until the router has drained its pending sends.
-            pending = router.pending_outbound
-            deferred = router.pending_deferred_stamps
-            if len(pending) + len(deferred) >= 8:
-                return {"ok": False, "reason": "router-busy"}
-            if (frame is not None or body is not None) and (
-                    any(hasattr(m, "body") for m in pending)
-                    or any(hasattr(m, "body") for m in deferred.values())):
-                return {"ok": False, "reason": "resource-busy"}
+            return {"ok": False, "reason": "router-busy"}
+        if (frame is not None or body is not None) and (
+                any(hasattr(m, "body") for m in pending)
+                or any(hasattr(m, "body") for m in deferred.values())):
+            # File-backed sends share one admission bound on live and replay
+            # paths: a pending file-backed message means the next one must
+            # stay durable until the router drains, not retain unbounded
+            # file-backed work.
+            return {"ok": False, "reason": "resource-busy"}
         local_dest = _state["destination"]
         try:
             dest_hash = bytes.fromhex(dest_hash_hex)
