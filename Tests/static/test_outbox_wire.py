@@ -219,6 +219,15 @@ class OutboxWireTests(unittest.TestCase):
                 invalid_source.fileno(), 0, 1, self.target.hash.hex(), "live")
         self.assertFalse(invalid["ok"])
         self.assertEqual(invalid["reason"], "invalid-fields")
+        large_invalid_source = tempfile.TemporaryFile()
+        self.addCleanup(large_invalid_source.close)
+        large_invalid_source.write(b"\xc1" + b"\0" * w.LIVE_INLINE_FIELDS_MAX_BYTES)
+        large_invalid_source.flush()
+        large_invalid = ns["send_fields_file"](
+            large_invalid_source.fileno(), 0, w.LIVE_INLINE_FIELDS_MAX_BYTES + 1,
+            self.target.hash.hex(), "live")
+        self.assertFalse(large_invalid["ok"])
+        self.assertEqual(large_invalid["reason"], "invalid-fields")
         self.assertEqual([], router.pending_outbound)
 
     def test_staged_outbox_replay_streams_fields_without_base64(self):
