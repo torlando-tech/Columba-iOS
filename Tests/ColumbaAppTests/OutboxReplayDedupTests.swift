@@ -315,4 +315,131 @@ final class OutboxReplayDedupTests: XCTestCase {
                        "only the confirmed-sent entry is pruned; the failed sibling stays")
         XCTAssertEqual(coord.pendingReplays().first?.createdAt, 1_700_000_001.0)
     }
+
+    // MARK: - Concurrency stress (PR #278)
+
+    func testConcurrentAppendsPreserveEveryEntryExactlyOnce() throws {
+        let queue = isolated().queue
+        let count = 32
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            _ = queue.append(entry(sendId: "concurrent-\(index)"))
+        }
+        let pending = queue.pending()
+        XCTAssertEqual(pending.count, count)
+        XCTAssertEqual(Set(pending.compactMap(\.sendId)), Set((0..<count).map { "concurrent-\($0)" }))
+    }
+
+    func testBurstReplaySendsEachPendingEntryExactlyOnceWithoutRestart() throws {
+        let coordinator = isolated()
+        let count = 16
+        for index in 0..<count { XCTAssertTrue(coordinator.queue.append(entry(sendId: "burst-\(index)"))) }
+        XCTAssertEqual(coordinator.pendingReplays().count, count)
+        let lock = NSLock()
+        var sent: [String] = []
+        let retry = try coordinator.queue.replay(large: { _ in .confirmed }) { item in
+            lock.lock(); sent.append(item.sendId ?? "?"); lock.unlock()
+            _ = coordinator.markSent(item.sendId)
+            return .confirmed
+        }
+        XCTAssertFalse(retry)
+        XCTAssertEqual(sent.sorted(), (0..<count).map { "burst-\($0)" }.sorted())
+        XCTAssertTrue(coordinator.queue.pending().isEmpty)
+        // A second wake-up pass must not re-send anything.
+        var secondPass: [String] = []
+        let again = try coordinator.queue.replay(large: { _ in .confirmed }) { item in
+            secondPass.append(item.sendId ?? "?"); return .confirmed
+        }
+        XCTAssertFalse(again)
+        XCTAssertTrue(secondPass.isEmpty)
+    }
+
+    func testBackpressureRetriesExcessInsteadOfDroppingOrSendingUnbounded() throws {
+        let queue = isolated().queue
+        let count = 12
+        for index in 0..<count { XCTAssertTrue(queue.append(entry(sendId: "bp-\(index)"))) }
+        // Router accepts only the first 8 (the send_opportunistic bound); the
+        // rest must stay durable, not be dropped or sent past the bound.
+        var attempts = 0
+        let lock = NSLock()
+        let retry = try queue.replay(large: { _ in .confirmed }) { _ in
+            lock.lock(); attempts += 1; let n = attempts; lock.unlock()
+            return n <= 8 ? .confirmed : .retry
+        }
+        XCTAssertTrue(retry)
+        XCTAssertEqual(attempts, count)
+        XCTAssertEqual(queue.pending().map(\.sendId), (8..<count).map { "bp-\($0)" })
+        // Next wake-up drains the retained excess exactly once.
+        var second: [String] = []
+        let again = try queue.replay(large: { _ in .confirmed }) { item in
+            second.append(item.sendId ?? "?"); return .confirmed
+        }
+        XCTAssertFalse(again)
+        XCTAssertEqual(second, (8..<count).map { "bp-\($0)" })
+        XCTAssertTrue(queue.pending().isEmpty)
+    }
+
+    func testConcurrentAppendsDuringReplayArePreserved() throws {
+        let queue = isolated().queue
+        for index in 0..<8 { XCTAssertTrue(queue.append(entry(sendId: "initial-\(index)"))) }
+        var appended = false
+        let lock = NSLock()
+        let retry = try queue.replay(large: { _ in .confirmed }) { _ in
+            lock.lock()
+            let first = !appended; appended = true
+            lock.unlock()
+            if first {
+                // Burst of durable admissions landing mid-replay.
+                DispatchQueue.concurrentPerform(iterations: 8) { index in
+                    _ = queue.append(entry(sendId: "mid-\(index)"))
+                }
+            }
+            return .confirmed
+        }
+        XCTAssertTrue(retry) // appends after the snapshot boundary keep the loop alive
+        XCTAssertEqual(Set(queue.pending().map { $0.sendId ?? "?" }),
+                       Set((0..<8).map { "mid-\($0)" }))
+        var sent: [String] = []
+        let again = try queue.replay(large: { _ in .confirmed }) { item in
+            sent.append(item.sendId ?? "?"); return .confirmed
+        }
+        XCTAssertFalse(again)
+        XCTAssertEqual(Set(sent), Set((0..<8).map { "mid-\($0)" }))
+        XCTAssertTrue(queue.pending().isEmpty)
+    }
+
+    func testConcurrentStagedDispatchesEachBorrowDescriptorExactlyOnce() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let count = 8
+        var references: [StagedFileReference] = []
+        for index in 0..<count {
+            let payload = Data(repeating: UInt8(index + 1), count: 1024 + index)
+            let reference = try StagedFileReference(fileName: "stress-\(index).fields", length: UInt64(payload.count))
+            guard let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+                XCTFail("staged URL unavailable"); return
+            }
+            try payload.write(to: url)
+            references.append(reference)
+        }
+        let lock = NSLock()
+        var dispatched: [Int] = []
+        var failures = 0
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            let response = NodeCommandDispatcher.dispatchStagedSend(
+                references[index], destHashHex: "aa".padding(toLength: 64, withPad: "0", startingAt: 0),
+                content: "stress-\(index)", method: "opportunistic", sendId: "staged-\(index)",
+                fallback: nil, containerURL: root
+            ) { _, _, _, descriptor, offset, length, _, _ in
+                var received = Data(count: length)
+                let read = received.withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, length, Int64(offset)) }
+                guard read == length, received == Data(repeating: UInt8(index + 1), count: length) else { return nil }
+                lock.lock(); dispatched.append(index); lock.unlock()
+                return ["ok": true]
+            }
+            if case .ok = response {} else { lock.lock(); failures += 1; lock.unlock() }
+        }
+        XCTAssertEqual(failures, 0)
+        XCTAssertEqual(dispatched.sorted(), Array(0..<count))
+    }
 }

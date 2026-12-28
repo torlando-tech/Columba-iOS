@@ -454,3 +454,47 @@ class OutboxWireTests(unittest.TestCase):
                 expected = os.pread(msg.packed.fileno(), segment, i * segment)
                 self.assertEqual(resource.hash, hashlib.sha256(expected + resource.random_hash).digest())
         self.assertEqual(w.mp.unpackb(b"".join(w._chunks(msg.packed, 96)))[-1], msg.stamp)
+
+    def _stress_router(self, pending):
+        router = SimpleNamespace(pending_outbound=list(pending),
+                                 pending_deferred_stamps={})
+        router.handle_outbound = lambda msg: router.pending_outbound.append(msg)
+        return router
+
+    def test_concurrent_file_backed_replay_respects_resource_backpressure(self):
+        # A body-bearing pending message makes every concurrent file-backed
+        # replay return resource-busy instead of enqueueing unbounded work.
+        router = self._stress_router([SimpleNamespace(body=object())])
+        ns = self.live_send_namespace(router)
+        results = []
+        lock = threading.Lock()
+
+        def attempt():
+            result = ns["send_opportunistic"](
+                self.target.hash.hex(), "burst", replay=True, body=SimpleNamespace())
+            with lock:
+                results.append(result)
+
+        threads = [threading.Thread(target=attempt) for _ in range(8)]
+        for t in threads: t.start()
+        for t in threads: t.join()
+        self.assertEqual(len(results), 8)
+        self.assertTrue(all(r.get("reason") == "resource-busy" for r in results), results)
+        self.assertEqual(len(router.pending_outbound), 1)
+
+    def test_burst_replay_bounded_by_router_pending_and_drains_exactly_once(self):
+        # Seven pending: one replay is admitted (the 8th), the next is
+        # router-busy; draining one admits exactly one more, no duplicates.
+        router = self._stress_router([SimpleNamespace() for _ in range(7)])
+        ns = self.live_send_namespace(router)
+        with patch.object(self.w.RNS.Identity, "recall", return_value=self.target.identity):
+            first = ns["send_opportunistic"](self.target.hash.hex(), "burst-1", replay=True)
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(len(router.pending_outbound), 8)
+            busy = ns["send_opportunistic"](self.target.hash.hex(), "burst-2", replay=True)
+            self.assertEqual(busy.get("reason"), "router-busy")
+            self.assertEqual(len(router.pending_outbound), 8)
+            router.pending_outbound.pop(0)
+            admitted = ns["send_opportunistic"](self.target.hash.hex(), "burst-2", replay=True)
+            self.assertTrue(admitted["ok"], admitted)
+            self.assertEqual(len(router.pending_outbound), 8)
