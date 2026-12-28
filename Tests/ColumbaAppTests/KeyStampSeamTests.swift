@@ -125,10 +125,13 @@ final class KeyStampSeamTests: XCTestCase {
     func testBridgeRetainsRoundsWhenCancellationIsReported() throws {
         let requests = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: requestName)
         let responses = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: responseName)
+        let bridge = self.bridge
+        let material = self.material
+        let target = self.easyTarget
         var startResult: UInt64 = 0
         let started = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
-            startResult = bridge.start(material: material, target: easyTarget)
+            startResult = bridge.start(material: material, target: target)
             started.signal()
         }
 
