@@ -40,6 +40,7 @@ if __package__:
         IngressRetryStore,
         RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
         RetryOwnershipChanged,
+        RetryRecordStale,
         retry_line as _retry_line,
         retry_lines as _retry_lines,
     )
@@ -50,6 +51,7 @@ else:
         IngressRetryStore,
         RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
         RetryOwnershipChanged,
+        RetryRecordStale,
         retry_line as _retry_line,
         retry_lines as _retry_lines,
     )
@@ -789,18 +791,19 @@ def _capture_ingress_ownership(message: Any = None) -> tuple[str | None, str | N
 def _ownership_matches(fields: dict, ownership: tuple) -> bool:
     """True when an artifact's embedded ownership matches ``ownership``.
 
-    Legacy artifacts without embedded ownership match (no provenance to
-    contradict); embedded provenance must match on identity and database.
-    Generation is a session counter, not durable provenance: a record
-    retained before a same-process stop/start keeps its original generation,
-    so durable records must not be rejected when the counter has moved.
-    In-flight work is still guarded by the live generation checks in
+    Durable ownership is the stable identity hash only.  The absolute
+    database path is a location, not provenance: relocating an identity's
+    store must not invalidate its retained records, so a stale
+    ``database_path`` in an artifact is ignored.  Legacy artifacts without
+    embedded ownership match (no provenance to contradict).  Generation is
+    a session counter, not durable provenance: a record retained before a
+    same-process stop/start keeps its original generation, so durable
+    records must not be rejected when the counter has moved.  In-flight
+    work is still guarded by the live generation/path checks in
     ``_project_ingress_retry`` and ``_write_inbound_to_grdb_impl``.
     """
-    identity_hash, database_path, _generation = ownership
+    identity_hash, _database_path, _generation = ownership
     if identity_hash is not None and fields.get("identity_hash") not in (None, identity_hash):
-        return False
-    if "database_path" in fields and fields.get("database_path") != database_path:
         return False
     return True
 
@@ -813,10 +816,14 @@ def _project_ingress_retry(
 ) -> bool:
     if database_path is not None:
         with _grdb_lock:
+            # Live transition: the store/generation moved while this pass
+            # was running.  Abort the whole pass.
             if _grdb_path != database_path or _ingress_retry_generation != generation:
                 raise RetryOwnershipChanged
+            # Per-record staleness: the artifact belongs to a different
+            # identity.  Quarantine only this record; the pass continues.
             if not _ownership_matches(fields, (identity_hash, database_path, generation)):
-                raise RetryOwnershipChanged
+                raise RetryRecordStale
     if fields.get("packed_file"):
         _reconcile_ingress_cleanup_record(
             fields, db_ready=False, conn=None, database_path=database_path

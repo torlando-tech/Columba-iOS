@@ -664,6 +664,108 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         self.assertEqual(1, self._grdb_message_count(a))
         self.assertEqual([], a_queue.read_text(encoding="utf-8").splitlines())
 
+    def test_relocated_store_projects_record_with_stale_database_path(self):
+        # Same identity, store moved to a new absolute path: the durable
+        # ownership is the identity hash, so a record stamped with the old
+        # path must still project into the relocated store.
+        ns = self._build()
+        root = self._dir()
+        old_dir = root / "old"
+        new_dir = root / "new"
+        old = old_dir / "lxmf-swift.db"
+        new = new_dir / "lxmf-swift.db"
+        self._make_grdb(old)
+        self._make_grdb(new)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(old)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(old))
+
+        stale_msg = self._msg(content=b"relocated-stale")
+        stale_msg.hash = b"\x66" * 32
+        stale_msg.destination_hash = b"\xaa" * 32
+        self._store_artifact_directly(ns, stale_msg)
+        stale_line = (old_dir / "ingress-retry.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()[0]
+        self.assertEqual(str(old), json.loads(stale_line)["database_path"])
+
+        # Relocate the store; a fresh record is retained under the new path.
+        ns["_grdb_path"] = str(new)
+        ns["_ingress_retry_generation"] = 2
+        ns["_ingress_retry_store"].set_path(str(new))
+        valid_msg = self._msg(content=b"relocated-valid")
+        valid_msg.hash = b"\x77" * 32
+        valid_msg.destination_hash = b"\xaa" * 32
+        self._store_artifact_directly(ns, valid_msg)
+        new_queue = new_dir / "ingress-retry.jsonl"
+        new_queue.write_text(
+            stale_line + "\n" + new_queue.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(2, ns["_retry_pending_ingress"]())
+        self.assertEqual(2, self._grdb_message_count(new))
+        self.assertEqual(0, self._grdb_message_count(old))
+        self.assertEqual([], new_queue.read_text(encoding="utf-8").splitlines())
+
+    def test_stale_identity_record_quarantined_while_valid_record_projects(self):
+        # A record owned by identity A sitting ahead of a valid B record must
+        # not abort the pass: B projects, A's record is preserved, and
+        # restoring A projects it exactly once.
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        a_msg = self._msg(content=b"owned-by-a")
+        a_msg.hash = b"\x88" * 32
+        a_msg.destination_hash = b"\xaa" * 32
+        self._store_artifact_directly(ns, a_msg)
+        a_line = (a_dir / "ingress-retry.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()[0]
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xbb" * 32)}
+        ns["_grdb_path"] = str(b)
+        ns["_ingress_retry_generation"] = 2
+        ns["_ingress_retry_store"].set_path(str(b))
+        b_msg = self._msg(content=b"owned-by-b")
+        b_msg.hash = b"\x99" * 32
+        b_msg.destination_hash = b"\xbb" * 32
+        self._store_artifact_directly(ns, b_msg)
+        b_queue = b_dir / "ingress-retry.jsonl"
+        b_queue.write_text(
+            a_line + "\n" + b_queue.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(b))
+        self.assertEqual(0, self._grdb_message_count(a))
+        retained = [json.loads(line) for line in b_queue.read_text(
+            encoding="utf-8").splitlines()]
+        self.assertEqual([a_msg.hash.hex()],
+                         [record["message_id_hex"] for record in retained])
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        # A's queue still holds its original line; the quarantined copy in
+        # B's queue is not re-projected under A (different queue file).
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual(1, self._grdb_message_count(b))
+
     def test_initial_write_large_wire_sidecar_uses_originating_identity(self):
         ns = self._build()
         root = self._dir()

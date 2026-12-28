@@ -21,7 +21,21 @@ RETRY_LINE_LIMIT = 512 * 1024
 
 
 class RetryOwnershipChanged(Exception):
-    """The retry pass no longer owns the captured identity/database."""
+    """The retry pass no longer owns the captured identity/database.
+
+    Raised only for a live ownership transition (the store path or
+    generation changed while the pass was running).  The whole pass must
+    abort so no record is projected into a store the pass no longer owns.
+    """
+
+
+class RetryRecordStale(Exception):
+    """One retained record's durable ownership no longer matches.
+
+    Unlike :class:`RetryOwnershipChanged`, this is per-record: the record
+    is quarantined (retained in the queue) and the pass continues with
+    the remaining records.
+    """
 
 
 def retry_line(src):
@@ -220,6 +234,15 @@ class IngressRetryStore:
                                 projected_ok = project_at(
                                     fields, database_path, generation, identity_hash
                                 )
+                        except RetryRecordStale:
+                            # Quarantine this record only: it stays in the
+                            # queue (not in drop_keys) and the pass continues.
+                            self._log(
+                                f"rns_bridge: ingress-retry record quarantined "
+                                f"id={fields.get('message_id_hex', '')[:8]}",
+                                "LOG_ERROR",
+                            )
+                            continue
                         except RetryOwnershipChanged:
                             return projected
                         except Exception:  # noqa: BLE001
