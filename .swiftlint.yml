@@ -1,0 +1,21 @@
+# Keep this lane focused on correctness and common Swift mistakes. Existing
+# findings are recorded in support/lint-baselines/swiftlint.json; new findings
+# fail rather than being hidden by a broad style-rule disable list.
+only_rules:
+  - duplicate_conditions
+  - duplicate_enum_cases
+  - duplicated_key_in_dictionary_literal
+  - force_cast
+  - identical_operands
+  - overridden_super_call
+  - redundant_nil_coalescing
+  - self_in_property_initialization
+  - unowned_variable_capture
+  - unused_control_flow_label
+  - unused_declaration
+  - unused_enumerated
+  - unused_import
+  - unused_optional_binding
+  - unused_setter_value
+  - void_function_in_ternary
+  - weak_delegate
