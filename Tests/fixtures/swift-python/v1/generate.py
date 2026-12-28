@@ -173,7 +173,6 @@ def _configuration_text() -> str:
         "    type = TCPClientInterface",
         "    target_host = 192.0.2.10",
         "    target_port = 4242",
-        "",
     ]
     return "\n".join(lines) + "\n"
 

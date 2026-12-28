@@ -453,12 +453,5 @@
     "column": 21,
     "rule": "F401",
     "message": "`pathlib.Path` imported but unused"
-  },
-  {
-    "file": "Tests/static/test_swift_python_compatibility.py",
-    "line": 8,
-    "column": 8,
-    "rule": "F401",
-    "message": "`os` imported but unused"
   }
 ]

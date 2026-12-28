@@ -829,11 +829,38 @@ class WorkflowContractTests(unittest.TestCase):
             'PROVISIONING_PROFILE_SPECIFIER=""'
         )
         self.assertEqual(workflow.count(signing), 4)
-        self.assertIn("test_host_entitlements_contract", workflow)
-        self.assertIn("test_ci_artifact_isolation", workflow)
-        self.assertIn("test_ios_ble_bridge_contract", workflow)
+        selected = static_unittest_modules()
+        for module in (
+            "Tests.static.test_host_entitlements_contract",
+            "Tests.static.test_ci_artifact_isolation",
+            "Tests.static.test_ios_ble_bridge_contract",
+        ):
+            self.assertIn(module, selected)
+        self.assertIn(
+            "$(python3 support/python_test_discovery.py modules --lane static --runner unittest)",
+            workflow,
+        )
         self.assertIn("--allow-empty-simulator-entitlements", workflow)
         self.assertNotIn("CODE_SIGNING_ALLOWED=NO", workflow)
+
+
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
 
 
 if __name__ == "__main__":

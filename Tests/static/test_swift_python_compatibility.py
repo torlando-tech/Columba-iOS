@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import base64
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -33,6 +33,47 @@ def _load_generator():
     return module
 
 
+def _logical_sqlite_value(value):
+    if value is None:
+        return ("null", "")
+    if isinstance(value, bytes):
+        return ("blob", value.hex())
+    if isinstance(value, str):
+        return ("text", value)
+    if isinstance(value, int):
+        return ("integer", value)
+    if isinstance(value, float):
+        return ("real", value.hex())
+    raise TypeError(f"unsupported SQLite value: {type(value)!r}")
+
+
+def _database_snapshot(encoded: str):
+    """Return logical schema and rows, excluding SQLite's file-header metadata."""
+    with tempfile.TemporaryDirectory(prefix="columba-fixture-db-") as directory:
+        database = Path(directory) / "fixture.db"
+        database.write_bytes(base64.b64decode(encoded))
+        with closing(sqlite3.connect(database)) as connection:
+            schema = connection.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
+            ).fetchall()
+            tables = {}
+            for object_type, name, _table_name, _sql in schema:
+                if object_type != "table":
+                    continue
+                quoted_name = '"' + name.replace('"', '""') + '"'
+                rows = connection.execute(f"SELECT * FROM {quoted_name}").fetchall()
+                tables[name] = sorted(
+                    tuple(_logical_sqlite_value(value) for value in row)
+                    for row in rows
+                )
+            return {
+                "schema": schema,
+                "tables": tables,
+                "user_version": connection.execute("PRAGMA user_version").fetchone()[0],
+            }
+
+
 class SwiftPythonCompatibilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -42,7 +83,17 @@ class SwiftPythonCompatibilityTests(unittest.TestCase):
         generator = _load_generator()
         generated, schema, config = generator.build()
         self.assertEqual(1, self.manifest["formatVersion"])
-        self.assertEqual(self.manifest, generated)
+        fixture_manifest = dict(self.manifest)
+        generated_manifest = dict(generated)
+        fixture_manifest["inbound"] = dict(fixture_manifest["inbound"])
+        generated_manifest["inbound"] = dict(generated_manifest["inbound"])
+        fixture_database = fixture_manifest["inbound"].pop("databaseBase64")
+        generated_database = generated_manifest["inbound"].pop("databaseBase64")
+        self.assertEqual(fixture_manifest, generated_manifest)
+        self.assertEqual(
+            _database_snapshot(fixture_database),
+            _database_snapshot(generated_database),
+        )
         self.assertEqual(schema, (FIXTURES / "schema.sql").read_text(encoding="utf-8"))
         self.assertEqual(config, (FIXTURES / "config.txt").read_text(encoding="utf-8"))
 
