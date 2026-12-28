@@ -120,6 +120,14 @@ class SyntheticUserStateTests(unittest.TestCase):
         namespace["_set_grdb_store"](str(identity.database))
         self.assertEqual(1, namespace["_retry_pending_ingress"]())
         self.assertEqual([], retry_records(identity))
+        with sqlite3.connect(str(identity.database)) as conn:
+            packed = conn.execute(
+                "SELECT packed_lxmf FROM messages WHERE message_id = ?",
+                (bytes.fromhex(record["message_id_hex"]),),
+            ).fetchone()[0]
+        self.assertEqual(
+            record["wire_file"], namespace["_ne_wire_filename_from_marker"](packed)
+        )
         self.assertEqual(
             patterned_bytes(70_000, 80),
             (identity.wire_directory / record["wire_file"]).read_bytes(),
@@ -139,8 +147,9 @@ class SyntheticUserStateTests(unittest.TestCase):
         namespace["_grdb_path"] = str(identity.database)
         with mock.patch.object(
             os, "replace", side_effect=OSError(errno.ENOSPC, "synthetic disk full")
-        ):
+        ) as replace:
             namespace["_cleanup_ingress_retry_store"]()
+        replace.assert_called_once()
         self.assertEqual(original, identity.retry_queue.read_bytes())
         self.assertTrue((identity.directory / "migration.json").exists())
 
@@ -257,7 +266,11 @@ class SyntheticUserStateTests(unittest.TestCase):
         self.assertIn(retained.hash, message_ids)
         self.assertEqual([], retry_records(identity))
         # Replaying the same retained record must not increment unread again.
-        ne["_retry_pending_ingress"]()
+        identity.retry_queue.write_text(
+            json.dumps(append_record, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(1, ne["_retry_pending_ingress"]())
         with sqlite3.connect(str(identity.database)) as conn:
             unread = conn.execute(
                 "SELECT unread_count FROM conversations WHERE destination_hash = ?",
