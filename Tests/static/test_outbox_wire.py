@@ -504,8 +504,10 @@ class OutboxWireTests(unittest.TestCase):
                 results.append(result)
 
         threads = [threading.Thread(target=attempt) for _ in range(8)]
-        for t in threads: t.start()
-        for t in threads: t.join()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
         self.assertEqual(len(results), 8)
         self.assertTrue(all(r.get("reason") == "resource-busy" for r in results), results)
         self.assertEqual(len(router.pending_outbound), 1)
