@@ -59,6 +59,40 @@ enum NodeCommandDispatcher {
         }
         return .ok(try? JSONEncoder().encode(mapSendOutcome(res)))
     }
+    /// Open a staged reference read-only and borrow its validated range for the
+    /// synchronous Python call. The closure seam keeps the descriptor handoff
+    /// testable without starting an interpreter; production supplies the engine.
+    static func dispatchStagedSend(
+        _ stagedFile: StagedFileReference,
+        destHashHex: String,
+        content: String,
+        method: String,
+        sendId: String?,
+        fallback: String?,
+        containerURL: URL?,
+        send: (String, String, String, Int32, UInt64, Int, String?, String?) -> [String: Any]?
+    ) -> ProxyResponse {
+        guard let url = AppGroupPaths.stagedFileURL(stagedFile, containerURL: containerURL),
+              let handle = try? FileHandle(forReadingFrom: url) else {
+            return .error("staged attachment unavailable")
+        }
+        defer { try? handle.close() }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.uint64Value,
+              stagedFile.offset <= size,
+              stagedFile.length <= size - stagedFile.offset,
+              stagedFile.length <= UInt64(Int.max) else {
+            return .error("staged attachment unavailable")
+        }
+        guard let result = send(
+            destHashHex, content, method, handle.fileDescriptor,
+            stagedFile.offset, Int(stagedFile.length), sendId, fallback
+        ) else {
+            return .error("staged send dispatch failed")
+        }
+        return sendResponse(result, fileBacked: true)
+    }
+
     static func dispatch(_ request: ProxyRequest, host: NodeHostingMode = .networkExtension) async -> ProxyResponse {
         let engine = PythonNodeEngine.shared
         switch request {
@@ -292,6 +326,18 @@ enum NodeCommandDispatcher {
                 // The proxy treats this as a non-accepted send and appends the
                 // same stable sendId to its durable, file-backed outbox.
                 return .error("live attachment staging failed")
+            }
+
+        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback):
+            return dispatchStagedSend(
+                stagedFile, destHashHex: destHashHex, content: content, method: method,
+                sendId: sendId, fallback: fallback, containerURL: AppGroupPaths.containerURL()
+            ) { dest, body, delivery, descriptor, offset, length, id, fallback in
+                engine.lxmfSend(
+                    destHashHex: dest, content: body, method: delivery, fieldsHex: "",
+                    sendId: id, failureFallbackMethod: fallback,
+                    fieldsDescriptor: descriptor, fieldsOffset: offset, fieldsLength: length
+                )
             }
 
         case .nomadnetFetch(let destHashHex, let path, let timeoutSeconds, let formFields):

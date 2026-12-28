@@ -118,6 +118,63 @@ public enum ProxyIPC {
     }
 }
 
+// MARK: - Staged files
+
+/// A bounded byte range in the App-Group staged-fields directory. The reference
+/// contains no payload bytes; both hosts resolve it through `AppGroupPaths`.
+public struct StagedFileReference: Codable, Sendable, Equatable {
+    public let fileName: String
+    public let offset: UInt64
+    public let length: UInt64
+
+    public enum Error: Swift.Error {
+        case invalidFileName
+        case invalidRange
+    }
+
+    public init(fileName: String, offset: UInt64 = 0, length: UInt64) throws {
+        guard Self.isValidFileName(fileName) else { throw Error.invalidFileName }
+        guard Self.isValidRange(offset: offset, length: length) else { throw Error.invalidRange }
+        self.fileName = fileName
+        self.offset = offset
+        self.length = length
+    }
+
+    private static func isValidFileName(_ fileName: String) -> Bool {
+        !fileName.isEmpty && fileName != "." && fileName != ".." &&
+        !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("\0") &&
+        URL(fileURLWithPath: fileName).lastPathComponent == fileName
+    }
+
+    private static func isValidRange(offset: UInt64, length: UInt64) -> Bool {
+        offset <= UInt64.max - length
+    }
+
+    static func isValid(fileName: String, offset: UInt64, length: UInt64) -> Bool {
+        isValidFileName(fileName) && isValidRange(offset: offset, length: length)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fileName, offset, length
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fileName = try c.decode(String.self, forKey: .fileName)
+        let offset = try c.decode(UInt64.self, forKey: .offset)
+        let length = try c.decode(UInt64.self, forKey: .length)
+        guard Self.isValid(fileName: fileName, offset: offset, length: length) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .fileName, in: c,
+                debugDescription: "Invalid staged file name or byte range"
+            )
+        }
+        self.fileName = fileName
+        self.offset = offset
+        self.length = length
+    }
+}
+
 // MARK: - Request
 
 /// A node-owning operation the app marshals to the NE. The set is
@@ -217,6 +274,10 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     /// caller) is a no-op on the wire.
     case lxmfSend(destHashHex: String, content: String, method: String, fieldsData: Data, sendId: String? = nil, failureFallbackMethod: String? = nil)
 
+    /// Send fields borrowed from an App-Group file. Unlike `.lxmfSend`, this
+    /// request carries only a stable staged-file reference and byte range.
+    case lxmfSendStaged(destHashHex: String, content: String, method: String, stagedFile: StagedFileReference, sendId: String? = nil, failureFallbackMethod: String? = nil)
+
     /// Native BLE peer snapshot. The NE's Python RNS owns the BLE
     /// interface in background hosting (the app can't enumerate BLE peers itself), so
     /// the BLE connections screen polls this. Response payload: JSON
@@ -295,7 +356,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     // MARK: Codable (discriminated union)
 
     private enum CodingKeys: String, CodingKey {
-        case op, displayName, destHashHex, content, method, fieldsData, sendId
+        case op, displayName, destHashHex, content, method, fieldsData, stagedFile, sendId
         case path, timeoutSeconds, formFields
         case aspect, identityPublicKeyHex, linkId, dataHex
         case failureFallbackMethod
@@ -309,7 +370,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
         case setPropagationNode, propagationSync, cancelPropagationSync, incomingMessageLimit, rememberPeer
         case start, stop, announce, announceTelephony, statusSnapshot
         case resolvePath, discovery
-        case persist, registeredDestinationHashes, lxmfSend, heardAnnounces
+        case persist, registeredDestinationHashes, lxmfSend, lxmfSendStaged, heardAnnounces
         case drainEvents, bleConnections, bleDisconnect, nomadnetFetch
         case openLink, linkSend, linkIdentify, linkTeardown
         case ackInbox
@@ -368,6 +429,14 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             try c.encode(content, forKey: .content)
             try c.encode(method, forKey: .method)
             try c.encode(fieldsData, forKey: .fieldsData)
+            try c.encodeIfPresent(sendId, forKey: .sendId)
+            try c.encodeIfPresent(fallback, forKey: .failureFallbackMethod)
+        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback):
+            try c.encode(Op.lxmfSendStaged, forKey: .op)
+            try c.encode(destHashHex, forKey: .destHashHex)
+            try c.encode(content, forKey: .content)
+            try c.encode(method, forKey: .method)
+            try c.encode(stagedFile, forKey: .stagedFile)
             try c.encodeIfPresent(sendId, forKey: .sendId)
             try c.encodeIfPresent(fallback, forKey: .failureFallbackMethod)
         case .bleConnections:
@@ -451,6 +520,15 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
                 content: try c.decode(String.self, forKey: .content),
                 method: try c.decode(String.self, forKey: .method),
                 fieldsData: try c.decode(Data.self, forKey: .fieldsData),
+                sendId: try c.decodeIfPresent(String.self, forKey: .sendId),
+                failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
+            )
+        case .lxmfSendStaged:
+            self = .lxmfSendStaged(
+                destHashHex: try c.decode(String.self, forKey: .destHashHex),
+                content: try c.decode(String.self, forKey: .content),
+                method: try c.decode(String.self, forKey: .method),
+                stagedFile: try c.decode(StagedFileReference.self, forKey: .stagedFile),
                 sendId: try c.decodeIfPresent(String.self, forKey: .sendId),
                 failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
             )

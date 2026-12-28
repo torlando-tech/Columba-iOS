@@ -1,4 +1,5 @@
 """Exercise the real file-backed send path with the pinned transport packages."""
+import ast
 import base64
 import copy
 import hashlib
@@ -165,18 +166,45 @@ class OutboxWireTests(unittest.TestCase):
         self.assertEqual(msg.hash, ordinary.hash)
         self.assertEqual(msg.packed, ordinary.packed)
 
-    def test_live_fields_file_rejects_oversize_and_truncated_input(self):
+    def test_live_fields_file_streams_beyond_legacy_data_cap(self):
+        w = self.w
+        size = 16 * 1024 * 1024 + 1
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.truncate(size)
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+        ns = self.live_send_namespace(router)
+        copied = []
+
+        def send_fields(_dest, _content, **kwargs):
+            body = kwargs["body"]
+            self.addCleanup(body.content.close)
+            self.addCleanup(body.fields.close)
+            remaining = size
+            offset = 0
+            while remaining:
+                chunk = os.pread(body.fields.fileno(), min(w._CHUNK, remaining), offset)
+                self.assertTrue(chunk)
+                self.assertEqual(chunk, bytes(len(chunk)))
+                copied.append(len(chunk))
+                remaining -= len(chunk)
+                offset += len(chunk)
+            return {"ok": True}
+
+        ns["send_opportunistic"] = send_fields
+        result = ns["send_fields_file"](
+            source.fileno(), 0, size, self.target.hash.hex(), "live")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(sum(copied), size)
+        self.assertTrue(all(0 < count <= w._CHUNK for count in copied))
+
+    def test_live_fields_file_rejects_truncated_and_invalid_input(self):
         w = self.w
         router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
         router.handle_outbound = lambda msg: router.pending_outbound.append(msg)
         ns = self.live_send_namespace(router)
         source = tempfile.TemporaryFile()
         self.addCleanup(source.close)
-        oversized = ns["send_fields_file"](
-            source.fileno(), 0, w.LIVE_FIELDS_MAX_BYTES + 1,
-            self.target.hash.hex(), "live")
-        self.assertFalse(oversized["ok"])
-        self.assertEqual(oversized["reason"], "fields-too-large")
         truncated = ns["send_fields_file"](
             source.fileno(), 0, 1, self.target.hash.hex(), "live")
         self.assertFalse(truncated["ok"])

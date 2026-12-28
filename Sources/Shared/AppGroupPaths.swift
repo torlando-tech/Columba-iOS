@@ -55,6 +55,10 @@ public enum AppGroupPaths {
     /// (typed facade) and the NE (node owner) — both open the SAME file.
     private static let nodeServiceStoreFileName = "columba-node.db"
 
+    /// Live outbound fields awaiting an NE descriptor handoff. These files live
+    /// beside the durable stores, never in a process-local temporary directory.
+    private static let stagedFieldsDirectoryName = "staged-fields"
+
     // MARK: - Public API
 
     /// The App-Group container root, or `nil` when the container is unavailable
@@ -139,6 +143,33 @@ public enum AppGroupPaths {
     /// Returns `nil` when the App-Group container is unavailable.
     public static func rnsConfigDirectoryURL(identityHashHex: String) -> URL? {
         perIdentityDirectoryURL(identityHashHex: identityHashHex)
+    }
+
+    /// Directory holding packed outbound fields staged for live IPC. Passing a
+    /// container explicitly is important for tests and for callers that already
+    /// know the App Group is unavailable: nil never triggers a temporary fallback.
+    public static func stagedFieldsDirectoryURL(containerURL: URL?) -> URL? {
+        guard let containerURL else { return nil }
+        let dir = containerURL
+            .appendingPathComponent(columbaDirectoryName, isDirectory: true)
+            .appendingPathComponent(stagedFieldsDirectoryName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Resolve a staged reference only as a direct child of the staged-fields
+    /// directory. Basename and range validation are shared with the wire codec.
+    public static func stagedFileURL(_ reference: StagedFileReference, containerURL: URL?) -> URL? {
+        guard StagedFileReference.isValid(
+            fileName: reference.fileName, offset: reference.offset, length: reference.length
+        ), let directory = stagedFieldsDirectoryURL(containerURL: containerURL) else {
+            return nil
+        }
+        let url = directory.appendingPathComponent(reference.fileName)
+        guard url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL else {
+            return nil
+        }
+        return url
     }
 
     /// Directory holding durable inbound LXMF wire sidecars for large messages.

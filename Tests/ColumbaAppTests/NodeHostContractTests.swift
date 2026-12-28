@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 import RNSAPI
 @testable import ColumbaApp
 
@@ -210,4 +211,137 @@ final class NodeHostContractTests: XCTestCase {
         let entry = OutboxEntry(destHashHex: hash, content: body, method: method, fieldsData: fields, messageHashHex: nil, sendId: id, createdAt: 1, failureFallbackMethod: fallback)
         XCTAssertEqual(try JSONDecoder().decode(OutboxEntry.self, from: JSONEncoder().encode(entry)), entry)
     }
+
+    func testMultiMiBStagedSendDispatchesDescriptorRange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data(repeating: 0xab, count: 2 * 1024 * 1024 + 17)
+        let probe = StagedProbe()
+        let backend = ProxyRnsBackend(send: { wire in
+            probe.wire = wire
+            guard let request = try? ProxyIPC.decodeRequest(wire),
+                  case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback) = request else {
+                return nil
+            }
+            probe.reference = reference
+            probe.sendId = id
+            guard let url = AppGroupPaths.stagedFileURL(reference, containerURL: root),
+                  let stagedBytes = try? Data(contentsOf: url) else {
+                return nil
+            }
+            probe.stagedBytes = stagedBytes
+            let response = NodeCommandDispatcher.dispatchStagedSend(
+                reference, destHashHex: hash, content: body, method: method,
+                sendId: id, fallback: fallback, containerURL: root
+            ) { _, _, _, descriptor, offset, length, _, _ in
+                probe.descriptor = descriptor
+                let flags = fcntl(descriptor, F_GETFL)
+                probe.readOnly = flags >= 0 && (flags & O_ACCMODE) == O_RDONLY
+                var received = Data(count: length)
+                let count = received.withUnsafeMutableBytes { buffer in
+                    pread(descriptor, buffer.baseAddress, buffer.count, Int64(offset))
+                }
+                guard count == length else { return nil }
+                probe.dispatchedBytes = received
+                return ["ok": true, "message_hash": "hash"]
+            }
+            return ProxyIPC.encodeResponse(response)
+        }, outboxQueue: OutboxQueue(fileURL: root.appendingPathComponent("outbox")), stagingContainerURL: root)
+
+        let outcome = try await sendExtraFields(backend, payload)
+        XCTAssertEqual(outcome, .queued(messageHash: "hash"))
+        guard let reference = probe.reference, let stagedBytes = probe.stagedBytes,
+              let dispatchedBytes = probe.dispatchedBytes, let wire = probe.wire else {
+            return XCTFail("staged send did not reach descriptor dispatch")
+        }
+        XCTAssertEqual(reference.offset, 0)
+        XCTAssertEqual(reference.length, UInt64(stagedBytes.count))
+        XCTAssertGreaterThan(stagedBytes.count, payload.count)
+        XCTAssertEqual(dispatchedBytes, stagedBytes)
+        XCTAssertTrue(probe.readOnly, "NE descriptor must be read-only")
+        XCTAssertNotNil(probe.descriptor)
+        XCTAssertNil(wire.range(of: Data("\"fieldsData\"".utf8)))
+        XCTAssertNil(wire.range(of: Data(payload.base64EncodedString().utf8)))
+        XCTAssertLessThan(wire.count, payload.count / 2)
+        guard let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+            return XCTFail("staged reference escaped App Group storage")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "live completion releases the staged file")
+    }
+
+    func testAmbiguousStagedReplyQueuesBeforeCleanup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outboxURL = root.appendingPathComponent("outbox")
+        let probe = StagedProbe()
+        let backend = ProxyRnsBackend(send: { wire in
+            guard let request = try? ProxyIPC.decodeRequest(wire),
+                  case .lxmfSendStaged(_, _, _, let reference, let id, _) = request else {
+                return nil
+            }
+            probe.reference = reference
+            probe.sendId = id
+            return nil
+        }, outboxQueue: OutboxQueue(fileURL: outboxURL), stagingContainerURL: root)
+
+        let outcome = try await sendExtraFields(backend, Data(repeating: 0xcd, count: 128 * 1024))
+        XCTAssertEqual(outcome, .queued(messageHash: ""))
+        guard let reference = probe.reference,
+              let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+            return XCTFail("staged request was not sent")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let entries = OutboxQueue(fileURL: outboxURL).drainAll()
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.sendId, probe.sendId)
+        XCTAssertGreaterThan(entries.first?.fieldsData?.count ?? 0, 0)
+    }
+
+    func testStagedFileSurvivesDurableAdmissionFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outboxURL = root.appendingPathComponent("outbox")
+        try FileManager.default.createDirectory(at: outboxURL, withIntermediateDirectories: true)
+        let probe = StagedProbe()
+        let backend = ProxyRnsBackend(send: { wire in
+            guard let request = try? ProxyIPC.decodeRequest(wire),
+                  case .lxmfSendStaged(_, _, _, let reference, _, _) = request else {
+                return nil
+            }
+            probe.reference = reference
+            return nil
+        }, outboxQueue: OutboxQueue(fileURL: outboxURL), stagingContainerURL: root)
+
+        let outcome = try await sendExtraFields(backend, Data(repeating: 0xef, count: 128 * 1024))
+        guard case .other = outcome else {
+            return XCTFail("failed durable admission must not report queued: \(outcome)")
+        }
+        guard let reference = probe.reference,
+              let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
+            return XCTFail("staged request was not sent")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "unadmitted fields must remain staged")
+    }
+}
+
+private final class StagedProbe: @unchecked Sendable {
+    var wire: Data?
+    var reference: StagedFileReference?
+    var sendId: String?
+    var stagedBytes: Data?
+    var dispatchedBytes: Data?
+    var descriptor: Int32?
+    var readOnly = false
+}
+
+private func sendExtraFields(_ backend: ProxyRnsBackend, _ payload: Data) async throws -> SendOutcome {
+    try await backend.sendLxmfMessage(
+        destHashHex: "abc", content: "body", method: .propagated,
+        failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
+        fileAttachments: nil, audioAttachment: nil, iconAppearance: nil,
+        replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: [0x50: payload]
+    )
 }

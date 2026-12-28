@@ -19,10 +19,6 @@ import RNS
 from RNS.vendor import umsgpack as mp
 
 _CHUNK = 64 * 1024
-# Live sends borrow a raw MessagePack fields file. Keep the per-send input
-# bounded; larger requests remain in the durable outbox for file-backed replay.
-# This leaves headroom for the IPC and runtime under the NE's ~50 MB ceiling.
-LIVE_FIELDS_MAX_BYTES = 16 * 1024 * 1024
 # Small live messages retain LXMF's ordinary packet representation. Larger
 # field maps use FileMessage and its disk-backed resource representation.
 LIVE_INLINE_FIELDS_MAX_BYTES = 64 * 1024
