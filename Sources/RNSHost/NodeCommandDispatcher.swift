@@ -222,6 +222,14 @@ enum NodeCommandDispatcher {
             let mapped = events.map { Self.mapProxyEvent($0) }
             return .ok(try? JSONEncoder().encode(mapped))
 
+        case .wakeOutboxReplay:
+            // A later durable append can arrive after the startup replay drained
+            // an empty queue and its retry task exited. Re-arm that task without
+            // restarting the healthy node; startup remains the legacy fallback.
+            guard engine.isRunning else { return .unsupported }
+            engine.armReplayRetry()
+            return .ok(nil)
+
         case .ackInbox(let maxSeq):
             // Advance the durable-inbox cursor (Contract §5). `drain_inbox` is a
             // bounded, non-destructive read; the app acks the highest `seq` it has

@@ -710,13 +710,14 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // treat it the same as the NE answering `.error` / `.unsupported`: the NE
         // did NOT accept the send, so persist it to the App-Group outbox and
         // return `.queued` only when that durable append succeeds — the NE replays
-        // it on its next start. A failed append returns a failed send outcome.
+        // it after a wake-up IPC (and on its next start as a legacy fallback). A
+        // failed append returns a failed send outcome.
         //
         // P1 #6 (send-response ambiguity): assign ONE stable `sendId` to this
         // logical send and use it in BOTH the live IPC request and the outbox
         // fallback. The NE dedups on it, so if the live reply is lost (the app
-        // enqueues) and the NE had already sent it, the replay on next start sees
-        // the recorded id and does not send it a second time.
+        // enqueues) and the NE had already sent it, a wake-up or startup replay
+        // sees the recorded id and does not send it a second time.
         let sendId = UUID().uuidString
         var stagedFile: StagedFileReference?
         if !fields.isEmpty {
@@ -755,7 +756,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         } catch {
             // Ambiguous transport failure: admit the same stable send to the
             // outbox before releasing the only staged copy of the fields.
-            return enqueueToOutbox(
+            return await enqueueToOutbox(
                 destHashHex: destHashHex, content: content, method: method.rawValue,
                 fieldsData: nil, sendId: sendId,
                 failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile
@@ -767,7 +768,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                   let outcome = try? JSONDecoder().decode(ProxySendOutcome.self, from: payload) else {
                 // A malformed reply is also ambiguous; never clean up without
                 // durable admission.
-                return enqueueToOutbox(
+                return await enqueueToOutbox(
                     destHashHex: destHashHex, content: content, method: method.rawValue,
                     fieldsData: nil, sendId: sendId,
                     failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile
@@ -786,7 +787,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         case .error, .unsupported:
             // NE answered but did NOT accept the send (node not running / send
             // rejected). Persist for replay rather than dropping it.
-            return enqueueToOutbox(
+            return await enqueueToOutbox(
                 destHashHex: destHashHex, content: content, method: method.rawValue,
                 fieldsData: nil, sendId: sendId,
                 failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile
@@ -796,7 +797,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     /// Persist an undelivered send to the durable App-Group outbox and return an
     /// optimistic `.queued` outcome so the UI shows it pending (the NE replays the
-    /// queue on its next `start()`, A5c). If durable admission fails, return a
+    /// queue after a wake-up IPC or on its next `start()`, A5c). If durable admission fails, return a
     /// failed `.other` outcome instead of falsely reporting the send as queued.
     ///
     /// `sendId` (P1 #6) is the stable id this logical send was sent with over IPC;
@@ -806,7 +807,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// The returned `.queued` hash is therefore empty, matching the existing
     /// "no real hash yet" shape (the live path's `ProxySendOutcome.detail` is
     /// likewise empty until the NE packs).
-    private func enqueueToOutbox(destHashHex: String, content: String, method: String, fieldsData: Data?, sendId: String, failureFallbackMethod: String? = nil, stagedFile: StagedFileReference? = nil) -> SendOutcome {
+    private func enqueueToOutbox(destHashHex: String, content: String, method: String, fieldsData: Data?, sendId: String, failureFallbackMethod: String? = nil, stagedFile: StagedFileReference? = nil) async -> SendOutcome {
         let entry = OutboxEntry(
             destHashHex: destHashHex,
             content: content,
@@ -823,6 +824,12 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             Self.log.error("Node unreachable - could not append LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…")
             return .other("The message could not be saved for retry.")
         }
+        // The startup replay may already have drained an empty queue and exited.
+        // Notify the still-running NE only after the durable append succeeds so
+        // this later entry cannot remain pending until a node restart. Wait only
+        // for the lightweight arm acknowledgement; replay itself remains async,
+        // and replay dedup and confirmation still own all send semantics.
+        _ = try? await roundTrip(.wakeOutboxReplay, op: "wakeOutboxReplay", deadline: 1)
         Self.log.info("Node unreachable - queued LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…")
         // Durable admission now owns the staged reference. The file must remain
         // until the NE confirms replay; on admission failure it is also retained
@@ -856,7 +863,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 .lxmfSend(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId),
                 op: "lxmfSend(reaction)")
         } catch {
-            return enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
+            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
         }
         switch response {
         case .ok(let payload):
@@ -866,7 +873,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             }
             return Self.sendOutcome(from: outcome)
         case .error, .unsupported:
-            return enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
+            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
         }
     }
 

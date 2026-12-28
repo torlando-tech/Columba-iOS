@@ -203,6 +203,12 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     /// event drain does locally. Response payload: JSON `[ProxyEvent]`.
     case drainEvents
 
+    /// Ask the running node to arm an outbox replay after the app has durably
+    /// admitted a later send. This is deliberately separate from `.start`: a
+    /// healthy node may already have drained its startup queue and stopped its
+    /// retry task. The response is an acknowledgement that replay was armed.
+    case wakeOutboxReplay
+
     /// Send an LXMF message (mirrors `RnsLxmf.sendLxmfMessage`). The structured
     /// fields the typed seam carries (image / attachments / icon / reply) are
     /// pre-assembled by the APP into the canonical on-wire field map and passed
@@ -314,7 +320,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
         case start, stop, announce, announceTelephony, statusSnapshot
         case resolvePath, discovery
         case persist, registeredDestinationHashes, lxmfSend, lxmfSendStaged, heardAnnounces
-        case drainEvents, bleConnections, bleDisconnect, nomadnetFetch
+        case drainEvents, wakeOutboxReplay, bleConnections, bleDisconnect, nomadnetFetch
         case openLink, linkSend, linkIdentify, linkTeardown
         case ackInbox
         case attachInterface, detachInterface, nextHopInterface
@@ -366,6 +372,8 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             try c.encode(Op.heardAnnounces, forKey: .op)
         case .drainEvents:
             try c.encode(Op.drainEvents, forKey: .op)
+        case .wakeOutboxReplay:
+            try c.encode(Op.wakeOutboxReplay, forKey: .op)
         case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
             try c.encode(Op.lxmfSend, forKey: .op)
             try c.encode(destHashHex, forKey: .destHashHex)
@@ -457,6 +465,8 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             self = .heardAnnounces
         case .drainEvents:
             self = .drainEvents
+        case .wakeOutboxReplay:
+            self = .wakeOutboxReplay
         case .lxmfSend:
             self = .lxmfSend(
                 destHashHex: try c.decode(String.self, forKey: .destHashHex),

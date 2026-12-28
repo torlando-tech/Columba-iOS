@@ -15,9 +15,10 @@
 //      send) the proxy appends an `OutboxEntry` here. A successful append is
 //      reported as `.queued`; a failed append is reported as a send failure.
 //
-//    • DRAIN (NE side, `PythonNodeEngine.replayOutbox` at node start): once the
-//      in-NE Python node is fully up (transport + router + delivery destination),
-//      it drains the queue and replays each entry through `lxmfSend(...)`, which
+//    • DRAIN (NE side, `PythonNodeEngine.replayOutbox` at node start and after
+//      a durable-admission wake-up): once the in-NE Python node is fully up
+//      (transport + router + delivery destination), it drains the queue and
+//      replays each entry through `lxmfSend(...)`, which
 //      marshals into `rns_bridge.send_opportunistic`. The send is then packed +
 //      signed + queued by the Python LXMF layer exactly as a live IPC send would
 //      have been.

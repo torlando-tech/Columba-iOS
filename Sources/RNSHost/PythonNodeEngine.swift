@@ -285,11 +285,12 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// Arm the bounded outbox-retry loop (P1 #4). One task, started only while the
     /// node is up; it re-runs `replayOutbox()` every `replayRetryInterval` while the
     /// outbox still has entries, and stops itself the moment the queue drains or the
-    /// node stops. Idempotent: a re-start cancels any prior task before arming a new
-    /// one, so retry loops never stack. Safe to run alongside live sends because the
+    /// node stops. Idempotent: a re-start or explicit durable-admission wake-up
+    /// cancels any prior task before arming a new one, so retry loops never stack.
+    /// Safe to run alongside live sends because the
     /// retry is a single sequential task (one pass at a time) and `lxmfSend` dedups
     /// on `sendId` under the file lock.
-    private func armReplayRetry() {
+    func armReplayRetry() {
         stateLock.lock()
         guard isRunning else { stateLock.unlock(); return }
         replayRetryTask?.cancel()
@@ -550,8 +551,9 @@ final class PythonNodeEngine: @unchecked Sendable {
     }
 
     /// Replay any durable outbox entries through the (deduped) send path. Called
-    /// once at the end of `start()`, after the Python node is fully up (P1 #3:
-    /// stranded sends). Each entry is sent with its stable `sendId`; the dedup
+    /// at the end of `start()` and whenever the app wakes a healthy node after
+    /// durable admission (P1 #3: stranded sends). Each entry is sent with its
+    /// stable `sendId`; the dedup
     /// check means a send already recorded (from a live attempt whose reply was
     /// lost) is NOT re-sent, so replay is idempotent. A nil-id entry (pre-migration)
     /// is always sent.
