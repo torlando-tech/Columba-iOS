@@ -217,6 +217,9 @@ final class PythonNodeEngine: @unchecked Sendable {
         let restarting = !isRunning
         stateLock.unlock()
         if restarting {
+            // A new incarnation must re-establish its identity from
+            // `local_info`; never carry a previous incarnation's hash.
+            currentSourceIdentityHashHex = nil
             PythonNodeBridgeHook.shared.discardPendingEvents()
         }
         if PythonNodeRuntime.shared.state != .running {
@@ -269,6 +272,9 @@ final class PythonNodeEngine: @unchecked Sendable {
             return nil
         }
         stateLock.lock(); isRunning = true; stateLock.unlock()
+        // Clear before re-establishing: a failed identity lookup must leave
+        // the cache nil (fail-closed replay), not a stale previous value.
+        currentSourceIdentityHashHex = nil
         if let info = localInfo(),
            let obj = Self.dict(from: info),
            let hash = obj["identity_hash"] as? String, !hash.isEmpty {
@@ -359,6 +365,10 @@ final class PythonNodeEngine: @unchecked Sendable {
     func stop() -> Bool {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
+        // Drop the cached identity on every stop path (including the
+        // not-running early return) so a restart can never resurrect a
+        // stale identity from a previous incarnation.
+        currentSourceIdentityHashHex = nil
         guard PythonNodeRuntime.shared.state == .running else { return !isRunning }
         guard let reply = PythonNodeRuntime.shared.callBridge("stop", payload: Self.payload(kwargs: [:]) ?? "{}"), Self.parse(reply)?.ok == true else {
             ExtensionDiagLog.log("[RNS-HOST] stop failed; retaining process ownership")
@@ -603,6 +613,18 @@ final class PythonNodeEngine: @unchecked Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
+    /// Fail-closed identity gate for replay dispatch. A replay may dispatch
+    /// only when the running identity is known and, for owned entries, matches
+    /// the entry's source identity. Unowned (legacy) entries are stamped with
+    /// the running identity before the streaming pass, so a nil source with a
+    /// known running identity may dispatch; an unknown running identity holds
+    /// every entry, owned or not.
+    static func isReplayHeld(sourceIdentityHashHex: String?, currentSourceIdentityHashHex: String?) -> Bool {
+        guard let current = currentSourceIdentityHashHex else { return true }
+        guard let source = sourceIdentityHashHex else { return false }
+        return source != current
+    }
+
     /// Replay any durable outbox entries through the (deduped) send path. Called
     /// at the end of `start()` and whenever the app wakes a healthy node after
     /// durable admission (P1 #3: stranded sends). Each entry is sent with its
@@ -624,13 +646,28 @@ final class PythonNodeEngine: @unchecked Sendable {
         if let current = currentSourceIdentityHashHex {
             _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
         }
-        // Collect only staged file names while streaming, never the queue
+        // Record only staged file names while streaming, never the queue
         // itself: a large deferred backlog must not be materialized into
         // `Data` just to learn which staged files are still referenced.
-        // Any incomplete scan (header failure, undecodable frame, or appends
-        // after the snapshot) disables cleanup entirely.
-        var referencedFileNames: Set<String> = []
+        // References go to a disk-backed store, so neither the reference set
+        // nor the staging directory listing is ever materialized in memory.
+        // Any incomplete scan (header failure, undecodable frame, appends
+        // after the snapshot, or a failed reference record) disables cleanup
+        // entirely.
         var referenceScanComplete = true
+        let referenceStore: StagedReferenceStore?
+        do {
+            referenceStore = try StagedReferenceStore(containerURL: AppGroupPaths.containerURL())
+        } catch {
+            referenceStore = nil
+            referenceScanComplete = false
+        }
+        defer { referenceStore?.remove() }
+        func recordReference(_ fileName: String) {
+            if let referenceStore, !referenceStore.record(fileName) {
+                referenceScanComplete = false
+            }
+        }
         do {
             let result = try outboxReplay.queue.replay(large: { frame in
                 // Cancellation before the header is read leaves this frame's
@@ -653,10 +690,10 @@ final class PythonNodeEngine: @unchecked Sendable {
                 }
                 if let staged = header["staged_file"] as? [String: Any],
                    let fileName = staged["fileName"] as? String {
-                    referencedFileNames.insert(fileName)
+                    recordReference(fileName)
                 }
                 let source = header["source_identity_hash_hex"] as? String
-                if let source, let current = self.currentSourceIdentityHashHex, source != current {
+                if Self.isReplayHeld(sourceIdentityHashHex: source, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
                     return .held
                 }
                 let id = header["send_id"] as? String
@@ -677,15 +714,14 @@ final class PythonNodeEngine: @unchecked Sendable {
                     Self.removeReplayStagedFile(result["staged_file"])
                 }
                 return confirmed ? .confirmed : .retry
-            }, onStagedFile: { referencedFileNames.insert($0) },
+            }, onStagedFile: { recordReference($0) },
                onIncompleteScan: { referenceScanComplete = false },
                confirm: { entry in
                 if let fileName = entry.stagedFile?.fileName {
-                    referencedFileNames.insert(fileName)
+                    recordReference(fileName)
                 }
                 guard !Task.isCancelled else { return .retry }
-                if let source = entry.sourceIdentityHashHex,
-                   let current = self.currentSourceIdentityHashHex, source != current {
+                if Self.isReplayHeld(sourceIdentityHashHex: entry.sourceIdentityHashHex, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
                     return .held
                 }
                 if let id = entry.sendId,
@@ -704,10 +740,10 @@ final class PythonNodeEngine: @unchecked Sendable {
             // Reclaim staged files orphaned by failed admission, but only
             // when the streaming pass saw every entry: a partial reference
             // set could delete files still pending in the queue.
-            if referenceScanComplete {
+            if referenceScanComplete, let referenceStore {
                 AppGroupPaths.cleanupStaleStagedFields(
                     containerURL: AppGroupPaths.containerURL(),
-                    referencedFileNames: referencedFileNames
+                    referenceStore: referenceStore
                 )
             }
             return result

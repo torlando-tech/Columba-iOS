@@ -402,14 +402,56 @@ final class NodeHostContractTests: XCTestCase {
                 [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
                 ofItemAtPath: url.path)
         }
+        let store = try StagedReferenceStore(containerURL: root)
+        defer { store.remove() }
+        XCTAssertTrue(store.record("referenced.fields"))
         AppGroupPaths.cleanupStaleStagedFields(
-            containerURL: root, referencedFileNames: ["referenced.fields"])
+            containerURL: root, referenceStore: store)
         XCTAssertTrue(FileManager.default.fileExists(atPath: referenced.path),
                       "referenced staged files must be preserved")
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path),
                        "old unreferenced staged files must be reclaimed")
         XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path),
                       "recent (possibly in-flight) staged files must be preserved")
+    }
+
+    func testCleanupStaleStagedFieldsWithThousandsOfFiles() throws {
+        // Cleanup must stay constant-memory: references live on disk and the
+        // staging directory is enumerated incrementally, so thousands of
+        // staged files must not require a full listing or reference set.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = try XCTUnwrap(AppGroupPaths.stagedFieldsDirectoryURL(containerURL: root))
+        let count = 3000
+        let store = try StagedReferenceStore(containerURL: root)
+        defer { store.remove() }
+        for i in 0..<count {
+            let referenced = staged.appendingPathComponent("referenced-\(i).fields")
+            try Data("x".utf8).write(to: referenced)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
+                ofItemAtPath: referenced.path)
+            XCTAssertTrue(store.record("referenced-\(i).fields"))
+            let orphan = staged.appendingPathComponent("orphan-\(i).fields")
+            try Data("x".utf8).write(to: orphan)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-8 * 24 * 60 * 60)],
+                ofItemAtPath: orphan.path)
+        }
+        let recent = staged.appendingPathComponent("recent.fields")
+        try Data("x".utf8).write(to: recent)
+        AppGroupPaths.cleanupStaleStagedFields(containerURL: root, referenceStore: store)
+        for i in 0..<count {
+            XCTAssertTrue(FileManager.default.fileExists(
+                atPath: staged.appendingPathComponent("referenced-\(i).fields").path),
+                "referenced file \(i) must be preserved")
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: staged.appendingPathComponent("orphan-\(i).fields").path),
+                "old unreferenced file \(i) must be reclaimed")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path),
+                      "recent staged files must be preserved")
     }
 
     @MainActor

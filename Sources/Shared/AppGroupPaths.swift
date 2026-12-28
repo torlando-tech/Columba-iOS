@@ -335,23 +335,30 @@ public enum AppGroupPaths {
     /// files (possibly in-flight live sends) are preserved; only regular
     /// files older than `olderThan` (default 7 days, matching
     /// `cleanupStaleOutboundDrafts`) with no queue reference are removed.
+    ///
+    /// Constant-memory by construction: the staging directory is enumerated
+    /// one entry at a time and each candidate is checked against the
+    /// disk-backed `referenceStore`, so neither the full directory listing
+    /// nor a full in-memory reference set is ever materialized. Callers must
+    /// only invoke this after a complete reference scan; an incomplete scan
+    /// must skip cleanup entirely (see `PythonNodeEngine.replayOutbox`).
     public static func cleanupStaleStagedFields(
         containerURL: URL? = nil,
         olderThan date: Date = Date().addingTimeInterval(-7.0 * 24 * 60 * 60),
-        referencedFileNames: Set<String> = [],
-        excluding excludedURLs: Set<URL> = []
+        referenceStore: StagedReferenceStore
     ) {
         guard let directory = stagedFieldsDirectoryURL(containerURL: containerURL),
-              let urls = try? FileManager.default.contentsOfDirectory(
+              let enumerator = FileManager.default.enumerator(
                 at: directory,
                 includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
               ) else {
             return
         }
-        for url in urls {
-            if referencedFileNames.contains(url.lastPathComponent)
-                || excludedURLs.contains(url.standardizedFileURL) { continue }
+        while let url = enumerator.nextObject() as? URL {
+            let name = url.lastPathComponent
+            guard !name.hasPrefix(".") else { continue }
+            if referenceStore.contains(name) { continue }
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
                   values.isRegularFile == true,
                   let modified = values.contentModificationDate,
@@ -400,6 +407,99 @@ public enum AppGroupPaths {
             .appendingPathComponent("ne-wire", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+}
+
+/// Disk-backed set of staged file names referenced by the durable outbox.
+///
+/// References are appended to one of 256 bucket files (keyed by an FNV-1a
+/// hash of the name) inside a hidden directory under the staged-fields
+/// directory, and membership checks stream only the relevant bucket file.
+/// Neither the reference set nor the bucket contents are ever materialized
+/// in memory, so cleanup stays constant-memory regardless of queue or
+/// staging-directory size. The store is a transient scratch artifact: the
+/// caller owns its lifecycle and must `remove()` it once cleanup (or the
+/// decision to skip cleanup) is done.
+public final class StagedReferenceStore {
+
+    public enum StoreError: Error {
+        case containerUnavailable
+    }
+
+    private static let bucketCount = 256
+    private static let chunkSize = 64 * 1024
+
+    private let directory: URL
+
+    public init(containerURL: URL?) throws {
+        guard let staged = AppGroupPaths.stagedFieldsDirectoryURL(containerURL: containerURL) else {
+            throw StoreError.containerUnavailable
+        }
+        let directory = staged.appendingPathComponent(
+            ".staged-reference-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory
+    }
+
+    private static func bucket(for fileName: String) -> Int {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in fileName.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return Int(hash % UInt64(bucketCount))
+    }
+
+    private func bucketURL(for fileName: String) -> URL {
+        directory.appendingPathComponent("\(Self.bucket(for: fileName))")
+    }
+
+    /// Append one referenced file name to its bucket file. Returns `false`
+    /// on any I/O failure; callers must treat a failed record as an
+    /// incomplete reference scan and skip cleanup.
+    @discardableResult
+    public func record(_ fileName: String) -> Bool {
+        let url = bucketURL(for: fileName)
+        do {
+            let handle: FileHandle
+            if FileManager.default.fileExists(atPath: url.path) {
+                handle = try FileHandle(forUpdating: url)
+                try handle.seekToEnd()
+            } else {
+                guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return false }
+                handle = try FileHandle(forWritingTo: url)
+            }
+            defer { try? handle.close() }
+            try handle.write(contentsOf: Data((fileName + "\n").utf8))
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Stream the name's bucket file one chunk at a time, comparing each
+    /// line against `fileName` without materializing the bucket.
+    public func contains(_ fileName: String) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: bucketURL(for: fileName)) else { return false }
+        defer { try? handle.close() }
+        let target = Data(fileName.utf8)
+        var line = Data()
+        while let chunk = try? handle.read(upToCount: Self.chunkSize), !chunk.isEmpty {
+            for byte in chunk {
+                if byte == 0x0A {
+                    if line == target { return true }
+                    line.removeAll(keepingCapacity: true)
+                } else {
+                    line.append(byte)
+                }
+            }
+        }
+        return line == target
+    }
+
+    /// Remove the store's bucket files and hidden directory.
+    public func remove() {
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 
