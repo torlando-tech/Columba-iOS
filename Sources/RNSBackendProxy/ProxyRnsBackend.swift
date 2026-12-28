@@ -93,8 +93,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     private let eventStream: AsyncStream<BackendEvent>
     private let eventContinuation: AsyncStream<BackendEvent>.Continuation
 
-    public convenience init(send: @escaping @Sendable (Data) async -> Data?) {
-        self.init(send: send, outboxQueue: OutboxQueue())
+    public convenience init(send: @escaping @Sendable (Data) async -> Data?) throws {
+        self.init(send: send, outboxQueue: try OutboxQueue())
     }
 
     init(send: @escaping @Sendable (Data) async -> Data?, outboxQueue: OutboxQueue) {

@@ -47,6 +47,14 @@ import Foundation
 
 // MARK: - OutboxQueue
 
+public enum OutboxQueueError: Error, LocalizedError, Equatable {
+    case sharedStorageUnavailable
+
+    public var errorDescription: String? {
+        "The shared App Group outbox is unavailable."
+    }
+}
+
 /// Durable App-Group queue of pending outbound LXMF sends. The app appends on an
 /// IPC failure. The node streams a snapshot and prunes confirmed frames.
 ///
@@ -85,14 +93,12 @@ public final class OutboxQueue: @unchecked Sendable {
     ///     `appGroupIdentifier` constant both targets already use).
     ///   - name: File name within the container. Defaults to `defaultFileName`
     ///     (`"outbox"`). Each name gets its own backing file + its own `.lock` file.
-    public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) {
+    /// - Throws: `sharedStorageUnavailable` when the App Group container cannot be resolved.
+    public init(appGroupIdentifier: String = appGroupIdentifier, name: String = OutboxQueue.defaultFileName) throws {
         guard let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) else {
-            // Fallback to tmp if the App-Group container is unavailable (shouldn't
-            // happen in production — same fallback posture as `SharedFrameQueue`).
-            self.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-            return
+            throw OutboxQueueError.sharedStorageUnavailable
         }
         self.fileURL = containerURL.appendingPathComponent(name)
     }

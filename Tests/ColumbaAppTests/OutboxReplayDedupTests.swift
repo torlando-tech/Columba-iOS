@@ -10,19 +10,19 @@ import Foundation
 /// naive "unconditional drain" would then send it twice). A nil-id entry
 /// (pre-migration / unknown) is always a replay target.
 ///
-/// Each test gets its OWN backing files (a unique `name` under the tmp fallback,
-/// since the App-Group container is absent on the simulator) so tests are
-/// hermetic and order-independent.
+/// Each test gets its OWN explicitly injected backing files (a unique name in
+/// the temporary directory, since the App-Group container is absent on the
+/// simulator) so tests are hermetic and order-independent.
 final class OutboxReplayDedupTests: XCTestCase {
 
     /// An isolated coordinator whose outbox + sent-id store live in fresh, unique
-    /// temp files (the `name` differs per call; an invalid app group forces the
-    /// tmp fallback deterministically on the simulator).
+    /// explicitly injected temporary files.
     private func isolated() -> OutboxReplayCoordinator {
         let name = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory
         return OutboxReplayCoordinator(
-            queue: OutboxQueue(appGroupIdentifier: "group.test.nonexistent", name: "ob-\(name)"),
-            sentIds: SentIdStore(appGroupIdentifier: "group.test.nonexistent", name: "si-\(name)")
+            queue: OutboxQueue(fileURL: root.appendingPathComponent("ob-\(name)")),
+            sentIds: SentIdStore(tempFileURL: root.appendingPathComponent("si-\(name)"))
         )
     }
 
@@ -36,6 +36,24 @@ final class OutboxReplayDedupTests: XCTestCase {
             sendId: sendId,
             createdAt: 1_700_000_000.0
         )
+    }
+
+    func testProductionInitializationFailsWithoutSharedStorage() {
+        let group = "group.test.nonexistent.\(UUID().uuidString)"
+        XCTAssertThrowsError(try OutboxQueue(appGroupIdentifier: group)) { error in
+            XCTAssertEqual(error as? OutboxQueueError, .sharedStorageUnavailable)
+        }
+    }
+
+    func testInjectedTemporaryStorageStillAdmitsEntries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
+        let record = entry(sendId: "injected")
+
+        XCTAssertTrue(queue.append(record))
+        XCTAssertEqual(queue.pending(), [record])
     }
 
     func testStreamingReplayPreservesDeferredFailedAndConcurrentAppends() throws {

@@ -182,9 +182,14 @@ final class RuntimeFlavorTests: XCTestCase {
     }
 
     @MainActor
-    func testBothHostsUseTheSameBackendFacade() {
+    func testBothHostsUseTheSameBackendFacade() throws {
         for mode in NodeHostingMode.allCases {
-            let backend = BackendFactory.make(mode: mode, proxySend: { _ in nil })
+            let queue = OutboxQueue(
+                fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            )
+            let backend = try BackendFactory.make(
+                mode: mode, proxySend: { _ in nil }, outboxQueue: queue
+            )
             XCTAssertTrue(backend is ProxyRnsBackend)
         }
     }

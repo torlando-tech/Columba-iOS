@@ -31,8 +31,8 @@ public struct OutboxReplayCoordinator: @unchecked Sendable {
 
     /// Default: both backings live in the shared App-Group container (the
     /// production configuration).
-    public init(appGroupIdentifier: String = appGroupIdentifier) {
-        self.queue = OutboxQueue(appGroupIdentifier: appGroupIdentifier)
+    public init(appGroupIdentifier: String = appGroupIdentifier) throws {
+        self.queue = try OutboxQueue(appGroupIdentifier: appGroupIdentifier)
         self.sentIds = SentIdStore(appGroupIdentifier: appGroupIdentifier)
     }
 
