@@ -63,7 +63,8 @@ do {
             binary = Path(temp) / "probe"
             shared = ROOT / "Sources/Shared"
             subprocess.run(["swiftc", "-O", shared / "OutboxEntry.swift",
-                            shared / "OutboxQueue.swift", main, "-o", binary], check=True)
+                            shared / "AppGroupPaths.swift", shared / "OutboxQueue.swift",
+                            main, "-o", binary], check=True)
             result = subprocess.run([binary, Path(temp) / "queue"], capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print(result.stdout)
