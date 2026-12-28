@@ -287,11 +287,12 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// Arm the bounded outbox-retry loop (P1 #4). One task, started only while the
     /// node is up; it re-runs `replayOutbox()` every `replayRetryInterval` while the
     /// outbox still has entries, and stops itself the moment the queue drains or the
-    /// node stops. Idempotent: a re-start cancels any prior task before arming a new
-    /// one, so retry loops never stack. Safe to run alongside live sends because the
+    /// node stops. Idempotent: a re-start or explicit durable-admission wake-up
+    /// cancels any prior task before arming a new one, so retry loops never stack.
+    /// Safe to run alongside live sends because the
     /// retry is a single sequential task (one pass at a time) and `lxmfSend` dedups
     /// on `sendId` under the file lock.
-    private func armReplayRetry() {
+    func armReplayRetry() {
         stateLock.lock()
         guard isRunning else { stateLock.unlock(); return }
         replayRetryTask?.cancel()
@@ -475,8 +476,10 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// `sentIds`, the send was already delivered (a lost live reply led the app to
     /// re-queue the same id) - skip it and return a "committed" dict so the caller
     /// treats it as sent. Otherwise send and, on a committed (`ok`) result, record
-    /// the id so a later drain/restart does not send it again.
-    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false) -> [String: Any]? {
+    /// the id so a later drain/restart does not send it again. When a fields
+    /// descriptor is supplied, live bytes are borrowed from that file instead of
+    /// being hex-encoded; replay callers keep the existing inline/frame paths.
+    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false, fieldsDescriptor: Int32? = nil, fieldsOffset: UInt64 = 0, fieldsLength: Int = 0) -> [String: Any]? {
         guard let outboxReplay = try? self.outboxReplay.get() else {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend unavailable: durable outbox initialization failed")
             return ["ok": false, "reason": "durable-outbox-unavailable"]
@@ -485,14 +488,30 @@ final class PythonNodeEngine: @unchecked Sendable {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
-        var res = Self.dict(from: call("send_opportunistic", kwargs: [
-            "dest_hash_hex": destHashHex,
-            "content": content,
-            "method": method,
-            "fields_hex": fieldsHex,
-            "replay": replay,
-            "failure_fallback_method": failureFallbackMethod ?? "",
-        ]))
+        var res: [String: Any]?
+        if let fieldsDescriptor {
+            // Live attachment bytes stay in a borrowed file. Python copies the
+            // range into its file-backed Body before this synchronous call ends.
+            res = Self.dict(from: call("send_fields_file", kwargs: [
+                "fd": Int(fieldsDescriptor),
+                "offset": fieldsOffset,
+                "length": fieldsLength,
+                "dest_hash_hex": destHashHex,
+                "content": content,
+                "method": method,
+                "replay": replay,
+                "failure_fallback_method": failureFallbackMethod ?? "",
+            ]))
+        } else {
+            res = Self.dict(from: call("send_opportunistic", kwargs: [
+                "dest_hash_hex": destHashHex,
+                "content": content,
+                "method": method,
+                "fields_hex": fieldsHex,
+                "replay": replay,
+                "failure_fallback_method": failureFallbackMethod ?? "",
+            ]))
+        }
         // Log every send outcome (success AND the failure reason) so the send
         // path is observable in ext-diag.log. Previously only dedup-skip and a
         // persist-warning were logged, so a plain send or a "requesting-path" /
@@ -505,7 +524,7 @@ final class PythonNodeEngine: @unchecked Sendable {
         } else {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend dest=\(String(destHashHex.prefix(8))) method=\(method) sendId=\(sendId ?? "nil") ok=false reason=python-returned-nil")
         }
-        if let sendId, res?["ok"] as? Bool == true {
+        if let sendId, let result = res, result["ok"] as? Bool == true {
             // P1 #5: a send that committed but whose id could NOT be persisted
             // degrades the lost-reply double-send guard - the next drain/restart
             // would find no saved id and re-send this message. We do NOT flip the
@@ -516,15 +535,33 @@ final class PythonNodeEngine: @unchecked Sendable {
             let persisted = outboxReplay.markSent(sendId)
             if !persisted {
                 ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: sendId committed but NOT persisted to the sent-id store - lost-reply double-send guard is degraded for this send (id=\(sendId))")
-                res?["id_persisted"] = false
+                var updatedResult = result
+                updatedResult["id_persisted"] = false
+                res = updatedResult
             }
         }
         return res
     }
 
+    private static func removeReplayStagedFile(_ value: Any?) {
+        guard let staged = value as? [String: Any],
+              let fileName = staged["fileName"] as? String,
+              let offset = (staged["offset"] as? NSNumber)?.uint64Value,
+              let length = (staged["length"] as? NSNumber)?.uint64Value,
+              let reference = try? StagedFileReference(
+                fileName: fileName, offset: offset, length: length
+              ), let url = AppGroupPaths.stagedFileURL(
+                reference, containerURL: AppGroupPaths.containerURL()
+              ) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
     /// Replay any durable outbox entries through the (deduped) send path. Called
-    /// once at the end of `start()`, after the Python node is fully up (P1 #3:
-    /// stranded sends). Each entry is sent with its stable `sendId`; the dedup
+    /// at the end of `start()` and whenever the app wakes a healthy node after
+    /// durable admission (P1 #3: stranded sends). Each entry is sent with its
+    /// stable `sendId`; the dedup
     /// check means a send already recorded (from a live attempt whose reply was
     /// lost) is NOT re-sent, so replay is idempotent. A nil-id entry (pre-migration)
     /// is always sent.
@@ -542,17 +579,29 @@ final class PythonNodeEngine: @unchecked Sendable {
         do {
             return try outboxReplay.queue.replay(large: { frame in
                 guard !Task.isCancelled else { return .retry }
-                let args: [String: Any] = [
+                var args: [String: Any] = [
                     "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
                 ]
                 guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else { return .retry }
                 if header["unreadable"] as? Bool == true { return .unreadable }
                 let id = header["send_id"] as? String
-                if let id, outboxReplay.sentIds.contains(id) { return .confirmed }
+                if let id, outboxReplay.sentIds.contains(id) {
+                    Self.removeReplayStagedFile(header["staged_file"])
+                    return .confirmed
+                }
+                if let stagingDirectory = AppGroupPaths.stagedFieldsDirectoryURL(
+                    containerURL: AppGroupPaths.containerURL()
+                ) {
+                    args["staging_dir"] = stagingDirectory.path
+                }
                 guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
                 if result["unreadable"] as? Bool == true { return .unreadable }
                 guard result["ok"] as? Bool == true else { return .retry }
-                return outboxReplay.markSent(id) ? .confirmed : .retry
+                let confirmed = outboxReplay.markSent(id)
+                if confirmed {
+                    Self.removeReplayStagedFile(result["staged_file"])
+                }
+                return confirmed ? .confirmed : .retry
             }, confirm: { entry in
                 guard !Task.isCancelled else { return false }
                 if let id = entry.sendId, outboxReplay.sentIds.contains(id) { return true }

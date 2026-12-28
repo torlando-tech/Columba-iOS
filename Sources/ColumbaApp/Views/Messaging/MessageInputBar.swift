@@ -175,7 +175,7 @@ struct MessageInputBar: View {
 
     @Binding var text: String
     @Binding var attachedImage: UIImage?
-    @Binding var attachedFiles: [FileAttachment]
+    @Binding var attachedFiles: [RnsFileAttachment]
     var replyToMessage: Message?
     var onDismissReply: (() -> Void)?
     var onSend: () -> Void

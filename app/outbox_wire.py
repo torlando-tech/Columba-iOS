@@ -19,6 +19,9 @@ import RNS
 from RNS.vendor import umsgpack as mp
 
 _CHUNK = 64 * 1024
+# Small live messages retain LXMF's ordinary packet representation. Larger
+# field maps use FileMessage and its disk-backed resource representation.
+LIVE_INLINE_FIELDS_MAX_BYTES = 64 * 1024
 _BODY = re.compile(rb'[,{]\s*"(content|fieldsData)"\s*:\s*"')
 
 
@@ -154,6 +157,28 @@ class Body:
     def __init__(self):
         self.content = tempfile.TemporaryFile()
         self.fields = tempfile.TemporaryFile()
+
+    def write_content(self, text):
+        """Write a live message body without a payload-sized UTF-8 copy."""
+        for start in range(0, len(text), _CHUNK):
+            self.content.write(text[start:start + _CHUNK].encode("utf-8"))
+        self.content.flush()
+
+    def copy_fields(self, fd, offset, length):
+        """Copy exactly `length` raw MessagePack bytes through bounded preads."""
+        if offset < 0 or length < 0:
+            raise ValueError("invalid fields file range")
+        if os.fstat(fd).st_size < offset + length:
+            raise ValueError("truncated fields file")
+        remaining = length
+        while remaining:
+            chunk = os.pread(fd, min(_CHUNK, remaining), offset)
+            if not chunk:
+                raise ValueError("truncated fields file")
+            self.fields.write(chunk)
+            offset += len(chunk)
+            remaining -= len(chunk)
+        self.fields.flush()
 
     def payload(self, timestamp, stamp=None):
         yield (b"\x94" if stamp is None else b"\x95") + mp.packb(timestamp) + mp.packb(b"")

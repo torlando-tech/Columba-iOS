@@ -28,12 +28,75 @@ public enum LxmfFieldCodec {
         return packMsgPack(value(fromFieldMap: fields))
     }
 
+    /// Write a canonical field map directly to `url` using a bounded output
+    /// buffer. When `fileAttachments` is supplied, FIELD_FILE_ATTACHMENTS is
+    /// emitted from those typed inputs so a file-backed attachment is read in
+    /// chunks instead of being copied into `data`. The optional list must be
+    /// nil when an `extraFields` entry already owns FIELD_FILE_ATTACHMENTS.
+    /// Returns the exact byte count; an empty map produces an empty file, like
+    /// `pack(_:)`.
+    public static func write(
+        _ fields: [UInt8: Any],
+        to url: URL,
+        fileAttachments: [RnsFileAttachment]? = nil,
+        chunkSize: Int = 64 * 1024
+    ) throws -> UInt64 {
+        guard chunkSize > 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        do {
+            let writer = MessagePackStreamWriter(handle: handle, chunkSize: chunkSize)
+            if fields.isEmpty {
+                try writer.finish()
+            } else {
+                let root = value(fromFieldMap: fields)
+                if let fileAttachments, case .map(let map) = root {
+                    let attachmentKey = MessagePackValue.uint(UInt64(LxmfFields.FIELD_FILE_ATTACHMENTS))
+                    try writer.writeMapHeader(count: map.count)
+                    let keys = map.keys.sorted {
+                        MsgPack.msgpackSortKey($0) < MsgPack.msgpackSortKey($1)
+                    }
+                    for key in keys {
+                        try writer.write(key)
+                        guard let value = map[key] else { continue }
+                        if key == attachmentKey {
+                            try writer.writeArrayHeader(count: fileAttachments.count)
+                            for attachment in fileAttachments {
+                                try writer.writeArrayHeader(count: 2)
+                                try writer.write(.string(attachment.name))
+                                if let fileURL = attachment.fileURL {
+                                    try writer.writeBinaryFile(fileURL)
+                                } else {
+                                    try writer.write(.binary(attachment.data))
+                                }
+                            }
+                        } else {
+                            try writer.write(value)
+                        }
+                    }
+                } else {
+                    try writer.write(root)
+                }
+                try writer.finish()
+            }
+            try handle.synchronize()
+            try handle.close()
+            return writer.count
+        } catch {
+            try? handle.close()
+            throw error
+        }
+    }
+
     /// Build the canonical on-wire LXMF field map from typed send params, shared
     /// by both backends so they encode identically: FIELD_IMAGE (0x06) =
     /// [format, bytes]; FIELD_FILE_ATTACHMENTS (0x05) = [[name, bytes], …];
     /// FIELD_ICON_APPEARANCE (0x04); FIELD_REPLY_HASH (0x30) = raw target-hash
     /// bytes + optional FIELD_REPLY_QUOTE (0x31). `extraFields` (pre-encoded raw
-    /// bytes, e.g. telemetry/custom-meta) are merged last.
+    /// bytes, e.g. telemetry/custom-meta) are merged last. `loadFileBackedData`
+    /// is true for legacy in-memory packing; live streaming passes false.
     public static func buildFieldMap(
         imageData: Data?,
         imageFormat: String?,
@@ -42,14 +105,23 @@ public enum LxmfFieldCodec {
         iconAppearance: IconAppearance?,
         replyToMessageHashHex: String?,
         replyQuotedContent: String?,
-        extraFields: [UInt8: Data]?
+        extraFields: [UInt8: Data]?,
+        loadFileBackedData: Bool = true
     ) -> [UInt8: Any] {
         var fields: [UInt8: Any] = [:]
         if let imageData, let imageFormat {
             fields[LxmfFields.FIELD_IMAGE] = [imageFormat, imageData] as [Any]
         }
         if let fileAttachments, !fileAttachments.isEmpty {
-            fields[LxmfFields.FIELD_FILE_ATTACHMENTS] = fileAttachments.map { [$0.name, $0.data] as [Any] }
+            fields[LxmfFields.FIELD_FILE_ATTACHMENTS] = fileAttachments.map { attachment in
+                if loadFileBackedData, let fileURL = attachment.fileURL {
+                    // Legacy pack(_:) callers get the same bytes as a data-backed
+                    // attachment. The live streaming path opts out and reads the
+                    // URL directly in bounded chunks instead.
+                    return [attachment.name, (try? Data(contentsOf: fileURL)) ?? Data()] as [Any]
+                }
+                return [attachment.name, attachment.data] as [Any]
+            }
         }
         if let audioAttachment {
             // FIELD_AUDIO (0x07) = [mode, bytes]. The mode is a plain Int so it

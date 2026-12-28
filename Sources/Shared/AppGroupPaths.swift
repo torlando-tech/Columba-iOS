@@ -55,6 +55,14 @@ public enum AppGroupPaths {
     /// (typed facade) and the NE (node owner) — both open the SAME file.
     private static let nodeServiceStoreFileName = "columba-node.db"
 
+    /// Live outbound fields awaiting an NE descriptor handoff. These files live
+    /// beside the durable stores, never in a process-local temporary directory.
+    private static let stagedFieldsDirectoryName = "staged-fields"
+
+    /// Composer-owned ordinary file attachments awaiting a send. Kept separate
+    /// from staged-fields because these are source drafts, not packed IPC data.
+    private static let outboundDraftsDirectoryName = "outbound-drafts"
+
     // MARK: - Public API
 
     /// The App-Group container root, or `nil` when the container is unavailable
@@ -139,6 +147,87 @@ public enum AppGroupPaths {
     /// Returns `nil` when the App-Group container is unavailable.
     public static func rnsConfigDirectoryURL(identityHashHex: String) -> URL? {
         perIdentityDirectoryURL(identityHashHex: identityHashHex)
+    }
+
+    /// Directory holding packed outbound fields staged for live IPC. Passing a
+    /// container explicitly is important for tests and for callers that already
+    /// know the App Group is unavailable: nil never triggers a temporary fallback.
+    public static func stagedFieldsDirectoryURL(containerURL: URL?) -> URL? {
+        guard let containerURL else { return nil }
+        let dir = containerURL
+            .appendingPathComponent(columbaDirectoryName, isDirectory: true)
+            .appendingPathComponent(stagedFieldsDirectoryName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Directory holding composer-owned ordinary file attachments. The app
+    /// copies a security-scoped import here so the draft remains readable after
+    /// the picker callback releases its security-scoped access.
+    public static func outboundDraftDirectoryURL(containerURL: URL? = nil) -> URL? {
+        guard let container = containerURL ?? AppGroupPaths.containerURL() else { return nil }
+        let dir = container
+            .appendingPathComponent(columbaDirectoryName, isDirectory: true)
+            .appendingPathComponent(outboundDraftsDirectoryName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Remove one composer draft, refusing paths outside the outbound-drafts
+    /// directory. Callers use this only after the awaited send has completed.
+    public static func removeOutboundDraft(_ url: URL, containerURL: URL? = nil) {
+        guard let directory = outboundDraftDirectoryURL(containerURL: containerURL),
+              url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL else {
+            return
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Best-effort cleanup of old, unreferenced composer drafts. Current drafts
+    /// can be excluded by the caller; packed staged-fields are never touched.
+    public static func cleanupStaleOutboundDrafts(
+        containerURL: URL? = nil,
+        olderThan date: Date = Date().addingTimeInterval(-7.0 * 24 * 60 * 60),
+        excluding excludedURLs: Set<URL> = []
+    ) {
+        guard let directory = outboundDraftDirectoryURL(containerURL: containerURL),
+              let urls = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return
+        }
+        for url in urls {
+            if excludedURLs.contains(url.standardizedFileURL) { continue }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate,
+                  modified < date else {
+                continue
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Resolve a staged reference only as a direct child of the staged-fields
+    /// directory. Basename and range validation are shared with the wire codec.
+    public static func stagedFileURL(_ reference: StagedFileReference, containerURL: URL?) -> URL? {
+        guard StagedFileReference.isValid(
+            fileName: reference.fileName, offset: reference.offset, length: reference.length
+        ), let directory = stagedFieldsDirectoryURL(containerURL: containerURL) else {
+            return nil
+        }
+        let url = directory.appendingPathComponent(reference.fileName)
+        guard url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL else {
+            return nil
+        }
+        return url
     }
 
     /// Directory holding durable inbound LXMF wire sidecars for large messages.

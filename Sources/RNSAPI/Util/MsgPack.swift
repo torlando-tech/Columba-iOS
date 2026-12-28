@@ -20,6 +20,7 @@ import Foundation
 
 public enum MessagePackError: Error, Sendable {
     case malformedData
+    case valueTooLarge
 }
 
 /// Pack a value into MessagePack-encoded bytes.
@@ -42,7 +43,7 @@ public func unpackMsgPack(_ data: Data) throws -> MessagePackValue {
     return value
 }
 
-private enum MsgPack {
+enum MsgPack {
     struct Cursor {
         let data: Data
         var index: Data.Index
@@ -125,7 +126,7 @@ private enum MsgPack {
         }
     }
 
-    private static func msgpackSortKey(_ v: MessagePackValue) -> String {
+    static func msgpackSortKey(_ v: MessagePackValue) -> String {
         switch v {
         case .uint(let u): return String(format: "0:%020d", u)
         case .int(let i):  return String(format: "1:%020d", i + (Int64.max / 2))
@@ -163,9 +164,7 @@ private enum MsgPack {
         }
     }
 
-    private static func packStr(_ s: String, into out: inout Data) {
-        let bytes = Data(s.utf8)
-        let n = bytes.count
+    static func packStringHeader(count n: Int, into out: inout Data) {
         if n <= 0x1f {
             out.append(0xa0 | UInt8(n))
         } else if n <= UInt8.max {
@@ -175,11 +174,15 @@ private enum MsgPack {
         } else {
             out.append(0xdb); appendBigEndian(UInt32(n), into: &out)
         }
+    }
+
+    static func packStr(_ s: String, into out: inout Data) {
+        let bytes = Data(s.utf8)
+        packStringHeader(count: bytes.count, into: &out)
         out.append(bytes)
     }
 
-    private static func packBin(_ d: Data, into out: inout Data) {
-        let n = d.count
+    static func packBinaryHeader(count n: Int, into out: inout Data) {
         if n <= UInt8.max {
             out.append(0xc4); out.append(UInt8(n))
         } else if n <= UInt16.max {
@@ -187,10 +190,14 @@ private enum MsgPack {
         } else {
             out.append(0xc6); appendBigEndian(UInt32(n), into: &out)
         }
+    }
+
+    static func packBin(_ d: Data, into out: inout Data) {
+        packBinaryHeader(count: d.count, into: &out)
         out.append(d)
     }
 
-    private static func packArrayHeader(count n: Int, into out: inout Data) {
+    static func packArrayHeader(count n: Int, into out: inout Data) {
         if n <= 0x0f {
             out.append(0x90 | UInt8(n))
         } else if n <= UInt16.max {
@@ -200,7 +207,7 @@ private enum MsgPack {
         }
     }
 
-    private static func packMapHeader(count n: Int, into out: inout Data) {
+    static func packMapHeader(count n: Int, into out: inout Data) {
         if n <= 0x0f {
             out.append(0x80 | UInt8(n))
         } else if n <= UInt16.max {
@@ -338,5 +345,133 @@ private enum MsgPack {
             dict[k] = v
         }
         return .map(dict)
+    }
+}
+
+/// MessagePack encoder with a fixed-size output buffer. Binary and file
+/// payloads are appended as slices/chunks; no complete packed representation is
+/// materialized. The header primitives are shared with `MsgPack.pack` so the
+/// streamed bytes are canonical rather than a second wire dialect.
+final class MessagePackStreamWriter {
+    private let handle: FileHandle
+    private let chunkSize: Int
+    private var buffer = Data()
+    private var written: UInt64 = 0
+
+    var count: UInt64 { written }
+
+    init(handle: FileHandle, chunkSize: Int = 64 * 1024) {
+        precondition(chunkSize > 0)
+        self.handle = handle
+        self.chunkSize = chunkSize
+        self.buffer.reserveCapacity(chunkSize)
+    }
+
+    func write(_ value: MessagePackValue) throws {
+        switch value {
+        case .binary(let data):
+            try writeBinaryHeader(count: data.count)
+            try append(data)
+        case .string(let string):
+            try writeString(string)
+        case .array(let values):
+            try writeArrayHeader(count: values.count)
+            for value in values { try write(value) }
+        case .map(let dictionary):
+            try writeMapHeader(count: dictionary.count)
+            let keys = dictionary.keys.sorted {
+                MsgPack.msgpackSortKey($0) < MsgPack.msgpackSortKey($1)
+            }
+            for key in keys {
+                try write(key)
+                if let value = dictionary[key] { try write(value) }
+            }
+        default:
+            var encoded = Data()
+            MsgPack.pack(value, into: &encoded)
+            try append(encoded)
+        }
+    }
+
+    func writeMapHeader(count: Int) throws {
+        var encoded = Data()
+        MsgPack.packMapHeader(count: count, into: &encoded)
+        try append(encoded)
+    }
+
+    func writeArrayHeader(count: Int) throws {
+        var encoded = Data()
+        MsgPack.packArrayHeader(count: count, into: &encoded)
+        try append(encoded)
+    }
+
+    func writeBinaryFile(_ url: URL) throws {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.uint64Value,
+              size <= UInt64(UInt32.max), size <= UInt64(Int.max) else {
+            throw MessagePackError.valueTooLarge
+        }
+        try writeBinaryHeader(count: Int(size))
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        var remaining = Int(size)
+        while remaining > 0 {
+            guard let chunk = try input.read(upToCount: min(remaining, chunkSize)),
+                  !chunk.isEmpty else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try append(chunk)
+            remaining -= chunk.count
+        }
+    }
+
+    func finish() throws {
+        try flush()
+    }
+
+    private func writeBinaryHeader(count: Int) throws {
+        guard count >= 0, count <= Int(UInt32.max) else {
+            throw MessagePackError.valueTooLarge
+        }
+        var encoded = Data()
+        MsgPack.packBinaryHeader(count: count, into: &encoded)
+        try append(encoded)
+    }
+
+    private func writeString(_ string: String) throws {
+        let length = string.utf8.count
+        guard length <= Int(UInt32.max) else { throw MessagePackError.valueTooLarge }
+        var header = Data()
+        MsgPack.packStringHeader(count: length, into: &header)
+        try append(header)
+        try string.withCString { pointer in
+            var offset = 0
+            while offset < length {
+                let count = min(length - offset, chunkSize)
+                let bytes = Data(
+                    bytes: UnsafeRawPointer(pointer.advanced(by: offset)), count: count
+                )
+                try append(bytes)
+                offset += count
+            }
+        }
+    }
+
+    private func append(_ data: Data) throws {
+        var index = data.startIndex
+        while index < data.endIndex {
+            let count = min(chunkSize - buffer.count, data.distance(from: index, to: data.endIndex))
+            let end = data.index(index, offsetBy: count)
+            buffer.append(contentsOf: data[index..<end])
+            index = end
+            if buffer.count == chunkSize { try flush() }
+        }
+    }
+
+    private func flush() throws {
+        guard !buffer.isEmpty else { return }
+        try handle.write(contentsOf: buffer)
+        written += UInt64(buffer.count)
+        buffer.removeAll(keepingCapacity: true)
     }
 }

@@ -13,6 +13,7 @@ class UnifiedHostingContracts(unittest.TestCase):
     def test_production_command_storage_and_ownership_contracts(self):
         sources = [
             "Sources/Shared/ProxyIPC.swift",
+            "Sources/Shared/AppGroupPaths.swift",
             "Sources/Shared/OutboxEntry.swift",
             "Sources/Shared/NodeHostingMode.swift",
             "Sources/Shared/NodeStateMigration.swift",
