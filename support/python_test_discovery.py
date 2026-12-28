@@ -50,6 +50,7 @@ REGISTRY = {
     "Tests/static/test_ios_rnode_stale_bond_contract.py": ("static", "unittest"),
     "Tests/static/test_ios_stamp_runtime_hardening.py": ("static", "unittest"),
     "Tests/static/test_ios_voice_call_history_contract.py": ("static", "unittest"),
+    "Tests/static/test_lint_baselines.py": ("static", "unittest"),
     "Tests/static/test_low_memory_resource_receive.py": ("reference", "unittest"),
     "Tests/static/test_lxma_deep_link_lifecycle.py": ("static", "unittest"),
     "Tests/static/test_lxst_voice_call_routing.py": ("static", "unittest"),
