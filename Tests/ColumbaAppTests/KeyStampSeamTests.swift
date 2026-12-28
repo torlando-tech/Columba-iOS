@@ -122,6 +122,51 @@ final class KeyStampSeamTests: XCTestCase {
         wait(for: [finished], timeout: 5)
     }
 
+    func testBridgeRetainsRoundsWhenCancellationIsReported() throws {
+        let requests = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: requestName)
+        let responses = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: responseName)
+        let bridge = self.bridge
+        let material = self.material
+        let target = self.easyTarget
+        let startResult = OSAllocatedUnfairLock(initialState: UInt64(0))
+        let started = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            startResult.withLock { $0 = bridge.start(material: material, target: target) }
+            started.signal()
+        }
+
+        var requestID: UInt64 = 0
+        let deadline = CFAbsoluteTimeGetCurrent() + 2
+        while requestID == 0 && CFAbsoluteTimeGetCurrent() < deadline {
+            for frame in requests.readAllAndClear() {
+                guard let message = KeyStampSeamFrame.decoded(frame.data), message.kind == .start else { continue }
+                requestID = message.id
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        XCTAssertNotEqual(requestID, 0, "start frame never reached the seam")
+        let accepted = KeyStampSeamFrame(kind: .accepted, id: requestID).encoded()!
+        XCTAssertTrue(responses.append(frame: accepted, interfaceTag: FrameInterfaceTag.keyStamp.rawValue))
+        KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
+        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(startResult.withLock { $0 }, requestID)
+
+        let progress = KeyStampSeamFrame(kind: .progress, id: requestID, rounds: 11).encoded()!
+        XCTAssertTrue(responses.append(frame: progress, interfaceTag: FrameInterfaceTag.keyStamp.rawValue))
+        let result = KeyStampSeamFrame(kind: .result, id: requestID, rounds: 29, status: -2).encoded()!
+        XCTAssertTrue(responses.append(frame: result, interfaceTag: FrameInterfaceTag.keyStamp.rawValue))
+        KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
+        XCTAssertTrue(bridge.cancel(requestID))
+
+        var out = [Int8](repeating: 0, count: 64)
+        var rounds: UInt64 = 0
+        let status = out.withUnsafeMutableBufferPointer { buffer in
+            bridge.poll(requestID, into: buffer.baseAddress!, capacity: 64, rounds: &rounds)
+        }
+        XCTAssertEqual(status, -2)
+        XCTAssertEqual(rounds, 29)
+    }
+
     func testSilentHostIsReportedAsStalled() throws {
         // A suspended app accepts and then reports nothing; the NE must learn
         // that before RNS's 15s deadline so it can search locally.
@@ -133,10 +178,10 @@ final class KeyStampSeamTests: XCTestCase {
         let material = self.material
         let target = self.easyTarget
 
-        var startResult: UInt64 = 0
+        let startResult = OSAllocatedUnfairLock(initialState: UInt64(0))
         let started = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
-            startResult = stalling.start(material: material, target: target)
+            startResult.withLock { $0 = stalling.start(material: material, target: target) }
             started.signal()
         }
 
@@ -155,7 +200,7 @@ final class KeyStampSeamTests: XCTestCase {
         XCTAssertTrue(responses.append(frame: ack, interfaceTag: FrameInterfaceTag.keyStamp.rawValue))
         KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
         XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
-        XCTAssertEqual(startResult, requestID)
+        XCTAssertEqual(startResult.withLock { $0 }, requestID)
 
         var out = [Int8](repeating: 0, count: 64)
         var rounds: UInt64 = 0
@@ -198,10 +243,12 @@ final class KeyStampSeamTests: XCTestCase {
         let requests = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: requestName)
         let responses = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: responseName)
 
-        var startResult: UInt64 = 0
+        let startResult = OSAllocatedUnfairLock(initialState: UInt64(0))
         let started = DispatchSemaphore(value: 0)
+        let material = self.material
+        let target = self.easyTarget
         DispatchQueue.global().async {
-            startResult = bridge.start(material: self.material, target: self.easyTarget)
+            startResult.withLock { $0 = bridge.start(material: material, target: target) }
             started.signal()
         }
         var requestID: UInt64 = 0
@@ -218,7 +265,7 @@ final class KeyStampSeamTests: XCTestCase {
         XCTAssertTrue(responses.append(frame: ack, interfaceTag: FrameInterfaceTag.keyStamp.rawValue))
         KeyStampSeamNotify.post(SharedDefaultsConstants.keyStampResultNotificationName)
         XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
-        XCTAssertEqual(startResult, requestID)
+        XCTAssertEqual(startResult.withLock { $0 }, requestID)
 
         bridge.release(requestID)
         let cancels = requests.readAllAndClear()
