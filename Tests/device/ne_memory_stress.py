@@ -103,6 +103,7 @@ def decode_ring(data: bytes) -> dict[str, Any]:
         raise DeviceError("unsupported or invalid memory ring header")
     record_size = _uint(data, 6, 2)
     capacity = _uint(data, 8, 4)
+    boot_count = _uint(data, 20, 4)
     if record_size != V2_RECORD_SIZE or capacity == 0:
         raise DeviceError("unsupported memory ring layout")
     records = []
@@ -133,6 +134,7 @@ def decode_ring(data: bytes) -> dict[str, Any]:
     boots = [item for item in generation if item["kind"] == 2]
     return {
         "pid": newest["pid"],
+        "boot_count": boot_count,
         "sample_count": len(samples),
         "latest_footprint": latest["footprint"],
         "latest_wall_ms": latest["wall_ms"],
@@ -155,7 +157,7 @@ def validate_ring_sequence(
     """
     for ring in (at_finish, final):
         if (ring["pid"] != baseline["pid"]
-                or ring["boot_wall_ms"] != baseline["boot_wall_ms"]):
+                or ring["boot_count"] != baseline["boot_count"]):
             raise DeviceError(
                 "NE process generation changed during traffic; no stress pass claimed"
             )
@@ -248,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             baseline_path = Path(directory) / "ne-memory-before.bin"
             at_finish_path = Path(directory) / "ne-memory-at-finish.bin"
             # Capture the existing generation before traffic. An already-running
-            # tunnel is valid; a PID or boot change during the run is not.
+            # tunnel is valid; a PID or header boot-count change during the run is not.
             _copy_from_device(args.device, args.app_group, "Library/ne-memory.bin", baseline_path)
             baseline = decode_ring(baseline_path.read_bytes())
             _run(command, timeout=args.timeout, env=environment)
