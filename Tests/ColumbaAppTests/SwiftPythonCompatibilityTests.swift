@@ -59,7 +59,7 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
             fieldsData: (object["fieldsData"] as? String).flatMap { Data(base64Encoded: $0) },
             messageHashHex: object["messageHashHex"] as? String,
             sendId: object["sendId"] as? String,
-            createdAt: (object["createdAt"] as! NSNumber).doubleValue,
+            createdAt: try XCTUnwrap(object["createdAt"] as? NSNumber).doubleValue,
             failureFallbackMethod: object["failureFallbackMethod"] as? String
         )
     }
@@ -98,12 +98,12 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
         let manifest = try manifest()
         let proxy = try dictionary(manifest["proxy"])
         for fixture in try array(proxy["requests"]) {
-            let wire = try data(fromBase64: fixture["wireBase64"] as! String)
+            let wire = try data(fromBase64: XCTUnwrap(fixture["wireBase64"] as? String))
             let decoded = try XCTUnwrap(try ProxyIPC.decodeRequest(wire))
             let encoded = try ProxyIPC.encodeRequest(decoded)
             let roundTrip = try ProxyIPC.decodeRequest(encoded)
             XCTAssertEqual(decoded, roundTrip)
-            let json = try JSONSerialization.jsonObject(with: Data(encoded.dropFirst(2))) as! [String: Any]
+            let json = try dictionary(JSONSerialization.jsonObject(with: Data(encoded.dropFirst(2))))
             if fixture["name"] as? String == "lxmfSend-without-optionals" {
                 XCTAssertNil(json["sendId"])
                 XCTAssertNil(json["failureFallbackMethod"])
@@ -113,17 +113,17 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
             }
         }
         for fixture in try array(proxy["responses"]) {
-            let wire = try data(fromBase64: fixture["wireBase64"] as! String)
+            let wire = try data(fromBase64: XCTUnwrap(fixture["wireBase64"] as? String))
             let decoded = try XCTUnwrap(ProxyIPC.decodeResponse(wire))
             XCTAssertEqual(decoded, ProxyIPC.decodeResponse(ProxyIPC.encodeResponse(decoded)))
         }
 
         let messagePack = try dictionary(manifest["messagePack"])
-        let fieldsData = data(fromHex: messagePack["fieldsHex"] as! String)
+        let fieldsData = try data(fromHex: XCTUnwrap(messagePack["fieldsHex"] as? String))
         let value = try unpackMsgPack(fieldsData)
         XCTAssertEqual(fieldsData, packMsgPack(value))
         try assertCanonicalFields(LxmfFieldCodec.unpack(fieldsData))
-        let nullableData = data(fromHex: messagePack["nullableFieldsHex"] as! String)
+        let nullableData = try data(fromHex: XCTUnwrap(messagePack["nullableFieldsHex"] as? String))
         let nullableValue = try unpackMsgPack(nullableData)
         XCTAssertEqual(nullableData, packMsgPack(nullableValue))
         let nullableFields = try XCTUnwrap(LxmfFieldCodec.unpack(nullableData))
@@ -131,15 +131,15 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
         XCTAssertEqual(nullableMeta["flag"] as? Bool, true)
         XCTAssertTrue(nullableMeta["optional"] is NSNull)
         for key in ["inlineWireHex", "sidecarWireHex"] {
-            let wire = data(fromHex: messagePack[key] as! String)
+            let wire = try data(fromHex: XCTUnwrap(messagePack[key] as? String))
             try assertCanonicalFields(LxmfWireCodec.fields(fromWire: wire))
         }
 
-        let eventsFixture = try array(proxy["responses"]).first {
+        let eventsFixture = try XCTUnwrap(try array(proxy["responses"]).first {
             $0["name"] as? String == "drain-events"
-        }
+        })
         let response = try XCTUnwrap(ProxyIPC.decodeResponse(
-            try data(fromBase64: eventsFixture!["wireBase64"] as! String)
+            try data(fromBase64: XCTUnwrap(eventsFixture["wireBase64"] as? String))
         ))
         guard case .ok(let payload) = response, let payload else {
             XCTFail("drain-events response must carry a payload")
@@ -164,12 +164,12 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let fixtureURL = directory.appendingPathComponent("fixture.outbox")
-        try data(fromBase64: outbox["frameBase64"] as! String).write(to: fixtureURL)
+        try data(fromBase64: XCTUnwrap(outbox["frameBase64"] as? String)).write(to: fixtureURL)
         let fixtureQueue = OutboxQueue(fileURL: fixtureURL)
         XCTAssertEqual([expected], fixtureQueue.pending())
 
         let legacyURL = directory.appendingPathComponent("legacy.outbox")
-        try data(fromBase64: outbox["legacyFrameBase64"] as! String).write(to: legacyURL)
+        try data(fromBase64: XCTUnwrap(outbox["legacyFrameBase64"] as? String)).write(to: legacyURL)
         let legacy = OutboxQueue(fileURL: legacyURL).pending()
         XCTAssertEqual(1, legacy.count)
         XCTAssertNil(legacy[0].sendId)
@@ -200,7 +200,7 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
 
         let vocabulary = try dictionary(manifest["vocabulary"])
         for object in try array(vocabulary["states"]) {
-            let raw = UInt8((object["raw"] as! NSNumber).uint64Value)
+            let raw = UInt8(try XCTUnwrap(object["raw"] as? NSNumber).uint64Value)
             guard let state = GRDBState(rawValue: raw) else {
                 XCTFail("unknown state fixture \(object)")
                 return
@@ -208,7 +208,7 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
             XCTAssertEqual(object["semantic"] as? String, MessageRepository.mapState(state).rawValue)
         }
         for object in try array(vocabulary["methods"]) {
-            let raw = UInt8((object["raw"] as! NSNumber).uint64Value)
+            let raw = UInt8(try XCTUnwrap(object["raw"] as? NSNumber).uint64Value)
             if object["name"] as? String == "unknown" {
                 XCTAssertEqual(MessageRepository.mapMethod(raw), .unknown)
                 XCTAssertEqual(MessageRepository.mapMethodToGRDB(.unknown), 0)
@@ -233,19 +233,19 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         let database = container
             .appendingPathComponent("Columba")
-            .appendingPathComponent(identity["configDirectory"] as! String)
-            .appendingPathComponent(identity["databaseFile"] as! String)
+            .appendingPathComponent(try XCTUnwrap(identity["configDirectory"] as? String))
+            .appendingPathComponent(try XCTUnwrap(identity["databaseFile"] as? String))
         try FileManager.default.createDirectory(
             at: database.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try data(fromBase64: inbound["databaseBase64"] as! String).write(to: database)
+        try data(fromBase64: XCTUnwrap(inbound["databaseBase64"] as? String)).write(to: database)
         let sidecarURL = container
             .appendingPathComponent("Library/ne-wire")
-            .appendingPathComponent(sidecar["fileName"] as! String)
+            .appendingPathComponent(try XCTUnwrap(sidecar["fileName"] as? String))
         try FileManager.default.createDirectory(
             at: sidecarURL.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try data(fromHex: sidecar["wireHex"] as! String).write(to: sidecarURL)
+        try data(fromHex: XCTUnwrap(sidecar["wireHex"] as? String)).write(to: sidecarURL)
         let previousContainer = MessageWireStore.containerURLOverride
         MessageWireStore.containerURLOverride = container
         defer {
@@ -274,19 +274,19 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
         XCTAssertEqual(schema["version"] as? Int, userVersion)
         XCTAssertEqual(schema["messagesColumns"] as? [String], messageColumns)
         XCTAssertEqual(schema["conversationsColumns"] as? [String], conversationColumns)
-        for name in schema["indexes"] as! [String] {
+        for name in try XCTUnwrap(schema["indexes"] as? [String]) {
             XCTAssertTrue(indexes.contains(name))
         }
 
         let store = try MessageStore(path: database.path, readonly: true)
-        let inlineID = data(fromHex: inbound["inlineMessageIdHex"] as! String)
-        let sidecarID = data(fromHex: inbound["sidecarMessageIdHex"] as! String)
+        let inlineID = try data(fromHex: XCTUnwrap(inbound["inlineMessageIdHex"] as? String))
+        let sidecarID = try data(fromHex: XCTUnwrap(inbound["sidecarMessageIdHex"] as? String))
         let inlineRow = try await store.getMessageRecord(id: inlineID)
         let sidecarRow = try await store.getMessageRecord(id: sidecarID)
         let inline = try XCTUnwrap(inlineRow)
         let marked = try XCTUnwrap(sidecarRow)
-        XCTAssertEqual(inline.packedLxmf, data(fromHex: inbound["inlineWireHex"] as! String))
-        XCTAssertEqual(marked.packedLxmf, data(fromHex: sidecar["markerHex"] as! String))
+        XCTAssertEqual(inline.packedLxmf, try data(fromHex: XCTUnwrap(inbound["inlineWireHex"] as? String)))
+        XCTAssertEqual(marked.packedLxmf, try data(fromHex: XCTUnwrap(sidecar["markerHex"] as? String)))
         XCTAssertEqual(inline.state, GRDBState.delivered.rawValue)
         XCTAssertEqual(inline.method, GRDBDeliveryMethod.propagated.rawValue)
         XCTAssertEqual(marked.method, GRDBDeliveryMethod.opportunistic.rawValue)
@@ -330,7 +330,7 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
             type: .tcpClient,
             config: .tcpClient(TCPClientConfig(
                 targetHost: try XCTUnwrap(interface["targetHost"] as? String),
-                targetPort: UInt16((interface["targetPort"] as! NSNumber).uint16Value)
+                targetPort: UInt16(try XCTUnwrap(interface["targetPort"] as? NSNumber).uint16Value)
             )),
             createdAt: Date(timeIntervalSince1970: 0),
             updatedAt: Date(timeIntervalSince1970: 0)
@@ -347,16 +347,18 @@ final class SwiftPythonCompatibilityTests: XCTestCase {
             lowMemoryResourceReceive: options["lowMemoryResourceReceive"] as? Bool ?? false
         )
         let expected = try String(
-            contentsOf: fixtures.appendingPathComponent(configuration["file"] as! String),
+            contentsOf: fixtures.appendingPathComponent(try XCTUnwrap(configuration["file"] as? String)),
             encoding: .utf8
         )
         XCTAssertEqual(expected, written)
 
         let identity = try dictionary(manifest["identity"])
-        XCTAssertEqual(32, data(fromHex: identity["identityHashHex"] as! String).count)
-        XCTAssertEqual(64, data(fromHex: identity["privateKeyHex"] as! String).count)
+        let identityHash = try XCTUnwrap(identity["identityHashHex"] as? String)
+        let privateKey = try XCTUnwrap(identity["privateKeyHex"] as? String)
+        XCTAssertEqual(32, data(fromHex: identityHash).count)
+        XCTAssertEqual(64, data(fromHex: privateKey).count)
         XCTAssertEqual(
-            "python-\(identity["identityHashHex"] as! String)",
+            "python-\(identityHash)",
             identity["configDirectory"] as? String
         )
         XCTAssertEqual("com.columba.identity", identity["keychainService"] as? String)
