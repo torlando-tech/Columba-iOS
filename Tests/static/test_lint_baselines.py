@@ -117,6 +117,18 @@ class LintBaselineTests(unittest.TestCase):
         self.assertNotEqual(lint.finding_key(before), lint.finding_key(after))
         self.assertIn('\"new\"', after["expression"])
 
+    def test_columba_inline_comments_remain_part_of_identity(self):
+        self.source.write_text("except Exception: # noqa: BLE001\n", encoding="utf-8")
+        finding = {
+            "file": "sample.py",
+            "line": 1,
+            "column": 1,
+            "rule": "ignored-durable-write-error",
+            "message": "durable-write exception is silently ignored",
+        }
+        row = lint.fingerprint_findings([finding], root=self.root)[0]
+        self.assertEqual(row["expression"], "except Exception: # noqa: BLE001")
+
 
 if __name__ == "__main__":
     unittest.main()

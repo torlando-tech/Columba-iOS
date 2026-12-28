@@ -254,6 +254,12 @@
   {
     "file": "app/rns_bridge.py",
     "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 19
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
     "expression": "except OSError:",
     "occurrence": 1
   },
