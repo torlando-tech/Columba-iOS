@@ -743,7 +743,10 @@ def _swift_constants(text: str) -> list[tuple[str, str, object, int]]:
     masked = mask_swift(text)
     strings = {start: raw for start, _end, raw in swift_string_literals(text)}
     constants = []
-    pattern = re.compile(r"\b(?:static\s+)?let\s+([A-Za-z_]\w*)\s*=")
+    pattern = re.compile(
+        r"\b(?:static\s+)?let\s+([A-Za-z_]\w*)\s*"
+        r"(?::\s*[^=;\n]+?)?\s*="
+    )
     for match in pattern.finditer(masked):
         name = match.group(1)
         if not PERSISTED_NAME.search(name):
