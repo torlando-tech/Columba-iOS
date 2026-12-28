@@ -368,6 +368,9 @@ public final class OutboxQueue: @unchecked Sendable {
             }
             var stamped = 0
             var offset: UInt64 = 0
+            // Delay creating the replacement file until the first unowned
+            // entry is found, so an already-owned queue costs no writes.
+            var prefixStart: UInt64 = 0
             while offset + 4 <= end {
                 let length: Int = try autoreleasepool {
                     try input.seek(toOffset: offset)
@@ -394,6 +397,10 @@ public final class OutboxQueue: @unchecked Sendable {
                 if let stampedEntry {
                     stamped += 1
                     let out = try writer()
+                    if prefixStart < offset {
+                        try copy(input, prefixStart..<offset, to: out)
+                        prefixStart = offset
+                    }
                     guard let payload = try? JSONEncoder().encode(stampedEntry) else {
                         throw CocoaError(.fileWriteUnknown)
                     }
@@ -405,7 +412,7 @@ public final class OutboxQueue: @unchecked Sendable {
                     header[3] = UInt8(length32 & 0xFF)
                     try out.write(contentsOf: header)
                     try out.write(contentsOf: payload)
-                } else {
+                } else if output != nil {
                     // Copy the raw frame (header + payload) without decoding.
                     try copy(input, offset..<next, to: writer())
                 }
