@@ -155,9 +155,10 @@ swift-concurrency-check:
 
 # A hosted CI checkout has fresh DerivedData and therefore emits the complete
 # warning inventory. Local incremental builds can reuse swift-concurrency-check
-# with a saved log; set SWIFT_CONCURRENCY_CLEAN=1 only for an explicit fresh
-# inventory. Stale entries are allowed by default for Xcode-version subsets and
-# progressive fixes; set SWIFT_CONCURRENCY_FAIL_STALE=1 for an exact inventory.
+# with a saved log. The capture target cleans by default; pass
+# SWIFT_CONCURRENCY_CLEAN=0 on the command line to capture an incremental log.
+# Stale entries are allowed by default for Xcode-version subsets and progressive
+# fixes; set SWIFT_CONCURRENCY_FAIL_STALE=1 for an exact inventory.
 # The optional Xcode arguments carry the same signing overrides as the shipping
 # build.
 swift-concurrency:
@@ -184,6 +185,7 @@ swift-concurrency:
 	    --log "$$log" --baseline "$(SWIFT_CONCURRENCY_BASELINE)" $$stale_flag; \
 	fi
 
+swift-concurrency-capture: SWIFT_CONCURRENCY_CLEAN = 1
 swift-concurrency-capture: SWIFT_CONCURRENCY_ACTION = capture
 swift-concurrency-capture: swift-concurrency
 
