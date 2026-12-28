@@ -53,6 +53,12 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// container; nil deliberately disables staging rather than using tmp.
     private let stagingContainerURL: URL?
 
+    /// App-side authoritative source identity for outbound sends. Read from the
+    /// App-Group suite (`rnsConfigIdentityHashHex`, written when the identity
+    /// starts) so admission is correct even when the NE is down — never from the
+    /// NE's cached `localInfo`.
+    private let sourceIdentityHashHexProvider: @Sendable () -> String?
+
     /// Last `LocalInfo` learned from a `.start` response. The protocol's
     /// `localInfo` is synchronous (`get`-only), so cache the async-fetched value
     /// here. Guarded by `stateLock`.
@@ -105,11 +111,15 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     init(
         send: @escaping @Sendable (Data) async -> Data?,
         outboxQueue: OutboxQueue,
-        stagingContainerURL: URL? = AppGroupPaths.containerURL()
+        stagingContainerURL: URL? = AppGroupPaths.containerURL(),
+        sourceIdentityHashHexProvider: @escaping @Sendable () -> String? = {
+            UserDefaults(suiteName: appGroupIdentifier)?.string(forKey: "rnsConfigIdentityHashHex")
+        }
     ) {
         self.send = send
         self.outboxQueue = outboxQueue
         self.stagingContainerURL = stagingContainerURL
+        self.sourceIdentityHashHexProvider = sourceIdentityHashHexProvider
         (eventStream, eventContinuation) = AsyncStream.makeStream()
     }
 
@@ -716,6 +726,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // enqueues) and the NE had already sent it, a wake-up or startup replay
         // sees the recorded id and does not send it a second time.
         let sendId = UUID().uuidString
+        let sourceIdentityHashHex = sourceIdentityHashHexProvider()
         var stagedFile: StagedFileReference?
         if !fields.isEmpty {
             do {
@@ -737,14 +748,16 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             request = .lxmfSendStaged(
                 destHashHex: destHashHex, content: content, method: method.rawValue,
                 stagedFile: stagedFile, sendId: sendId,
-                failureFallbackMethod: failureFallbackMethod?.rawValue
+                failureFallbackMethod: failureFallbackMethod?.rawValue,
+                sourceIdentityHashHex: sourceIdentityHashHex
             )
         } else {
             // Empty field maps retain the legacy request shape.
             request = .lxmfSend(
                 destHashHex: destHashHex, content: content, method: method.rawValue,
                 fieldsData: Data(), sendId: sendId,
-                failureFallbackMethod: failureFallbackMethod?.rawValue
+                failureFallbackMethod: failureFallbackMethod?.rawValue,
+                sourceIdentityHashHex: sourceIdentityHashHex
             )
         }
         let response: ProxyResponse
@@ -756,7 +769,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             return await enqueueToOutbox(
                 destHashHex: destHashHex, content: content, method: method.rawValue,
                 fieldsData: nil, sendId: sendId,
-                failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile
+                failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile,
+                sourceIdentityHashHex: sourceIdentityHashHex
             )
         }
         switch response {
@@ -787,7 +801,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             return await enqueueToOutbox(
                 destHashHex: destHashHex, content: content, method: method.rawValue,
                 fieldsData: nil, sendId: sendId,
-                failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile
+                failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile,
+                sourceIdentityHashHex: sourceIdentityHashHex
             )
         }
     }
@@ -804,7 +819,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// The returned `.queued` hash is therefore empty, matching the existing
     /// "no real hash yet" shape (the live path's `ProxySendOutcome.detail` is
     /// likewise empty until the NE packs).
-    private func enqueueToOutbox(destHashHex: String, content: String, method: String, fieldsData: Data?, sendId: String, failureFallbackMethod: String? = nil, stagedFile: StagedFileReference? = nil) async -> SendOutcome {
+    private func enqueueToOutbox(destHashHex: String, content: String, method: String, fieldsData: Data?, sendId: String, failureFallbackMethod: String? = nil, stagedFile: StagedFileReference? = nil, sourceIdentityHashHex: String? = nil) async -> SendOutcome {
         let entry = OutboxEntry(
             destHashHex: destHashHex,
             content: content,
@@ -814,7 +829,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             sendId: sendId,
             createdAt: Date().timeIntervalSince1970,
             failureFallbackMethod: failureFallbackMethod,
-            stagedFile: stagedFile
+            stagedFile: stagedFile,
+            sourceIdentityHashHex: sourceIdentityHashHex
         )
         let destPrefix = String(destHashHex.prefix(8))
         guard outboxQueue.append(entry) else {
@@ -854,13 +870,14 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // and the outbox fallback (reactions replay through the same dedup path).
         if let resolved = try? await resolvePath(destHashHex: destHashHex), !resolved { return .requestingPath }
         let sendId = UUID().uuidString
+        let sourceIdentityHashHex = sourceIdentityHashHexProvider()
         let response: ProxyResponse
         do {
             response = try await roundTrip(
-                .lxmfSend(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId),
+                .lxmfSend(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex),
                 op: "lxmfSend(reaction)")
         } catch {
-            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
+            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex)
         }
         switch response {
         case .ok(let payload):
@@ -870,7 +887,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
             }
             return Self.sendOutcome(from: outcome)
         case .error, .unsupported:
-            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
+            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex)
         }
     }
 

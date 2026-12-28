@@ -4084,6 +4084,8 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
         result = {"send_id": header.get("sendId")}
         if header.get("stagedFile") is not None:
             result["staged_file"] = header["stagedFile"]
+        if header.get("sourceIdentityHashHex") is not None:
+            result["source_identity_hash_hex"] = header["sourceIdentityHashHex"]
         return result
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
@@ -4092,28 +4094,68 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
 def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") -> dict:
     """Replay inline legacy frames or borrow a staged canonical field map.
 
-    Staged records keep their content in the outbox frame and their fields in
-    the App-Group file. Both are copied into bounded temporary files before the
-    synchronous send, so neither path needs a payload-sized string or bytes
-    object. The caller removes the staged file only after durable send-id
-    confirmation.
+    Fields are validated with the same bounded MessagePack validator as live
+    sends. Small field maps (<= LIVE_INLINE_FIELDS_MAX_BYTES) go through the
+    ordinary LXMessage path preserving the live delivery method; larger maps
+    use the file-backed Body/FileMessage path. Transient filesystem errors are
+    retryable (no ``unreadable`` flag); only corrupt JSON/MessagePack is
+    ``unreadable``. The caller removes the staged file only after durable
+    send-id confirmation.
     """
-    from outbox_wire import Body, read_frame
+    from outbox_wire import Body, LIVE_INLINE_FIELDS_MAX_BYTES, read_frame, validate_msgpack_file
+
+    def _read_temp_file(file):
+        """Read a bounded temporary file back into memory (small-message path)."""
+        size = os.fstat(file.fileno()).st_size
+        data = bytearray()
+        while len(data) < size:
+            chunk = os.pread(file.fileno(), min(64 * 1024, size - len(data)), len(data))
+            if not chunk:
+                raise ValueError("truncated temporary file")
+            data.extend(chunk)
+        return bytes(data)
+
     try:
         header = read_frame(fd, offset, length)
         bytes.fromhex(header["destHashHex"])
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
+    except OSError:
+        return {"ok": False, "reason": "outbox-unreadable"}
 
     staged = header.get("stagedFile")
     if staged is None:
-        return send_opportunistic(
-            header["destHashHex"], "", method=header["method"],
-            failure_fallback_method=header.get("failureFallbackMethod") or "",
-            replay=True, frame=(fd, offset, length),
-        )
+        body = Body()
+        try:
+            read_frame(fd, offset, length, body=body)
+            fields_size = os.fstat(body.fields.fileno()).st_size
+            if fields_size:
+                validate_msgpack_file(body.fields.fileno(), 0, fields_size)
+            content_size = os.fstat(body.content.fileno()).st_size
+            if fields_size <= LIVE_INLINE_FIELDS_MAX_BYTES and content_size <= 1024 * 1024:
+                fields_data = _read_temp_file(body.fields) if fields_size else None
+                content = _read_temp_file(body.content).decode("utf-8")
+                body.content.close()
+                body.fields.close()
+                return send_opportunistic(
+                    header["destHashHex"], content, method=header["method"],
+                    failure_fallback_method=header.get("failureFallbackMethod") or "",
+                    replay=True, fields_data=fields_data,
+                )
+            return send_opportunistic(
+                header["destHashHex"], "", method=header["method"],
+                failure_fallback_method=header.get("failureFallbackMethod") or "",
+                replay=True, body=body,
+            )
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            body.content.close()
+            body.fields.close()
+            return {"unreadable": True}
+        except OSError:
+            body.content.close()
+            body.fields.close()
+            return {"ok": False, "reason": "outbox-unreadable"}
 
-    body = Body()
     try:
         if not isinstance(staged, dict) or not isinstance(staging_dir, str) or not staging_dir:
             raise ValueError("invalid staged outbox reference")
@@ -4131,29 +4173,54 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
         path = os.path.realpath(os.path.join(root, file_name))
         if os.path.dirname(path) != root:
             raise ValueError("staged outbox path escaped App Group")
-        # Parse the content into the same bounded Body used by legacy replay.
-        # There is no fieldsData member in a staged record, so body.fields is
-        # filled exclusively from the referenced canonical MessagePack file.
-        read_frame(fd, offset, length, body=body)
         staged_fd = os.open(path, os.O_RDONLY)
         try:
-            body.copy_fields(staged_fd, staged_offset, staged_length)
+            validate_msgpack_file(staged_fd, staged_offset, staged_length)
+            if staged_length <= LIVE_INLINE_FIELDS_MAX_BYTES:
+                fields_data = bytearray()
+                while len(fields_data) < staged_length:
+                    chunk = os.pread(staged_fd, min(64 * 1024, staged_length - len(fields_data)),
+                                     staged_offset + len(fields_data))
+                    if not chunk:
+                        raise ValueError("truncated staged fields file")
+                    fields_data.extend(chunk)
+                body = Body()
+                try:
+                    read_frame(fd, offset, length, body=body)
+                    content = _read_temp_file(body.content).decode("utf-8")
+                finally:
+                    body.content.close()
+                    body.fields.close()
+                result = send_opportunistic(
+                    header["destHashHex"], content, method=header["method"],
+                    failure_fallback_method=header.get("failureFallbackMethod") or "",
+                    replay=True, fields_data=bytes(fields_data),
+                )
+            else:
+                body = Body()
+                try:
+                    read_frame(fd, offset, length, body=body)
+                    body.copy_fields(staged_fd, staged_offset, staged_length)
+                    result = send_opportunistic(
+                        header["destHashHex"], "", method=header["method"],
+                        failure_fallback_method=header.get("failureFallbackMethod") or "",
+                        replay=True, body=body,
+                    )
+                except BaseException:
+                    body.content.close()
+                    body.fields.close()
+                    raise
+                if not result.get("ok"):
+                    body.content.close()
+                    body.fields.close()
         finally:
             os.close(staged_fd)
-        result = send_opportunistic(
-            header["destHashHex"], "", method=header["method"],
-            failure_fallback_method=header.get("failureFallbackMethod") or "",
-            replay=True, body=body,
-        )
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
-        body.content.close()
-        body.fields.close()
+    except OSError:
+        return {"ok": False, "reason": "staged-unreadable"}
+    except (ValueError, TypeError, OverflowError, RecursionError):
         return {"unreadable": True}
     if result.get("ok"):
         result["staged_file"] = staged
-    else:
-        body.content.close()
-        body.fields.close()
     return result
 
 
@@ -4178,6 +4245,10 @@ def send_fields_file(fd: int, offset: int, length: int,
     try:
         if os.fstat(fd).st_size < offset + length:
             raise ValueError("truncated fields file")
+        try:
+            validate_msgpack_file(fd, offset, length)
+        except ValueError:
+            return {"ok": False, "reason": "invalid-fields"}
         if length <= LIVE_INLINE_FIELDS_MAX_BYTES:
             # This bounded read preserves the ordinary small-message wire and
             # representation without creating a hexadecimal string.

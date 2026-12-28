@@ -55,11 +55,22 @@ public struct OutboxReplayCoordinator: @unchecked Sendable {
     /// read-all-and-clear here would drop the entries the replay never reaches if
     /// the extension stops mid-loop, so every pending send stays on disk until it
     /// is either confirmed sent or (re)attempted on the next pass.
-    public func pendingReplays() -> [OutboxEntry] {
+    public func pendingReplays(sourceIdentityHashHex: String? = nil) -> [OutboxEntry] {
         queue.pending().filter { entry in
+            if let source = entry.sourceIdentityHashHex, let current = sourceIdentityHashHex,
+               source != current {
+                return false
+            }
             guard let sendId = entry.sendId else { return true }
-            return !sentIds.contains(sendId)
+            return !sentIds.contains(sendId, sourceIdentityHashHex: entry.sourceIdentityHashHex)
         }
+    }
+
+    /// Stamp entries with no `sourceIdentityHashHex` with the current identity
+    /// before the first replay attempt. Returns how many were stamped.
+    @discardableResult
+    public func stampUnowned(sourceIdentityHashHex: String) -> Int {
+        queue.stampUnowned(sourceIdentityHashHex: sourceIdentityHashHex)
     }
 
     /// After `replayOutbox` has sent its batch, prune the queue down to the
@@ -81,7 +92,7 @@ public struct OutboxReplayCoordinator: @unchecked Sendable {
     public func commitSent(legacyKeys: Set<String> = []) {
         _ = queue.remove { entry in
             if let sendId = entry.sendId {
-                return !sentIds.contains(sendId)
+                return !sentIds.contains(sendId, sourceIdentityHashHex: entry.sourceIdentityHashHex)
             }
             return !legacyKeys.contains(entry.legacyKey)
         }
@@ -97,8 +108,8 @@ public struct OutboxReplayCoordinator: @unchecked Sendable {
     /// lost-dedup (see `PythonNodeEngine.lxmfSend`) instead of silently claiming the
     /// send is safe from a lost-reply re-enqueue.
     @discardableResult
-    public func markSent(_ sendId: String?) -> Bool {
+    public func markSent(_ sendId: String?, sourceIdentityHashHex: String? = nil) -> Bool {
         guard let sendId, !sendId.isEmpty else { return true }
-        return sentIds.record(sendId)
+        return sentIds.record(sendId, sourceIdentityHashHex: sourceIdentityHashHex)
     }
 }

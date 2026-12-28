@@ -194,6 +194,7 @@ public final class OutboxQueue: @unchecked Sendable {
         header["sendId"] = entry.sendId
         header["messageHashHex"] = entry.messageHashHex
         header["failureFallbackMethod"] = entry.failureFallbackMethod
+        header["sourceIdentityHashHex"] = entry.sourceIdentityHashHex
         var data = try JSONSerialization.data(withJSONObject: header)
         data.removeLast() // extend the object with the two variable-sized values
         data.append(Data(",\"content\":\"".utf8))
@@ -257,6 +258,9 @@ public final class OutboxQueue: @unchecked Sendable {
 
     enum ReplayOutcome {
         case confirmed, retry, unreadable
+        /// Owned by another identity: retain the entry but do not keep the
+        /// retry loop alive (it will be replayed when that identity returns).
+        case held
     }
 
     /// A borrowed descriptor is valid only for the synchronous callback.
@@ -271,7 +275,7 @@ public final class OutboxQueue: @unchecked Sendable {
     /// is retryable work. Corrupt bytes alone never keep the timer alive.
     @discardableResult
     func replay(large: (Frame) -> ReplayOutcome,
-                confirm: (OutboxEntry) -> Bool) throws -> Bool {
+                confirm: (OutboxEntry) -> ReplayOutcome) throws -> Bool {
         let snapshot = try withFileLock { () -> (FileHandle, UInt64)? in
             guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
             let file = try FileHandle(forUpdating: fileURL)
@@ -323,7 +327,7 @@ public final class OutboxQueue: @unchecked Sendable {
                         offset: offset + 4, length: length
                     ))
                 }
-                return confirm(entry) ? .confirmed : .retry
+                return confirm(entry)
             }
             switch outcome {
             case .confirmed:
@@ -332,7 +336,7 @@ public final class OutboxQueue: @unchecked Sendable {
                 try copy(input, retainedStart..<offset, to: writer())
                 retainedStart = next
             case .retry: retry = true
-            case .unreadable: break
+            case .unreadable, .held: break
             }
             offset = next
         }
@@ -358,6 +362,33 @@ public final class OutboxQueue: @unchecked Sendable {
                 try output.write(contentsOf: chunk)
                 remaining -= chunk.count
             }
+        }
+    }
+
+    /// Stamp every entry that has no `sourceIdentityHashHex` with the given
+    /// identity, under the file lock, preserving order. Returns how many entries
+    /// were stamped. Already-owned entries are never re-owned.
+    @discardableResult
+    public func stampUnowned(sourceIdentityHashHex: String) -> Int {
+        do {
+            return try withFileLock {
+                let all = readAllLocked()
+                var stamped = 0
+                let updated = all.map { entry -> OutboxEntry in
+                    guard entry.sourceIdentityHashHex == nil else { return entry }
+                    stamped += 1
+                    return OutboxEntry(
+                        destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
+                        fieldsData: entry.fieldsData, messageHashHex: entry.messageHashHex,
+                        sendId: entry.sendId, createdAt: entry.createdAt,
+                        failureFallbackMethod: entry.failureFallbackMethod,
+                        sourceIdentityHashHex: sourceIdentityHashHex)
+                }
+                if stamped > 0 { try? writeLocked(updated) }
+                return stamped
+            }
+        } catch {
+            return 0
         }
     }
 

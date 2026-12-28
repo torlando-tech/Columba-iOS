@@ -331,6 +331,38 @@ public enum AppGroupPaths {
         }
     }
 
+    /// Best-effort reclamation of old, unreferenced staged field files.
+    /// Referenced files (still pending in the durable outbox) and recent
+    /// files (possibly in-flight live sends) are preserved; only regular
+    /// files older than `olderThan` (default 7 days, matching
+    /// `cleanupStaleOutboundDrafts`) with no queue reference are removed.
+    public static func cleanupStaleStagedFields(
+        containerURL: URL? = nil,
+        olderThan date: Date = Date().addingTimeInterval(-7.0 * 24 * 60 * 60),
+        referencedFileNames: Set<String> = [],
+        excluding excludedURLs: Set<URL> = []
+    ) {
+        guard let directory = stagedFieldsDirectoryURL(containerURL: containerURL),
+              let urls = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return
+        }
+        for url in urls {
+            if referencedFileNames.contains(url.lastPathComponent)
+                || excludedURLs.contains(url.standardizedFileURL) { continue }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate,
+                  modified < date else {
+                continue
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     /// Resolve a staged reference only as a direct child of the staged-fields
     /// directory. Basename and range validation are shared with the wire codec.
     public static func stagedFileURL(_ reference: StagedFileReference, containerURL: URL?) -> URL? {

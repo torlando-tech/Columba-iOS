@@ -127,7 +127,7 @@ def read_frame(fd, offset, length, body=None):
     for key in ("destHashHex", "method"):
         if not isinstance(header.get(key), str):
             raise ValueError("missing routing metadata")
-    for key in ("sendId", "failureFallbackMethod"):
+    for key in ("sendId", "failureFallbackMethod", "sourceIdentityHashHex"):
         if header.get(key) is not None and not isinstance(header[key], str):
             raise ValueError("invalid routing metadata")
     if body:
@@ -256,7 +256,10 @@ def validate_msgpack_file(fd: int, offset: int, length: int) -> None:
     """Check the first MessagePack value using only bounded reads."""
     if offset < 0 or length < 0 or os.fstat(fd).st_size < offset + length:
         raise ValueError("invalid MessagePack file range")
-    _MsgpackFileReader(fd, offset, length).parse()
+    reader = _MsgpackFileReader(fd, offset, length)
+    reader.parse()
+    if reader.remaining != 0:
+        raise ValueError("trailing bytes after MessagePack value")
 
 
 class Body:
