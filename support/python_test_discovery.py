@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 #   static: macOS host source/native contracts; pytest is needed for the one
 #           function-style contract module.
 #   reference: macOS venv with pinned RNS/LXMF, cryptography, and pyserial.
-#   interop: manually dispatched self-hosted macOS runner with a simulator,
+#   interop: manual/nightly self-hosted macOS runner with a simulator,
 #            Sideband, lxmd, Maestro, ffmpeg, and the RNS/LXMF Python environment.
 # Keep new modules here until their environment is known; check fails otherwise.
 REGISTRY = {
