@@ -45,12 +45,15 @@ class InboxStore:
         self._conn = connection
         self._bound_path = path if connection is not None else None
         self._lock = threading.Lock()
+        self._generation = 0
 
         self._announce_flush_interval = 10.0
         self._announce_flush_max = 512
         self._announce_rows_max = 1024
         self._inbox_rows_max = 8192
-        self._announce_buf: dict[str, dict] = {}
+        # Each identity has its own destination coalescing partition. Values
+        # carry the generation in which the announce was buffered.
+        self._announce_buf: dict[str, dict[str, tuple[int, dict]]] = {}
         self._announce_buf_lock = threading.Lock()
         self._announce_last_flush = 0.0
         self._announce_flusher_started = False
@@ -75,8 +78,17 @@ class InboxStore:
     def set_path(self, path: str) -> None:
         """Select the shared per-identity store and switch to durable mode."""
         with self._lock:
+            if self._path != path or self._bound_path != path:
+                self._generation += 1
             self._path = path
             self._open()
+            with self._announce_buf_lock:
+                # Retained announces become eligible again when their identity
+                # is active. They remain partitioned by their original path.
+                buffered = self._announce_buf.get(path)
+                if buffered:
+                    for dest, (_, payload) in buffered.items():
+                        buffered[dest] = (self._generation, payload)
 
     def _open(self) -> None:
         """Open/migrate the store, rebinding when the identity path changes."""
@@ -173,24 +185,33 @@ class InboxStore:
             self._coalesced_events_ping()
 
     def queue_announce(self, payload: dict) -> None:
-        """Buffer an announce, flushing a due batch outside the buffer lock."""
+        """Buffer an announce for its current identity, flushing due batches."""
         try:
             key = payload.get("dest_hash") or ""
             batch = None
-            with self._announce_buf_lock:
-                self._announce_buf[key] = payload
-                due = (
-                    len(self._announce_buf) >= self._announce_flush_max
-                    or self._now() - self._announce_last_flush >= self._announce_flush_interval
-                )
-                if due:
-                    self._announce_last_flush = self._now()
-                    batch = list(self._announce_buf.values())
-                    self._announce_buf.clear()
+            with self._lock:
+                path = self._path
+                if path is None:
+                    return
+                generation = self._generation
+                with self._announce_buf_lock:
+                    buffered = self._announce_buf.setdefault(path, {})
+                    buffered[key] = (generation, payload)
+                    due = (
+                        len(buffered) >= self._announce_flush_max
+                        or self._now() - self._announce_last_flush >= self._announce_flush_interval
+                    )
+                    if due:
+                        self._announce_last_flush = self._now()
+                        batch = [
+                            (path, dest, entry_generation, entry_payload)
+                            for dest, (entry_generation, entry_payload) in buffered.items()
+                        ]
+                        del self._announce_buf[path]
             if batch is None:
                 self._ensure_announce_flusher()
                 return
-            self._append_announces(batch)
+            self._append_announces(batch, path, generation)
         except Exception as e:  # noqa: BLE001
             self._log(f"rns_bridge: announce queue failed: {e}", "LOG_ERROR")
 
@@ -215,47 +236,85 @@ class InboxStore:
                 pass
 
     def flush(self) -> None:
-        """Flush the newest buffered announces during clean teardown."""
-        with self._announce_buf_lock:
-            if not self._announce_buf:
-                return
-            self._announce_last_flush = self._now()
-            batch = list(self._announce_buf.values())
-            self._announce_buf.clear()
-        self._append_announces(batch)
-
-    def _append_announces(self, batch: list[dict]) -> None:
-        """Append announces in one transaction and bound each retention class."""
-        if self._path is None or not batch:
-            return
+        """Flush buffered announces belonging to the active identity."""
         with self._lock:
-            self._open()
-            if self._conn is None:
+            path = self._path
+            if path is None:
                 return
-            try:
-                self._conn.executemany(
-                    "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
-                    [
-                        ("announce", json.dumps(p), float(p.get("t") or self._now()))
-                        for p in batch
-                    ],
+            generation = self._generation
+            with self._announce_buf_lock:
+                buffered = self._announce_buf.get(path)
+                if not buffered:
+                    return
+                self._announce_last_flush = self._now()
+                batch = [
+                    (path, dest, entry_generation, entry_payload)
+                    for dest, (entry_generation, entry_payload) in buffered.items()
+                ]
+                del self._announce_buf[path]
+        self._append_announces(batch, path, generation)
+
+    def _append_announces(self, batch, path: str, generation: int) -> None:
+        """Append a batch only while its originating database is owned."""
+        if not batch:
+            return
+        written = False
+        with self._lock:
+            owned = (
+                self._path == path
+                and self._generation == generation
+                and all(
+                    entry_path == path and entry_generation == generation
+                    for entry_path, _, entry_generation, _ in batch
                 )
-                self._conn.execute(
-                    "DELETE FROM ne_inbox WHERE kind = 'announce' AND seq <= ("
-                    " SELECT seq FROM ne_inbox WHERE kind = 'announce'"
-                    " ORDER BY seq DESC LIMIT 1 OFFSET ?)",
-                    (self._announce_rows_max,),
-                )
-                self._conn.execute(
-                    "DELETE FROM ne_inbox WHERE seq <= ("
-                    " SELECT seq FROM ne_inbox ORDER BY seq DESC LIMIT 1 OFFSET ?)",
-                    (self._inbox_rows_max,),
-                )
-                self._conn.commit()
-            except Exception as e:  # noqa: BLE001
-                self._log(f"rns_bridge: inbox append failed: {e}", "LOG_ERROR")
-                return
+            )
+            if owned:
+                self._open()
+                owned = self._conn is not None and self._bound_path == path
+            if owned:
+                try:
+                    self._conn.executemany(
+                        "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
+                        [
+                            ("announce", json.dumps(p), float(p.get("t") or self._now()))
+                            for _, _, _, p in batch
+                        ],
+                    )
+                    self._conn.execute(
+                        "DELETE FROM ne_inbox WHERE kind = 'announce' AND seq <= ("
+                        " SELECT seq FROM ne_inbox WHERE kind = 'announce'"
+                        " ORDER BY seq DESC LIMIT 1 OFFSET ?)",
+                        (self._announce_rows_max,),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM ne_inbox WHERE seq <= ("
+                        " SELECT seq FROM ne_inbox ORDER BY seq DESC LIMIT 1 OFFSET ?)",
+                        (self._inbox_rows_max,),
+                    )
+                    self._conn.commit()
+                    written = True
+                except Exception as e:  # noqa: BLE001
+                    try:
+                        self._conn.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._log(f"rns_bridge: inbox append failed: {e}", "LOG_ERROR")
+        if not written:
+            self._retain_announces(batch)
+            return
         self._coalesced_events_ping()
+
+    def _retain_announces(self, batch) -> None:
+        """Return an unowned or failed batch without replacing newer entries."""
+        with self._lock:
+            with self._announce_buf_lock:
+                for path, dest, generation, payload in batch:
+                    buffered = self._announce_buf.setdefault(path, {})
+                    if dest in buffered:
+                        continue
+                    if self._path == path:
+                        generation = self._generation
+                    buffered[dest] = (generation, payload)
 
     def _quarantine_inbox_event(self, seq: int, reason: str) -> dict:
         """Preserve an unreadable/oversized row without loading its payload."""

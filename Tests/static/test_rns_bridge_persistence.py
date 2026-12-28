@@ -161,6 +161,85 @@ class RnsBridgePersistenceTest(unittest.TestCase):
         )
         self.assertEqual(0, self._inbox_count(a))
 
+    def test_buffered_announces_stay_with_their_originating_identity(self):
+        """A queued announce must not be flushed into the next identity's DB."""
+        a = self._test_dir() / "announce-a.db"
+        b = self._test_dir() / "announce-b.db"
+        self._create_store(a)
+        self._create_store(b)
+
+        store = self.ns["_inbox_store"]
+        store._announce_flush_interval = 600.0
+        store._announce_flush_max = 10_000
+        store._announce_last_flush = float("inf")
+        store.set_path(str(a))
+        store.queue_announce({"dest_hash": "a" * 32, "app_data": "from-a", "t": 1.0})
+        store.set_path(str(b))
+        store.flush()
+
+        self.assertEqual(0, self._inbox_count(b), "B must not receive A's buffered announce")
+        self.assertEqual(0, self._inbox_count(a), "A's announce remains buffered while A is inactive")
+
+        store.set_path(str(a))
+        store.flush()
+        conn = sqlite3.connect(str(a))
+        try:
+            rows = conn.execute("SELECT kind, payload FROM ne_inbox").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(1, len(rows))
+        self.assertEqual("announce", rows[0][0])
+        self.assertEqual("from-a", json.loads(rows[0][1])["app_data"])
+        self.assertEqual(0, self._inbox_count(b))
+
+    def test_in_flight_announce_is_retained_after_identity_switch(self):
+        """A batch already removed from the buffer must still honor ownership."""
+        a = self._test_dir() / "in-flight-a.db"
+        b = self._test_dir() / "in-flight-b.db"
+        self._create_store(a)
+        self._create_store(b)
+
+        store = self.ns["_inbox_store"]
+        store._announce_flush_interval = 600.0
+        store._announce_flush_max = 10_000
+        store._announce_last_flush = float("inf")
+        store.set_path(str(a))
+        store.queue_announce({"dest_hash": "a" * 32, "app_data": "from-a", "t": 1.0})
+
+        original_append = store._append_announces
+        entered = threading.Event()
+        resume = threading.Event()
+        self.addCleanup(resume.set)
+
+        def delayed_append(batch, path, generation):
+            entered.set()
+            if not resume.wait(5.0):
+                raise TimeoutError("timed out waiting to resume announce append")
+            original_append(batch, path, generation)
+
+        store._append_announces = delayed_append
+        flushed = threading.Thread(target=store.flush)
+        flushed.start()
+        self.assertTrue(entered.wait(5.0), "flush did not reach the append seam")
+        store.set_path(str(b))
+        resume.set()
+        flushed.join(5.0)
+        store._append_announces = original_append
+        self.assertFalse(flushed.is_alive(), "flush did not finish")
+
+        self.assertEqual(0, self._inbox_count(b))
+        self.assertEqual(0, self._inbox_count(a))
+        store.set_path(str(a))
+        store.flush()
+        conn = sqlite3.connect(str(a))
+        try:
+            rows = conn.execute("SELECT kind, payload FROM ne_inbox").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(1, len(rows))
+        self.assertEqual("from-a", json.loads(rows[0][1])["app_data"])
+        self.assertEqual(0, self._inbox_count(b))
+
     # -- grdb: same rebind discipline ------------------------------------
 
     def test_grdb_path_switch_rebinds_to_new_file(self):
