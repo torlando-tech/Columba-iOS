@@ -25,11 +25,14 @@ class SimulatedDevice:
         *,
         finish_ms: int,
         final_capture_ms: int,
+        poll_rings: list[bytes] | None = None,
     ) -> None:
         self.baseline = baseline
         self.final = final
         self.finish_ms = finish_ms
         self.final_capture_ms = final_capture_ms
+        self.poll_rings = poll_rings
+        self.poll_count = 0
         self.now_ms = BASE_MS
 
     def time(self) -> float:
@@ -65,12 +68,23 @@ class SimulatedDevice:
             raise stress.DeviceError("simulated log unavailable")
         if source != "Library/ne-memory.bin":
             raise AssertionError(f"unexpected copy source: {source}")
-        if destination.name == "baseline-ne-memory.bin":
+        if destination.exists():
+            raise stress.DeviceError("simulated device copy destination already exists")
+        if destination.name in {
+            "baseline-ne-memory.bin", "ne-memory-before.bin", "ne-memory-at-finish.bin",
+        }:
+>>>>>>> theirs
             destination.write_bytes(self.baseline)
             # The baseline copy is the traffic-start boundary in the simulation.
             self.now_ms = BASE_MS + 2_000
         else:
-            destination.write_bytes(self.final)
+            if self.poll_rings is None:
+                contents = self.final
+            else:
+                index = min(self.poll_count, len(self.poll_rings) - 1)
+                contents = self.poll_rings[index]
+            self.poll_count += 1
+            destination.write_bytes(contents)
             self.now_ms = self.final_capture_ms
 
 
@@ -127,7 +141,9 @@ class DeviceStressFreshnessTests(unittest.TestCase):
         sample = cls.record(1, BASE_MS + 1_000, pid=pid)
         return cls.ring([boot, sample], live=sample)
 
-    def run_harness(self, baseline: bytes, final: bytes) -> tuple[int, dict]:
+    def run_harness(
+        self, baseline: bytes, final: bytes, *, poll_rings: list[bytes] | None = None,
+    ) -> tuple[int, dict]:
         finish_ms = BASE_MS + 10_000
         final_capture_ms = finish_ms + 500
         device = SimulatedDevice(
@@ -135,6 +151,7 @@ class DeviceStressFreshnessTests(unittest.TestCase):
             final,
             finish_ms=finish_ms,
             final_capture_ms=final_capture_ms,
+            poll_rings=poll_rings,
         )
         output = io.StringIO()
         with (
@@ -169,6 +186,23 @@ class DeviceStressFreshnessTests(unittest.TestCase):
             live=post,
         )
         result, report = self.run_harness(baseline, final)
+        self.assertEqual(result, 0, report)
+        self.assertEqual(report["status"], "pass")
+
+    def test_delayed_sample_retries_with_fresh_copy_destination(self) -> None:
+        baseline = self.baseline_ring()
+        post = self.record(1, BASE_MS + 10_100)
+        final = self.ring(
+            [
+                self.record(2, BASE_MS + 500),
+                self.record(1, BASE_MS + 1_000),
+                post,
+            ],
+            live=post,
+        )
+        result, report = self.run_harness(
+            baseline, final, poll_rings=[baseline, final],
+        )
         self.assertEqual(result, 0, report)
         self.assertEqual(report["status"], "pass")
 
