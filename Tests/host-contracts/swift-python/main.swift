@@ -1,10 +1,5 @@
 import Foundation
 
-// OutboxQueue's default initializer uses this app-group constant. The harness
-// uses the explicit fileURL initializer, but the symbol is still required at
-// compile time when compiling the production file standalone.
-let appGroupIdentifier = "group.network.columba.Columba"
-
 func required<T>(_ value: T?) throws -> T {
     guard let value else {
         throw CocoaError(.keyValueValidation)

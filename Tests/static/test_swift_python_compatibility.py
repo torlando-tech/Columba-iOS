@@ -268,6 +268,7 @@ class SwiftPythonCompatibilityTests(unittest.TestCase):
                 ROOT / "Sources" / "Shared" / "OutboxEntry.swift",
                 ROOT / "Sources" / "Shared" / "OutboxQueue.swift",
                 ROOT / "Sources" / "Shared" / "ProxyIPC.swift",
+                ROOT / "Sources" / "Shared" / "AppGroupConstants.swift",
                 ROOT / "Tests" / "host-contracts" / "swift-python" / "main.swift",
             ]
             subprocess.run(
