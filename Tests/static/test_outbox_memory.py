@@ -196,7 +196,12 @@ let stampBefore = peak()
 check(queue.stampUnowned(sourceIdentityHashHex: current) == 1, "stamp count wrong")
 let stampDelta = peak() - stampBefore
 print("stamp peak growth in bytes:", stampDelta)
-check(stampDelta < 64 * 1024 * 1024, "stampUnowned peak grew by \(stampDelta) bytes")
+// stampUnowned decodes at most one frame at a time and copies owned frames
+// in 64 KiB chunks, so growth beyond the warm peak (which already paid for
+// one full encode of the 30 MB base64 frame during append) is single-frame
+// decode/encode churn, independent of queue size. 32 MiB stays well below
+// the NE 50 MB budget.
+check(stampDelta < 32 * 1024 * 1024, "stampUnowned peak grew by \(stampDelta) bytes")
 func drain() throws -> (Bool, StagedReferenceStore, Bool) {
     let store = try! StagedReferenceStore(containerURL: root)
     var incomplete = false
@@ -269,6 +274,85 @@ print("full replay sequence ok")
                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print(result.stdout)
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "requires macOS Swift")
+    def test_stamp_unowned_count_by_size_peak(self):
+        """Migration peak across staged-entry counts and payload sizes.
+
+        One unowned legacy frame (1, 10, or 30 MB of base64) plus 100, 1000,
+        or 3000 owned staged entries. stampUnowned decodes at most one frame
+        at a time and copies owned frames in 64 KiB chunks, so peak growth
+        must stay bounded by the single largest frame -- never by the staged
+        count -- and every combination must stay well below the NE 50 MB
+        budget.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            main = Path(temp) / "main.swift"
+            main.write_text(r'''
+import Foundation
+public let appGroupIdentifier = "group.invalid.test"
+func check(_ condition: Bool, _ message: String) {
+    if !condition {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+}
+func peak() -> Int {
+    var usage = rusage()
+    check(getrusage(RUSAGE_SELF, &usage) == 0, "getrusage failed")
+    return Int(usage.ru_maxrss)
+}
+let count = Int(CommandLine.arguments[1])!
+let rawBytes = Int(CommandLine.arguments[2])!
+let queue = OutboxQueue(fileURL: URL(fileURLWithPath: CommandLine.arguments[3]))
+let current = "aa"
+// One unowned legacy frame; rawBytes is chosen so the base64 frame is
+// exactly 1, 10, or 30 MB.
+let legacy = OutboxEntry(destHashHex: "00", content: "legacy", method: "direct",
+                         fieldsData: Data(repeating: 0xab, count: rawBytes),
+                         messageHashHex: nil, sendId: nil, createdAt: 1)
+check(queue.append(legacy), "legacy append failed")
+for i in 0..<count {
+    autoreleasepool {
+        check(queue.append(OutboxEntry(destHashHex: "00", content: "staged", method: "direct",
+                                       fieldsData: nil, messageHashHex: nil,
+                                       sendId: "staged-\(i)", createdAt: Double(2 + i),
+                                       stagedFile: try! StagedFileReference(
+                                           fileName: "staged-\(i).fields", length: 1),
+                                       sourceIdentityHashHex: current)), "staged append failed")
+    }
+}
+let before = peak()
+check(queue.stampUnowned(sourceIdentityHashHex: current) == 1,
+      "stamp count wrong for count=\(count) raw=\(rawBytes)")
+let delta = peak() - before
+print("count:", count, "raw bytes:", rawBytes, "stamp peak growth in bytes:", delta)
+// Bound scales with the single largest frame, never with count: 8 MiB
+// headroom over the base64 frame, capped at 32 MiB so every combination
+// stays well below the NE 50 MB budget.
+let base64Bytes = ((rawBytes + 2) / 3) * 4
+let bound = min(32 * 1024 * 1024, max(8 * 1024 * 1024, base64Bytes + 8 * 1024 * 1024))
+check(delta < bound, "stampUnowned peak grew by \(delta) bytes (bound \(bound)) for count=\(count) raw=\(rawBytes)")
+// Verify after measuring: pending() decodes the whole queue.
+let pending = queue.pending()
+check(pending.count == count + 1, "survivors after stamp: \(pending.count)")
+check(pending.first?.sourceIdentityHashHex == current, "legacy frame not stamped")
+check(pending.last?.stagedFile?.fileName == "staged-\(count - 1).fields", "staged reference lost")
+print("stamp count x size ok")
+''')
+            binary = Path(temp) / "probe"
+            shared = ROOT / "Sources/Shared"
+            subprocess.run(["swiftc", "-O", shared / "OutboxEntry.swift",
+                            shared / "OutboxQueue.swift", main, "-o", binary], check=True)
+            # rawBytes chosen so the base64 frame is exactly 1, 10, or 30 MB.
+            for count in (100, 1000, 3000):
+                for raw_bytes in (750_000, 7_500_000, 22_500_000):
+                    result = subprocess.run(
+                        [binary, str(count), str(raw_bytes),
+                         str(Path(temp) / f"queue-{count}-{raw_bytes}")],
+                        capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    print(result.stdout)
 
     def test_node_uses_streaming_path(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
