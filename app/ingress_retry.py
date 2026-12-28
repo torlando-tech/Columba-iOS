@@ -120,9 +120,13 @@ class IngressRetryStore:
         except Exception:  # noqa: BLE001
             return False
 
-    def append(self, fields: dict) -> None:
-        """Best-effort append one artifact, never raising into delivery."""
-        path = self.path
+    def append(self, fields: dict, *, database_path: str | None = None) -> None:
+        """Best-effort append one artifact, never raising into delivery.
+
+        ``database_path`` pins the append to the captured originating store
+        even if the current store has since switched identities.
+        """
+        path = self._queue_path(database_path) if database_path is not None else self.path
         if path is None:
             self._on_append_error(fields)
             return
@@ -143,7 +147,8 @@ class IngressRetryStore:
         *,
         database_path: str | None = None,
         generation: int | None = None,
-        project_at: Callable[[dict, str, int], bool] | None = None,
+        identity_hash: str | None = None,
+        project_at: Callable[[dict, str, int, str | None], bool] | None = None,
         rewrite_guard: Callable[[str, int], Any] | None = None,
     ) -> int:
         """Project retained artifacts and return the committed count.
@@ -212,7 +217,9 @@ class IngressRetryStore:
                             if project_at is None:
                                 projected_ok = self._project(fields)
                             else:
-                                projected_ok = project_at(fields, database_path, generation)
+                                projected_ok = project_at(
+                                    fields, database_path, generation, identity_hash
+                                )
                         except RetryOwnershipChanged:
                             return projected
                         except Exception:  # noqa: BLE001

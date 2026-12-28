@@ -784,17 +784,67 @@ def _ingress_retry_log(text: str, level: str) -> None:
         RNS.log(text, getattr(RNS, level, 0))
 
 
+def _current_identity_hash() -> str | None:
+    """Hex hash of the currently active local identity, if known."""
+    try:
+        identity = _state.get("identity") if isinstance(_state, dict) else None
+        h = getattr(identity, "hash", None)
+        return bytes(h).hex() if h else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _capture_ingress_ownership(message: Any = None) -> tuple[str | None, str | None, int]:
+    """Capture (identity hash, database path, generation) before any write.
+
+    The identity hash falls back to the message's destination hash when no
+    local identity is registered, so provenance survives an identity switch
+    that happens after capture.
+    """
+    identity_hash = _current_identity_hash()
+    if identity_hash is None and message is not None:
+        try:
+            dst = bytes(getattr(message, "destination_hash", None) or b"")
+            identity_hash = dst.hex() if dst else None
+        except Exception:  # noqa: BLE001
+            pass
+    return (identity_hash, _grdb_path, _ingress_retry_generation)
+
+
+def _ownership_matches(fields: dict, ownership: tuple) -> bool:
+    """True when an artifact's embedded ownership matches ``ownership``.
+
+    Legacy artifacts without embedded ownership match (no provenance to
+    contradict); embedded provenance must match on every present field.
+    """
+    identity_hash, database_path, generation = ownership
+    if identity_hash is not None and fields.get("identity_hash") not in (None, identity_hash):
+        return False
+    if "database_path" in fields and fields.get("database_path") != database_path:
+        return False
+    if "generation" in fields and fields.get("generation") != generation:
+        return False
+    return True
+
+
 def _project_ingress_retry(
-    fields: dict, database_path: str | None = None, generation: int | None = None
+    fields: dict,
+    database_path: str | None = None,
+    generation: int | None = None,
+    identity_hash: str | None = None,
 ) -> bool:
     if database_path is not None:
         with _grdb_lock:
             if _grdb_path != database_path or _ingress_retry_generation != generation:
                 raise RetryOwnershipChanged
+            if not _ownership_matches(fields, (identity_hash, database_path, generation)):
+                raise RetryOwnershipChanged
     if fields.get("packed_file"):
-        _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
+        _reconcile_ingress_cleanup_record(
+            fields, db_ready=False, conn=None, database_path=database_path
+        )
     return _write_inbound_to_grdb_impl(
-        _reconstruct_ingress_message(fields),
+        _reconstruct_ingress_message(fields, database_path=database_path),
         database_path=database_path,
         generation=generation,
     )
@@ -928,18 +978,12 @@ def _close_packed_blob_view(view: Any, owned_mmap: Any, owned_file: Any) -> None
             pass
 
 
-def _ne_wire_directory() -> str | None:
-    """Directory holding durable inbound wire sidecars both app and NE can read.
-
-    Production GRDB path is `<App-Group container>/Columba/python-<id>/lxmf-swift.db`;
-    sidecars live at `<App-Group container>/Library/ne-wire/`, matching
-    `AppGroupPaths.inboundWireDirectoryURL` / `MessageWireStore` on the Swift side.
-    Tests/legacy layouts without the Columba wrapper keep the sidecars beside
-    the DB directory.
-    """
-    if not _grdb_path:
+def _ne_wire_directory_for(database_path: str | None = None) -> str | None:
+    """Directory holding durable inbound wire sidecars for ``database_path``."""
+    path = _grdb_path if database_path is None else database_path
+    if not path:
         return None
-    db_dir = os.path.dirname(_grdb_path)
+    db_dir = os.path.dirname(path)
     columba_dir = os.path.dirname(db_dir)
     if os.path.basename(columba_dir) == "Columba":
         container = os.path.dirname(columba_dir)
@@ -951,6 +995,10 @@ def _ne_wire_directory() -> str | None:
     except Exception:  # noqa: BLE001
         return None
     return directory
+
+
+def _ne_wire_directory() -> str | None:
+    return _ne_wire_directory_for()
 
 
 def _ne_wire_filename(message_id: bytes) -> str:
@@ -1082,14 +1130,18 @@ def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
     return refs
 
 
-def _ne_wire_path(filename: str) -> str | None:
-    directory = _ne_wire_directory()
+def _ne_wire_path_for(filename: str, database_path: str | None = None) -> str | None:
+    directory = _ne_wire_directory_for(database_path)
     if directory is None:
         return None
     filename = os.path.basename(str(filename))
     if not filename or filename in (".", ".."):
         return None
     return os.path.join(directory, filename)
+
+
+def _ne_wire_path(filename: str) -> str | None:
+    return _ne_wire_path_for(filename)
 
 
 def _ne_wire_marker(filename: str) -> bytes:
@@ -1130,7 +1182,9 @@ def _write_view_to_file(view: Any, path: str) -> None:
         raise
 
 
-def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
+def _persist_ne_wire(
+    message: Any, view: Any, message_id: bytes, database_path: str | None = None
+) -> str | None:
     """Materialise the durable wire sidecar for a large inbound message.
 
     The concluded LXMF delivery resource is already an App-Group file mapped by
@@ -1140,7 +1194,7 @@ def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
     into a temp file and atomically replace the destination.
     """
     filename = _ne_wire_filename(message_id)
-    destination = _ne_wire_path(filename)
+    destination = _ne_wire_path_for(filename, database_path)
     if destination is None:
         return None
     source = getattr(message, "packed_file_path", None)
@@ -1177,20 +1231,25 @@ def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
     return filename
 
 
-def _ingress_retry_sidecar_dir() -> str | None:
+def _ingress_retry_sidecar_dir(database_path: str | None = None) -> str | None:
     """Directory holding file sidecars for large retained packed wires."""
+    if database_path is not None:
+        directory = os.path.dirname(database_path)
+        return os.path.join(directory, "ingress-retry-packed") if directory else None
     path = _ingress_retry_path()
     if path is None:
         return None
     return os.path.join(os.path.dirname(path), "ingress-retry-packed")
 
 
-def _ingress_retry_sidecar_path(fields: dict) -> str | None:
+def _ingress_retry_sidecar_path(fields: dict, database_path: str | None = None) -> str | None:
     """Resolve a retained artifact's `packed_file` against the sidecar directory."""
     packed_file = fields.get("packed_file")
     if not packed_file:
         return None
-    directory = _ingress_retry_sidecar_dir()
+    directory = _ingress_retry_sidecar_dir(
+        database_path if database_path is not None else fields.get("database_path")
+    )
     if directory is None:
         return None
     return os.path.join(directory, os.path.basename(str(packed_file)))
@@ -1345,13 +1404,17 @@ def _migrate_legacy_wires(path: str) -> None:
             raise
 
 
-def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -> bool:
+def _reconcile_ingress_cleanup_record(
+    record: dict, db_ready: bool, conn: Any, database_path: str | None = None, ownership: tuple | None = None
+) -> bool:
     """Return False when the record's message is already committed; otherwise
     mutate legacy `packed_file` records to `wire_file` when their sidecar was
     moved into `ne-wire/` before a prior queue rewrite completed.
 
     Best-effort; never raises. Does not touch the queue.
     """
+    if ownership is not None and not _ownership_matches(record, ownership):
+        return True
     if db_ready:
         try:
             mid = bytes.fromhex(record.get("message_id_hex") or "")
@@ -1365,12 +1428,12 @@ def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -
             return False
     packed_file = record.get("packed_file")
     if packed_file:
-        legacy_path = _ingress_retry_sidecar_path(record)
+        legacy_path = _ingress_retry_sidecar_path(record, database_path)
         legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
         try:
             mid = bytes.fromhex(record.get("message_id_hex") or "")
             candidate = _ne_wire_filename(mid)
-            candidate_path = _ne_wire_path(candidate)
+            candidate_path = _ne_wire_path_for(candidate, database_path)
             if candidate_path and os.path.isfile(candidate_path) and not legacy_exists:
                 expected = int(record.get("packed_size") or 0)
                 actual = os.path.getsize(candidate_path)
@@ -1384,6 +1447,7 @@ def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -
 
 
 def _cleanup_ingress_retry_store() -> None:
+    ownership = _capture_ingress_ownership()
     """Reconcile the retained ingress queue and its sidecar files on startup.
 
     Runs from `start()` in NE mode before delivery callbacks are armed. It drops
@@ -1466,7 +1530,9 @@ def _cleanup_ingress_retry_store() -> None:
                                 changed = True
                                 continue
                             had_packed = bool(record.get("packed_file"))
-                            if not _reconcile_ingress_cleanup_record(record, db_ready, conn):
+                            if not _reconcile_ingress_cleanup_record(
+                                record, db_ready, conn, database_path=_grdb_path, ownership=ownership
+                            ):
                                 changed = True
                                 continue
                             if had_packed and not record.get("packed_file"):
@@ -1481,7 +1547,7 @@ def _cleanup_ingress_retry_store() -> None:
                                 try:
                                     mid = bytes.fromhex(record.get("message_id_hex") or "")
                                     candidate = _ne_wire_filename(mid)
-                                    candidate_path = _ne_wire_path(candidate)
+                                    candidate_path = _ne_wire_path_for(candidate, _grdb_path)
                                     if candidate_path and os.path.isfile(candidate_path):
                                         pending_wires.add(candidate)
                                 except Exception:  # noqa: BLE001
@@ -1500,7 +1566,9 @@ def _cleanup_ingress_retry_store() -> None:
                                     continue
                                 if not isinstance(record, dict):
                                     continue
-                                if not _reconcile_ingress_cleanup_record(record, db_ready, conn):
+                                if not _reconcile_ingress_cleanup_record(
+                                    record, db_ready, conn, database_path=_grdb_path, ownership=ownership
+                                ):
                                     continue
                                 dst.write(json.dumps(record) + "\n")
                             dst.flush()
@@ -1559,7 +1627,7 @@ def _cleanup_ingress_retry_store() -> None:
         RNS.log(f"rns_bridge: ingress-retry startup cleanup failed: {e}", RNS.LOG_ERROR)
 
 
-def _ingress_retry_fields(message: Any) -> dict | None:
+def _ingress_retry_fields(message: Any, ownership: tuple | None = None) -> dict | None:
     """Extract the fields `_write_inbound_to_grdb` needs, in JSONL-serializable
     form. Returns None when the store/retry path is not configured, or when the
     message has no persistable row (no packed wire or no hashes) - nothing to
@@ -1567,9 +1635,12 @@ def _ingress_retry_fields(message: Any) -> dict | None:
 
     Large packed wires are moved to the durable `Library/ne-wire/` sidecar (no
     bytes/hex copy); smaller wires stay inline as `packed_hex`."""
-    if _grdb_path is None:
+    if ownership is None:
+        ownership = _capture_ingress_ownership(message)
+    identity_hash, database_path, generation = ownership
+    if database_path is None:
         return None
-    retry_path = _ingress_retry_path()
+    retry_path = _ingress_retry_store._queue_path(database_path)
     if retry_path is None:
         return None
     view = None
@@ -1590,6 +1661,9 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         stamp = getattr(message, "stamp", None)
         stamp_b = bytes(stamp) if stamp is not None else None
         fields = {
+            "identity_hash": identity_hash,
+            "database_path": database_path,
+            "generation": generation,
             "message_id_hex": message_id.hex(),
             "source_hash_hex": source_hash.hex(),
             "destination_hash_hex": destination_hash.hex(),
@@ -1607,7 +1681,7 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         if packed_size <= _INGRESS_RETRY_PACKED_HEX_LIMIT:
             fields["packed_hex"] = bytes(view).hex()
         else:
-            filename = _persist_ne_wire(message, view, message_id)
+            filename = _persist_ne_wire(message, view, message_id, database_path=database_path)
             if filename is None:
                 return None
             fields["wire_file"] = filename
@@ -1620,12 +1694,15 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         _close_packed_blob_view(view, owned_mmap, owned_file)
 
 
-def _store_ingress_retry_artifact(fields: dict) -> None:
+def _store_ingress_retry_artifact(fields: dict, ownership: tuple | None = None) -> None:
     """Append one retained inbound artifact to the durable JSONL file."""
-    _sync_ingress_retry_store().append(fields)
+    if ownership is not None:
+        _ingress_retry_store.append(fields, database_path=ownership[1])
+    else:
+        _sync_ingress_retry_store().append(fields)
 
 
-def _reconstruct_ingress_message(fields: dict) -> Any:
+def _reconstruct_ingress_message(fields: dict, database_path: str | None = None) -> Any:
     """Rebuild a message-like object from a retained artifact so
     `_write_inbound_to_grdb` can re-project it. A minimal holder exposing the
     attributes `_write_inbound_to_grdb` reads via `getattr`. Supports either an
@@ -1634,9 +1711,12 @@ def _reconstruct_ingress_message(fields: dict) -> Any:
     packed_file_path = None
     packed = None
     if wire_file:
-        packed_file_path = _ne_wire_path(os.path.basename(str(wire_file)))
+        packed_file_path = _ne_wire_path_for(
+            os.path.basename(str(wire_file)),
+            database_path if database_path is not None else fields.get("database_path"),
+        )
     elif fields.get("packed_file"):
-        packed_file_path = _ingress_retry_sidecar_path(fields)
+        packed_file_path = _ingress_retry_sidecar_path(fields, database_path)
     else:
         packed = bytes.fromhex(fields.get("packed_hex") or "")
     return types.SimpleNamespace(
@@ -1679,11 +1759,13 @@ def _retry_pending_ingress() -> int:
     with _grdb_lock:
         database_path = _grdb_path
         generation = _ingress_retry_generation
+        identity_hash = _current_identity_hash()
     if database_path is None:
         return 0
     return _ingress_retry_store.retry(
         database_path=database_path,
         generation=generation,
+        identity_hash=identity_hash,
         project_at=_project_ingress_retry,
         rewrite_guard=_ingress_retry_rewrite_guard,
     )
@@ -1749,7 +1831,7 @@ def _write_inbound_to_grdb_impl(
             wire_file = getattr(message, "wire_file", None)
             if wire_file:
                 filename = os.path.basename(str(wire_file))
-                wire_path = _ne_wire_path(filename)
+                wire_path = _ne_wire_path_for(filename, database_path)
                 if wire_path is None or not os.path.isfile(wire_path):
                     return False
                 expected_size = int(getattr(message, "packed_size", 0) or 0)
@@ -1765,7 +1847,7 @@ def _write_inbound_to_grdb_impl(
                 if view is None or len(view) == 0:
                     return False  # the app requires a non-empty packed_lxmf
                 if len(view) > _GRDB_LARGE_WIRE_THRESHOLD:
-                    filename = _persist_ne_wire(message, view, message_id)
+                    filename = _persist_ne_wire(message, view, message_id, database_path=database_path)
                     if filename is None:
                         return False
                     stored_packed = _ne_wire_marker(filename)
@@ -1933,11 +2015,17 @@ def _write_inbound_to_grdb(message: Any) -> bool:
     merge-aware rewrite (`_retry_pending_ingress`) is safe against this: it re-reads
     the file after projecting and keeps any line appended since its snapshot, so a
     just-appended failure is picked up on the next pass rather than lost."""
-    ok = _write_inbound_to_grdb_impl(message)
+    ownership = _capture_ingress_ownership(message)
+    try:
+        ok = _write_inbound_to_grdb_impl(
+            message, database_path=ownership[1], generation=ownership[2]
+        )
+    except RetryOwnershipChanged:
+        ok = False
     if not ok:
-        fields = _ingress_retry_fields(message)
+        fields = _ingress_retry_fields(message, ownership=ownership)
         if fields is not None:
-            _store_ingress_retry_artifact(fields)
+            _store_ingress_retry_artifact(fields, ownership=ownership)
     return ok
 
 
