@@ -26,7 +26,6 @@ proven independently of the Reticulum runtime.
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Any
 
 __all__ = ["canonical_bytes", "canonical_json", "sha256_hex", "digest_hex"]
