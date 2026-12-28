@@ -4596,24 +4596,80 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
     from outbox_wire import read_frame
     try:
         header = read_frame(fd, offset, length)
-        return {"send_id": header.get("sendId")}
+        result = {"send_id": header.get("sendId")}
+        if header.get("stagedFile") is not None:
+            result["staged_file"] = header["stagedFile"]
+        return result
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
 
 
-def send_outbox_frame(fd: int, offset: int, length: int) -> dict:
-    """Do not retain the borrowed fd past the synchronous bridge operation."""
-    from outbox_wire import read_frame
+def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") -> dict:
+    """Replay inline legacy frames or borrow a staged canonical field map.
+
+    Staged records keep their content in the outbox frame and their fields in
+    the App-Group file. Both are copied into bounded temporary files before the
+    synchronous send, so neither path needs a payload-sized string or bytes
+    object. The caller removes the staged file only after durable send-id
+    confirmation.
+    """
+    from outbox_wire import Body, read_frame
     try:
         header = read_frame(fd, offset, length)
         bytes.fromhex(header["destHashHex"])
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
-    return send_opportunistic(
-        header["destHashHex"], "", method=header["method"],
-        failure_fallback_method=header.get("failureFallbackMethod") or "",
-        replay=True, frame=(fd, offset, length),
-    )
+
+    staged = header.get("stagedFile")
+    if staged is None:
+        return send_opportunistic(
+            header["destHashHex"], "", method=header["method"],
+            failure_fallback_method=header.get("failureFallbackMethod") or "",
+            replay=True, frame=(fd, offset, length),
+        )
+
+    body = Body()
+    try:
+        if not isinstance(staged, dict) or not isinstance(staging_dir, str) or not staging_dir:
+            raise ValueError("invalid staged outbox reference")
+        file_name = staged.get("fileName")
+        staged_offset = staged.get("offset")
+        staged_length = staged.get("length")
+        if (not isinstance(file_name, str) or not file_name
+                or file_name in ("", ".", "..") or "/" in file_name
+                or "\\" in file_name or "\0" in file_name
+                or not isinstance(staged_offset, int) or isinstance(staged_offset, bool)
+                or not isinstance(staged_length, int) or isinstance(staged_length, bool)
+                or staged_offset < 0 or staged_length < 0):
+            raise ValueError("invalid staged outbox range")
+        root = os.path.realpath(staging_dir)
+        path = os.path.realpath(os.path.join(root, file_name))
+        if os.path.dirname(path) != root:
+            raise ValueError("staged outbox path escaped App Group")
+        # Parse the content into the same bounded Body used by legacy replay.
+        # There is no fieldsData member in a staged record, so body.fields is
+        # filled exclusively from the referenced canonical MessagePack file.
+        read_frame(fd, offset, length, body=body)
+        staged_fd = os.open(path, os.O_RDONLY)
+        try:
+            body.copy_fields(staged_fd, staged_offset, staged_length)
+        finally:
+            os.close(staged_fd)
+        result = send_opportunistic(
+            header["destHashHex"], "", method=header["method"],
+            failure_fallback_method=header.get("failureFallbackMethod") or "",
+            replay=True, body=body,
+        )
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        body.content.close()
+        body.fields.close()
+        return {"unreadable": True}
+    if result.get("ok"):
+        result["staged_file"] = staged
+    else:
+        body.content.close()
+        body.fields.close()
+    return result
 
 
 def send_fields_file(fd: int, offset: int, length: int,
@@ -4627,14 +4683,11 @@ def send_fields_file(fd: int, offset: int, length: int,
     propagation fallback. The descriptor is borrowed only for this synchronous
     call; staging failures never fall back to an empty field map.
     """
-    from outbox_wire import Body, LIVE_FIELDS_MAX_BYTES, LIVE_INLINE_FIELDS_MAX_BYTES
+    from outbox_wire import Body, LIVE_INLINE_FIELDS_MAX_BYTES, validate_msgpack_file
     if (not isinstance(fd, int) or not isinstance(offset, int)
             or not isinstance(length, int) or isinstance(length, bool)
             or offset < 0 or length < 0 or not isinstance(content, str)):
         return {"ok": False, "reason": "fields-unreadable"}
-    if length > LIVE_FIELDS_MAX_BYTES:
-        return {"ok": False, "reason": "fields-too-large"}
-
     body = None
     fields_data = None
     try:
@@ -4651,6 +4704,10 @@ def send_fields_file(fd: int, offset: int, length: int,
                 data.extend(chunk)
             fields_data = bytes(data)
         else:
+            try:
+                validate_msgpack_file(fd, offset, length)
+            except ValueError:
+                return {"ok": False, "reason": "invalid-fields"}
             body = Body()
             body.copy_fields(fd, offset, length)
             body.write_content(content)

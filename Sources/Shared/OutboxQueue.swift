@@ -15,9 +15,10 @@
 //      send) the proxy appends an `OutboxEntry` here. A successful append is
 //      reported as `.queued`; a failed append is reported as a send failure.
 //
-//    • DRAIN (NE side, `PythonNodeEngine.replayOutbox` at node start): once the
-//      in-NE Python node is fully up (transport + router + delivery destination),
-//      it drains the queue and replays each entry through `lxmfSend(...)`, which
+//    • DRAIN (NE side, `PythonNodeEngine.replayOutbox` at node start and after
+//      a durable-admission wake-up): once the in-NE Python node is fully up
+//      (transport + router + delivery destination), it drains the queue and
+//      replays each entry through `lxmfSend(...)`, which
 //      marshals into `rns_bridge.send_opportunistic`. The send is then packed +
 //      signed + queued by the Python LXMF layer exactly as a live IPC send would
 //      have been.
@@ -193,18 +194,28 @@ public final class OutboxQueue: @unchecked Sendable {
             }
             start = end
         }
-        if let fields = entry.fieldsData {
-            try file.write(contentsOf: Data("\",\"fieldsData\":\"".utf8))
-            // A multiple of three keeps padding confined to the final chunk.
-            let step = 48 * 1024
-            for index in stride(from: fields.startIndex, to: fields.endIndex, by: step) {
-                try autoreleasepool {
-                    let bytes = fields[index..<min(index + step, fields.endIndex)]
-                    try file.write(contentsOf: bytes.base64EncodedData())
+        if let staged = entry.stagedFile {
+            // The reference is small JSON metadata; the payload remains in the
+            // App-Group staged file until replay confirms the send.
+            try file.write(contentsOf: Data("\",\"stagedFile\":".utf8))
+            try file.write(contentsOf: try JSONEncoder().encode(staged))
+            try file.write(contentsOf: Data("}".utf8))
+        } else {
+            if let fields = entry.fieldsData {
+                // Legacy inline entries remain decodable. New live sends use
+                // stagedFile above and never take this base64 path.
+                try file.write(contentsOf: Data("\",\"fieldsData\":\"".utf8))
+                // A multiple of three keeps padding confined to the final chunk.
+                let step = 48 * 1024
+                for index in stride(from: fields.startIndex, to: fields.endIndex, by: step) {
+                    try autoreleasepool {
+                        let bytes = fields[index..<min(index + step, fields.endIndex)]
+                        try file.write(contentsOf: bytes.base64EncodedData())
+                    }
                 }
             }
+            try file.write(contentsOf: Data("\"}".utf8))
         }
-        try file.write(contentsOf: Data("\"}".utf8))
     }
 
     /// Read every pending entry and clear the queue (called by the NE once its node
@@ -289,6 +300,15 @@ public final class OutboxQueue: @unchecked Sendable {
                       bytes.count == length,
                       let entry = try? JSONDecoder().decode(OutboxEntry.self, from: bytes)
                 else { return .unreadable }
+                if entry.stagedFile != nil {
+                    // The record itself is small, but its fields live in a
+                    // separate file. Use the same bounded Python replay path as
+                    // large legacy frames instead of hex-encoding fieldsData.
+                    return large(Frame(
+                        descriptor: input.fileDescriptor,
+                        offset: offset + 4, length: length
+                    ))
+                }
                 return confirm(entry) ? .confirmed : .retry
             }
             switch outcome {

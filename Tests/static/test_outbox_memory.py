@@ -68,6 +68,62 @@ do {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print(result.stdout)
 
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "requires macOS Swift")
+    def test_streaming_writer_bounded_allocations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            main = Path(temp) / "main.swift"
+            main.write_text(r'''
+import Foundation
+public enum MessagePackValue: Hashable, Sendable {
+    case `nil`, bool(Bool), int(Int64), uint(UInt64), float(Float), double(Double)
+    case string(String), binary(Data)
+    indirect case array([MessagePackValue])
+    indirect case map([MessagePackValue: MessagePackValue])
+}
+func check(_ condition: Bool, _ message: String) {
+    if !condition {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+}
+func peak() -> Int {
+    var usage = rusage()
+    check(getrusage(RUSAGE_SELF, &usage) == 0, "getrusage failed")
+    return Int(usage.ru_maxrss)
+}
+func writeOnce(_ source: URL, _ root: URL, _ iteration: Int) throws {
+    let output = root.appendingPathComponent("fields-\(iteration).msgpack")
+    check(FileManager.default.createFile(atPath: output.path, contents: nil), "create failed")
+    let handle = try FileHandle(forWritingTo: output)
+    let writer = MessagePackStreamWriter(handle: handle)
+    try writer.write(.array([.string("fields"), .uint(UInt64(iteration))]))
+    try writer.writeBinaryFile(source)
+    try writer.finish()
+    try handle.close()
+}
+let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: root) }
+let source = root.appendingPathComponent("source.bin")
+try Data(repeating: 0xab, count: 2 * 1024 * 1024).write(to: source)
+try writeOnce(source, root, 100) // warm up Foundation before measuring
+let before = peak()
+for iteration in 0..<24 {
+    autoreleasepool {
+        try writeOnce(source, root, iteration)
+    }
+}
+let delta = peak() - before
+print("streaming writer peak growth in bytes: \(delta)")
+check(delta < 24 * 1024 * 1024, "streaming writer retained payload-sized allocations")
+''')
+            binary = Path(temp) / "probe"
+            subprocess.run(["swiftc", "-O", ROOT / "Sources/RNSAPI/Util/MsgPack.swift",
+                            main, "-o", binary], check=True)
+            result = subprocess.run([binary], capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            print(result.stdout)
+
     def test_node_uses_streaming_path(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
         self.assertIn("outboxReplay.queue.replay(", engine)

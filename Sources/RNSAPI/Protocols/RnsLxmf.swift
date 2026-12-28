@@ -15,10 +15,21 @@ import Foundation
 /// A file attachment carried in `FIELD_FILE_ATTACHMENTS` (0x05) as `[name, bytes]`.
 public struct RnsFileAttachment: Sendable, Equatable {
     public let name: String
+    /// Data-backed payload. File-backed attachments leave this empty and use
+    /// `fileURL`; the streaming codec reads that file in bounded chunks.
     public let data: Data
+    public let fileURL: URL?
+
     public init(name: String, data: Data) {
         self.name = name
         self.data = data
+        self.fileURL = nil
+    }
+
+    public init(name: String, fileURL: URL) {
+        self.name = name
+        self.data = Data()
+        self.fileURL = fileURL
     }
 }
 

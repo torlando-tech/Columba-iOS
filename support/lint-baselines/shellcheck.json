@@ -1,12 +1,5 @@
 [
   {
-    "file": "ci_scripts/ci_pre_xcodebuild.sh",
-    "line": 33,
-    "column": 24,
-    "rule": "SC2337",
-    "message": "In pipefail mode, the exit code of grep -q/-m/-L is subject to a race. Use a non-pipe input like '< <(cmd)' or '<<<' instead."
-  },
-  {
     "file": "support/fetch-wheels.sh",
     "line": 134,
     "column": 53,

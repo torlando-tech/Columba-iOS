@@ -203,6 +203,12 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     /// event drain does locally. Response payload: JSON `[ProxyEvent]`.
     case drainEvents
 
+    /// Ask the running node to arm an outbox replay after the app has durably
+    /// admitted a later send. This is deliberately separate from `.start`: a
+    /// healthy node may already have drained its startup queue and stopped its
+    /// retry task. The response is an acknowledgement that replay was armed.
+    case wakeOutboxReplay
+
     /// Send an LXMF message (mirrors `RnsLxmf.sendLxmfMessage`). The structured
     /// fields the typed seam carries (image / attachments / icon / reply) are
     /// pre-assembled by the APP into the canonical on-wire field map and passed
@@ -216,6 +222,10 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     /// double-send. Optional and `encodeIfPresent` so an absent id (a non-proxy
     /// caller) is a no-op on the wire.
     case lxmfSend(destHashHex: String, content: String, method: String, fieldsData: Data, sendId: String? = nil, failureFallbackMethod: String? = nil)
+
+    /// Send fields borrowed from an App-Group file. Unlike `.lxmfSend`, this
+    /// request carries only a stable staged-file reference and byte range.
+    case lxmfSendStaged(destHashHex: String, content: String, method: String, stagedFile: StagedFileReference, sendId: String? = nil, failureFallbackMethod: String? = nil)
 
     /// Native BLE peer snapshot. The NE's Python RNS owns the BLE
     /// interface in background hosting (the app can't enumerate BLE peers itself), so
@@ -295,7 +305,7 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
     // MARK: Codable (discriminated union)
 
     private enum CodingKeys: String, CodingKey {
-        case op, displayName, destHashHex, content, method, fieldsData, sendId
+        case op, displayName, destHashHex, content, method, fieldsData, stagedFile, sendId
         case path, timeoutSeconds, formFields
         case aspect, identityPublicKeyHex, linkId, dataHex
         case failureFallbackMethod
@@ -309,8 +319,8 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
         case setPropagationNode, propagationSync, cancelPropagationSync, incomingMessageLimit, rememberPeer
         case start, stop, announce, announceTelephony, statusSnapshot
         case resolvePath, discovery
-        case persist, registeredDestinationHashes, lxmfSend, heardAnnounces
-        case drainEvents, bleConnections, bleDisconnect, nomadnetFetch
+        case persist, registeredDestinationHashes, lxmfSend, lxmfSendStaged, heardAnnounces
+        case drainEvents, wakeOutboxReplay, bleConnections, bleDisconnect, nomadnetFetch
         case openLink, linkSend, linkIdentify, linkTeardown
         case ackInbox
         case attachInterface, detachInterface, nextHopInterface
@@ -362,12 +372,22 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             try c.encode(Op.heardAnnounces, forKey: .op)
         case .drainEvents:
             try c.encode(Op.drainEvents, forKey: .op)
+        case .wakeOutboxReplay:
+            try c.encode(Op.wakeOutboxReplay, forKey: .op)
         case .lxmfSend(let destHashHex, let content, let method, let fieldsData, let sendId, let fallback):
             try c.encode(Op.lxmfSend, forKey: .op)
             try c.encode(destHashHex, forKey: .destHashHex)
             try c.encode(content, forKey: .content)
             try c.encode(method, forKey: .method)
             try c.encode(fieldsData, forKey: .fieldsData)
+            try c.encodeIfPresent(sendId, forKey: .sendId)
+            try c.encodeIfPresent(fallback, forKey: .failureFallbackMethod)
+        case .lxmfSendStaged(let destHashHex, let content, let method, let stagedFile, let sendId, let fallback):
+            try c.encode(Op.lxmfSendStaged, forKey: .op)
+            try c.encode(destHashHex, forKey: .destHashHex)
+            try c.encode(content, forKey: .content)
+            try c.encode(method, forKey: .method)
+            try c.encode(stagedFile, forKey: .stagedFile)
             try c.encodeIfPresent(sendId, forKey: .sendId)
             try c.encodeIfPresent(fallback, forKey: .failureFallbackMethod)
         case .bleConnections:
@@ -445,12 +465,23 @@ public enum ProxyRequest: Codable, Sendable, Equatable {
             self = .heardAnnounces
         case .drainEvents:
             self = .drainEvents
+        case .wakeOutboxReplay:
+            self = .wakeOutboxReplay
         case .lxmfSend:
             self = .lxmfSend(
                 destHashHex: try c.decode(String.self, forKey: .destHashHex),
                 content: try c.decode(String.self, forKey: .content),
                 method: try c.decode(String.self, forKey: .method),
                 fieldsData: try c.decode(Data.self, forKey: .fieldsData),
+                sendId: try c.decodeIfPresent(String.self, forKey: .sendId),
+                failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
+            )
+        case .lxmfSendStaged:
+            self = .lxmfSendStaged(
+                destHashHex: try c.decode(String.self, forKey: .destHashHex),
+                content: try c.decode(String.self, forKey: .content),
+                method: try c.decode(String.self, forKey: .method),
+                stagedFile: try c.decode(StagedFileReference.self, forKey: .stagedFile),
                 sendId: try c.decodeIfPresent(String.self, forKey: .sendId),
                 failureFallbackMethod: try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
             )

@@ -220,7 +220,7 @@ struct MessagingView: View {
     @State private var showFilePicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var attachedImage: UIImage?
-    @State private var attachedFiles: [FileAttachment] = []
+    @State private var attachedFiles: [RnsFileAttachment] = []
     @State private var showQualityPicker = false
     @State private var pendingRawImage: UIImage?
     @State private var selectedImagePreset: SettingsViewModel.ImageQualityPreset = .high
@@ -264,6 +264,7 @@ struct MessagingView: View {
     @State private var nomadNetLinkTarget: MessageLinkTarget?
     @StateObject private var attachmentPreviewStore = MessageAttachmentPreviewStore()
     @State private var attachmentPreviewError: String?
+    @State private var attachmentImportError: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -325,6 +326,11 @@ struct MessagingView: View {
                         onSend: sendMessage,
                         onImagePicker: { showPhotoPicker = true },
                         onAttachment: { showFilePicker = true },
+                        onAttachmentRemove: { attachment in
+                            if let fileURL = attachment.fileURL {
+                                AppGroupPaths.releaseOutboundDraft(fileURL)
+                            }
+                        },
                         onVoiceRecord: { showVoiceQualityPicker = true },
                         voiceRecorder: voicePanelOpen ? voiceRecorder : nil,
                         voicePlayer: voicePlayer,
@@ -360,13 +366,7 @@ struct MessagingView: View {
                         allowsMultipleSelection: true
                     ) { result in
                         if case .success(let urls) = result {
-                            for url in urls {
-                                guard url.startAccessingSecurityScopedResource() else { continue }
-                                defer { url.stopAccessingSecurityScopedResource() }
-                                if let data = try? Data(contentsOf: url) {
-                                    attachedFiles.append(FileAttachment(name: url.lastPathComponent, data: data))
-                                }
-                            }
+                            stageImportedFiles(urls)
                         }
                     }
                 }
@@ -481,6 +481,11 @@ struct MessagingView: View {
                             onSend: sendMessage,
                             onImagePicker: { showPhotoPicker = true },
                             onAttachment: { showFilePicker = true },
+                            onAttachmentRemove: { attachment in
+                                if let fileURL = attachment.fileURL {
+                                    AppGroupPaths.releaseOutboundDraft(fileURL)
+                                }
+                            },
                             onVoiceRecord: { showVoiceQualityPicker = true },
                             voiceRecorder: voicePanelOpen ? voiceRecorder : nil,
                             voicePlayer: voicePlayer,
@@ -518,13 +523,7 @@ struct MessagingView: View {
                             allowsMultipleSelection: true
                         ) { result in
                             if case .success(let urls) = result {
-                                for url in urls {
-                                    guard url.startAccessingSecurityScopedResource() else { continue }
-                                    defer { url.stopAccessingSecurityScopedResource() }
-                                    if let data = try? Data(contentsOf: url) {
-                                        attachedFiles.append(FileAttachment(name: url.lastPathComponent, data: data))
-                                    }
-                                }
+                                stageImportedFiles(urls)
                             }
                         }
                     }
@@ -786,8 +785,28 @@ struct MessagingView: View {
             Text(attachmentPreviewError ?? "")
         }
         #endif
+        .alert("Unable to Attach File", isPresented: Binding(
+            get: { attachmentImportError != nil },
+            set: { if !$0 { attachmentImportError = nil } }
+        )) {
+            Button("OK", role: .cancel) { attachmentImportError = nil }
+        } message: {
+            Text(attachmentImportError ?? "")
+        }
+        .onAppear {
+            for attachment in attachedFiles {
+                if let fileURL = attachment.fileURL {
+                    AppGroupPaths.retainOutboundDraft(fileURL)
+                }
+            }
+        }
         .onDisappear {
             flushDraft(for: .navigation)
+            for attachment in attachedFiles {
+                if let fileURL = attachment.fileURL {
+                    AppGroupPaths.releaseOutboundDraft(fileURL)
+                }
+            }
             NotificationService.activeConversationThreadId = nil
             exitAttachmentInteractionState()
             // Stop playback and release the audio session we may have taken
@@ -1205,6 +1224,57 @@ struct MessagingView: View {
         }
     }
 
+    private func stageImportedFiles(_ urls: [URL]) {
+        attachmentImportError = nil
+        AppGroupPaths.cleanupStaleOutboundDrafts(
+            excluding: Set(attachedFiles.compactMap(\.fileURL))
+        )
+        guard let directory = AppGroupPaths.outboundDraftDirectoryURL() else {
+            attachmentImportError = "Attachments could not be staged because App Group storage is unavailable."
+            return
+        }
+
+        var imported: [RnsFileAttachment] = []
+        var stagedURLs: [URL] = []
+        var failed = false
+        for url in urls {
+            guard url.startAccessingSecurityScopedResource() else {
+                failed = true
+                break
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let stagedURL = directory.appendingPathComponent(UUID().uuidString)
+            stagedURLs.append(stagedURL)
+            do {
+                // Keep security-scoped access active for the entire copy. No
+                // Data snapshot is made for the composer or the wire request.
+                try FileManager.default.copyItem(at: url, to: stagedURL)
+                // copyItem preserves the source date; the draft's age starts
+                // at import so an old source file is not immediately stale.
+                try? FileManager.default.setAttributes(
+                    [.modificationDate: Date()], ofItemAtPath: stagedURL.path
+                )
+                imported.append(RnsFileAttachment(name: url.lastPathComponent, fileURL: stagedURL))
+            } catch {
+                failed = true
+                break
+            }
+        }
+        if failed {
+            for stagedURL in stagedURLs {
+                try? FileManager.default.removeItem(at: stagedURL)
+            }
+            attachmentImportError = "One or more attachments could not be read. Please choose them again."
+            return
+        }
+        attachedFiles.append(contentsOf: imported)
+        for attachment in imported {
+            if let fileURL = attachment.fileURL {
+                AppGroupPaths.retainOutboundDraft(fileURL)
+            }
+        }
+    }
+
     private func sendMessage() {
         let text = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
         let image = attachedImage
@@ -1231,6 +1301,15 @@ struct MessagingView: View {
             messageText = ""
         }
         attachedImage = nil
+        for attachment in files {
+            if let fileURL = attachment.fileURL {
+                // Transfer composer ownership to the in-flight send before
+                // clearing the composer; another window can now clean only
+                // after this send releases its reference.
+                AppGroupPaths.retainOutboundDraft(fileURL)
+                AppGroupPaths.releaseOutboundDraft(fileURL)
+            }
+        }
         attachedFiles = []
         // Clear the draft (also clears the recorder's selected recording and
         // its temp file via removeSelected()).
@@ -1253,17 +1332,34 @@ struct MessagingView: View {
             logger.info("Image \(image.size.width)x\(image.size.height) preset=\(selectedImagePreset.rawValue) -> JPEG \(imageData?.count ?? 0) bytes")
         }
 
-        let fileAttachments: [(name: String, data: Data)]? = files.isEmpty ? nil : files.map { ($0.name, $0.data) }
+        // Image and audio intentionally remain on their legacy Data paths.
+        // Ordinary files stay file-backed until the awaited send has staged
+        // its bytes; the early composer clear above does not delete drafts.
+        let fileAttachments = files.isEmpty ? nil : files
 
         Task {
-            _ = await viewModel?.sendMessage(
+            let accepted = await viewModel?.sendMessage(
                 text: text,
                 imageData: imageData,
                 imageFormat: imageFormat,
-                attachments: fileAttachments,
+                fileAttachments: fileAttachments,
                 audioAttachment: voice,
                 replyToId: replyToId
-            )
+            ) ?? false
+            if accepted, let fileAttachments {
+                for attachment in fileAttachments {
+                    if let fileURL = attachment.fileURL {
+                        AppGroupPaths.removeOutboundDraft(fileURL)
+                    }
+                }
+            }
+            if let fileAttachments {
+                for attachment in fileAttachments {
+                    if let fileURL = attachment.fileURL {
+                        AppGroupPaths.releaseOutboundDraft(fileURL)
+                    }
+                }
+            }
         }
     }
 

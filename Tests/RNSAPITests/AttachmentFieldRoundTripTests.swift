@@ -25,6 +25,77 @@ import XCTest
 /// runs with `swift test` natively.
 final class AttachmentFieldRoundTripTests: XCTestCase {
 
+    func testStreamingWriterMatchesCanonicalPackForAllFieldTypes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let output = root.appendingPathComponent("fields.msgpack")
+        let payload = Data(repeating: 0x5a, count: 128 * 1024 + 17)
+        let attachments = [RnsFileAttachment(name: "payload.bin", data: payload)]
+        var fields = LxmfFieldCodec.buildFieldMap(
+            imageData: Data([0x89, 0x50, 0x4e, 0x47]), imageFormat: "png",
+            fileAttachments: attachments,
+            audioAttachment: RnsAudio(mode: 0x10, bytes: Data([1, 2, 3, 4])),
+            iconAppearance: IconAppearance(iconName: "icon", fgColor: "112233", bgColor: "aabbcc"),
+            replyToMessageHashHex: String(repeating: "01", count: 32),
+            replyQuotedContent: "quoted 你好",
+            extraFields: [0x60: Data([7, 8, 9])]
+        )
+        // Exercise scalar and nested-container cases in addition to the typed
+        // LXMF fields; these must use the same ordering and scalar encodings as
+        // the legacy in-memory packer.
+        fields[0x61] = true
+        fields[0x62] = Int64(-33)
+        fields[0x63] = 1.5
+        fields[0x64] = ["nested": [1, Data([0, 255])] as [Any]] as [String: Any]
+        let nested: [UInt8: Any] = [0x70: "value"]
+        fields[0x65] = nested
+
+        let length = try LxmfFieldCodec.write(
+            fields, to: output, fileAttachments: attachments, chunkSize: 1024
+        )
+        let streamed = try Data(contentsOf: output)
+        XCTAssertEqual(length, UInt64(streamed.count))
+        XCTAssertEqual(streamed, LxmfFieldCodec.pack(fields))
+    }
+
+    func testStreamingWriterReadsMultiMiBFileBackedAttachment() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.bin")
+        let output = root.appendingPathComponent("fields.msgpack")
+        let payload = Data(repeating: 0xa7, count: 2 * 1024 * 1024 + 19)
+        try payload.write(to: source)
+        let fileBacked = RnsFileAttachment(name: "large.bin", fileURL: source)
+        let fields = LxmfFieldCodec.buildFieldMap(
+            imageData: nil, imageFormat: nil, fileAttachments: [fileBacked],
+            audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil,
+            loadFileBackedData: false
+        )
+        let expectedFields = LxmfFieldCodec.buildFieldMap(
+            imageData: nil, imageFormat: nil,
+            fileAttachments: [RnsFileAttachment(name: "large.bin", data: payload)],
+            audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil
+        )
+        let length = try LxmfFieldCodec.write(fields, to: output, fileAttachments: [fileBacked])
+        let streamed = try Data(contentsOf: output)
+        let expected = LxmfFieldCodec.pack(expectedFields)
+        XCTAssertEqual(length, UInt64(streamed.count))
+        XCTAssertEqual(streamed, expected)
+    }
+
+    func testStreamingWriterEmptyMapMatchesLegacyEmptyData() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let length = try LxmfFieldCodec.write([:], to: url)
+        let streamed = try Data(contentsOf: url)
+        XCTAssertEqual(length, 0)
+        XCTAssertEqual(streamed, Data())
+    }
+
     // MARK: - FIELD_IMAGE (0x06) = [format, bytes]
 
     /// In-memory `buildFieldMap` ⇄ `pack` ⇄ `unpack` round-trip preserves

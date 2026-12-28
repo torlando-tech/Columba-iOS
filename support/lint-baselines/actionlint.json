@@ -43,21 +43,21 @@
   },
   {
     "file": ".github/workflows/tests.yml",
-    "line": 263,
+    "line": 270,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2046:warning:4:3: Quote this to prevent word splitting"
   },
   {
     "file": ".github/workflows/tests.yml",
-    "line": 289,
+    "line": 296,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2012:info:3:9: Use find instead of ls to better handle non-alphanumeric filenames"
   },
   {
     "file": ".github/workflows/tests.yml",
-    "line": 353,
+    "line": 360,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2012:info:3:9: Use find instead of ls to better handle non-alphanumeric filenames"
