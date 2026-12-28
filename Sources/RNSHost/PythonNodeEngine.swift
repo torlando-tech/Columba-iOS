@@ -482,7 +482,7 @@ final class PythonNodeEngine: @unchecked Sendable {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
-        let res: [String: Any]?
+        var res: [String: Any]?
         if let fieldsDescriptor {
             // Live attachment bytes stay in a borrowed file. Python copies the
             // range into its file-backed Body before this synchronous call ends.
@@ -518,7 +518,7 @@ final class PythonNodeEngine: @unchecked Sendable {
         } else {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend dest=\(String(destHashHex.prefix(8))) method=\(method) sendId=\(sendId ?? "nil") ok=false reason=python-returned-nil")
         }
-        if let sendId, res?["ok"] as? Bool == true {
+        if let sendId, let result = res, result["ok"] as? Bool == true {
             // P1 #5: a send that committed but whose id could NOT be persisted
             // degrades the lost-reply double-send guard - the next drain/restart
             // would find no saved id and re-send this message. We do NOT flip the
@@ -529,7 +529,9 @@ final class PythonNodeEngine: @unchecked Sendable {
             let persisted = outboxReplay.markSent(sendId)
             if !persisted {
                 ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: sendId committed but NOT persisted to the sent-id store - lost-reply double-send guard is degraded for this send (id=\(sendId))")
-                res?["id_persisted"] = false
+                var updatedResult = result
+                updatedResult["id_persisted"] = false
+                res = updatedResult
             }
         }
         return res
