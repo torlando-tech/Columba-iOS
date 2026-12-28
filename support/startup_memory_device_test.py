@@ -27,8 +27,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from support.startup_memory_fixtures import (  # re-exported for host tests
-    decode_trace_record,
-    encode_trace_record,
+    decode_trace_record as decode_trace_record,
+    encode_trace_record as encode_trace_record,
     generate_fixtures,
     read_trace_records,
     unpack_msgpack,
