@@ -99,6 +99,22 @@ class LintBaselineTests(unittest.TestCase):
         )
         self.assertNotEqual(before, lint.actionlint_expression(finding, self.root))
 
+    def test_multiline_expression_changes_identity(self):
+        self.source.write_text(
+            "setattr(\n    object,\n    \"old\",\n    value,\n)\n",
+            encoding="utf-8",
+        )
+        before = self.fingerprint(line=1)
+
+        self.source.write_text(
+            "setattr(\n    object,\n    \"new\",\n    value,\n)\n",
+            encoding="utf-8",
+        )
+        after = self.fingerprint(line=1)
+
+        self.assertNotEqual(lint.finding_key(before), lint.finding_key(after))
+        self.assertIn('\"new\"', after["expression"])
+
 
 if __name__ == "__main__":
     unittest.main()
