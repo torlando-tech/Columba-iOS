@@ -299,7 +299,7 @@ def seed_history(
             "CREATE TABLE IF NOT EXISTS fixture_attachments ("
             " message_id BLOB PRIMARY KEY, file_name TEXT NOT NULL, size INTEGER NOT NULL)"
         )
-        for destination_index, (destination, ratchet) in enumerate(zip(destination_hashes, ratchet_ids)):
+        for destination_index, (destination, ratchet) in enumerate(zip(destination_hashes, ratchet_ids, strict=True)):
             timestamp = FIXED_EPOCH + destination_index
             conn.execute(
                 "INSERT OR REPLACE INTO conversations "

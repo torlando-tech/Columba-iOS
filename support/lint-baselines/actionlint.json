@@ -1,28 +1,28 @@
 [
   {
     "file": ".github/workflows/tests.yml",
-    "line": 63,
+    "line": 76,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2012:info:3:9: Use find instead of ls to better handle non-alphanumeric filenames"
   },
   {
     "file": ".github/workflows/tests.yml",
-    "line": 154,
+    "line": 143,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2012:info:3:9: Use find instead of ls to better handle non-alphanumeric filenames"
   },
   {
     "file": ".github/workflows/tests.yml",
-    "line": 279,
+    "line": 302,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2012:info:3:9: Use find instead of ls to better handle non-alphanumeric filenames"
   },
   {
     "file": ".github/workflows/tests.yml",
-    "line": 343,
+    "line": 366,
     "column": 9,
     "rule": "shellcheck",
     "message": "shellcheck reported issue in this script: SC2012:info:3:9: Use find instead of ls to better handle non-alphanumeric filenames"

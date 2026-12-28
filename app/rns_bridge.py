@@ -16,8 +16,6 @@ sole signal for typing peers vs relays vs audio vs sites.
 from __future__ import annotations
 
 import copy
-from array import array
-from collections import deque
 import gc
 import hashlib
 import json
