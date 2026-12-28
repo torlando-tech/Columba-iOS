@@ -765,6 +765,10 @@ def main() -> None:
             run_timeout=args.run_timeout,
         )
         print(json.dumps(summary, indent=2, sort_keys=True))
+        if not summary.get("headroom_gate_pass"):
+            raise SystemExit("memory headroom gate failed or could not be checked")
+        if not summary.get("clean_stop"):
+            raise SystemExit("memory run did not observe a clean stop")
 
 
 if __name__ == "__main__":
