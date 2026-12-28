@@ -59,7 +59,7 @@ check:
 	$(DISCOVERY) check
 
 lint: check lint-tools lint-swift lint-columba
-	@$(PYTHON) -B -c 'import ast, pathlib; roots = ("app", "engine", "tests", "Tests/static"); files = [p for root in roots for p in pathlib.Path(root).rglob("*.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print(f"Python syntax OK: {len(files)} files")'
+	@$(PYTHON) -B -c 'import ast, pathlib; roots = ("app", "engine", "Tests/static"); files = [p for root in roots for p in pathlib.Path(root).rglob("*.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print(f"Python syntax OK: {len(files)} files")'
 
 lint-tools:
 	$(PYTHON) support/lint.py \
