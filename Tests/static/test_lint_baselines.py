@@ -30,7 +30,7 @@ class LintBaselineTests(unittest.TestCase):
         return lint.fingerprint_findings([finding], root=self.root)[0]
 
     def key(self, finding):
-        return lint.finding_key(finding, lint.FINGERPRINT_BASELINE_KEYS)
+        return lint.finding_key(finding, lint.BASELINE_KEYS)
 
     def test_line_shifts_and_whitespace_do_not_change_identity(self):
         self.source.write_text("# first\n# second\nimport   unused\n", encoding="utf-8")

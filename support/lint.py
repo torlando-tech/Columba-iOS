@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run targeted Python, shell, workflow, and Columba lint checks with baselines.
 
-Columba baseline entries match the file, rule, normalized offending expression,
-and occurrence. Other tools retain location-based identities. A finding is not
-suppressed merely because another finding has the same rule in the same file.
+Columba baseline entries use the existing file, rule, normalized offending
+expression, and occurrence schema. Other tools retain location-based identities.
+A finding is not suppressed merely because another finding has the same rule in
+the same file.
 Use --write-baseline only when intentionally reviewing and recording new
 findings; normal lint runs fail for new findings and stale baseline entries.
 """
@@ -23,8 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / "support" / "lint-baselines"
 PYTHON_PATHS = ("app", "engine", "tests", "Tests/static", "support")
 SHELL_DIRECTORIES = ("support", "ci_scripts")
-BASELINE_KEYS = ("file", "line", "column", "rule", "message")
-FINGERPRINT_BASELINE_KEYS = ("file", "rule", "expression", "occurrence")
+BASELINE_KEYS = ("file", "rule", "expression", "occurrence")
+LOCATION_BASELINE_KEYS = ("file", "line", "column", "rule", "message")
 
 
 def relative_path(value):
@@ -87,7 +88,7 @@ def fingerprint_findings(findings, root=ROOT):
 
 
 def baseline_keys_for_tool(tool):
-    return FINGERPRINT_BASELINE_KEYS if tool == "columba" else BASELINE_KEYS
+    return BASELINE_KEYS if tool == "columba" else LOCATION_BASELINE_KEYS
 
 
 def finding_key(finding, keys=BASELINE_KEYS):
