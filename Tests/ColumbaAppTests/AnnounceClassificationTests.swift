@@ -553,7 +553,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-1")
 
         let applied = try await repository.applyDeliveryProof(
-            canonicalHash: realHash, state: .delivered, method: .opportunistic
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-1"
         )
         XCTAssertTrue(applied)
         let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
@@ -573,7 +573,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-2")
 
         let applied = try await repository.applyDeliveryProof(
-            canonicalHash: realHash, state: .failed, method: .opportunistic
+            canonicalHash: realHash, state: .failed, method: .opportunistic, sendId: "send-2"
         )
         XCTAssertTrue(applied)
         let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
@@ -628,6 +628,25 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertNil(resolved)
     }
 
+    func testDeliveryProofWithoutSendIdDoesNotRekeySinglePendingRow() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let optimisticHash = Data(repeating: 0x8d, count: 32)
+        let realHash = Data(repeating: 0x8e, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-only")
+
+        // A legacy proof without sendId must not rekey even the only pending
+        // row: it may belong to a different send.
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic
+        )
+        XCTAssertFalse(applied)
+        let pendingAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNotNil(pendingAfterProof)
+        XCTAssertNil(try await repository.getMessage(id: realHash))
+    }
+
     func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
         let databaseURL = temporaryDatabaseURL()
         defer { removeDatabase(at: databaseURL) }
@@ -645,7 +664,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertEqual(pending?.sendId, "send-3")
 
         let applied = try await reloaded.applyDeliveryProof(
-            canonicalHash: realHash, state: .delivered, method: .opportunistic
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-3"
         )
         XCTAssertTrue(applied)
         let resolved = try await reloaded.getMessage(id: realHash)

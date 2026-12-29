@@ -1030,44 +1030,21 @@ public actor MessageRepository {
             // `message_id`, so resolve the optimistic row for THIS send and
             // rekey it to the canonical hash. This also covers failure proofs,
             // which must surface the row as failed rather than leaving it
-            // `.sending` forever. Never guess by age: with several pending
-            // optimistic rows, an unmatched proof must not rekey the oldest
-            // row — that would give one send another send's hash and state.
-            // When the proof carries a `sendId`, match it exactly; when it
-            // does not (legacy sends), only rekey when exactly one pending
-            // optimistic row exists, so the match is unambiguous.
-            let optimisticId: Data?
-            if let sendId, !sendId.isEmpty {
-                optimisticId = try Data.fetchOne(
-                    db,
-                    sql: """
-                        SELECT message_id FROM messages
-                        WHERE incoming = 0 AND state = ?
-                          AND receiving_interface = ? AND send_id = ?
-                        """,
-                    arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker, sendId]
-                )
-            } else {
-                let pendingCount = try Int.fetchOne(
-                    db,
-                    sql: """
-                        SELECT COUNT(*) FROM messages
-                        WHERE incoming = 0 AND state = ?
-                          AND receiving_interface = ? AND send_id IS NOT NULL
-                        """,
-                    arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker]
-                ) ?? 0
-                guard pendingCount == 1 else { return false }
-                optimisticId = try Data.fetchOne(
-                    db,
-                    sql: """
-                        SELECT message_id FROM messages
-                        WHERE incoming = 0 AND state = ?
-                          AND receiving_interface = ? AND send_id IS NOT NULL
-                        """,
-                    arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker]
-                )
-            }
+            // `.sending` forever. Require a proven link: only a proof that
+            // carries the row's `sendId` may rekey it. A proof without one
+            // (legacy sends predating send-id threading) must not rekey any
+            // row — even when exactly one is pending, that row may belong to
+            // a different send whose own proof has not arrived yet.
+            guard let sendId, !sendId.isEmpty else { return false }
+            let optimisticId = try Data.fetchOne(
+                db,
+                sql: """
+                    SELECT message_id FROM messages
+                    WHERE incoming = 0 AND state = ?
+                      AND receiving_interface = ? AND send_id = ?
+                    """,
+                arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker, sendId]
+            )
             guard let optimisticId else { return false }
             try db.execute(
                 sql: """
