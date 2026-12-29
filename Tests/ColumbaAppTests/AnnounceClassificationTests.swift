@@ -523,6 +523,370 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         let storedRecord = try await repository.getMessageRecord(id: canonicalHash)
         XCTAssertEqual(try XCTUnwrap(storedRecord).state, LXMessageState.delivered.rawValue)
     }
+    @MainActor
+    func testReopenedConversationResolvesPendingSendIdOnDelivery() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reopen-send-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reopen delivery")
+        XCTAssertTrue(accepted)
+        let optimistic = try XCTUnwrap(firstViewModel!.messages.last)
+        XCTAssertEqual(optimistic.deliveryStatus, .sending)
+        XCTAssertNotEqual(optimistic.id, canonicalID)
+        firstViewModel = nil
+
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.id, optimistic.id)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "reopen-send-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "reopen-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.id == canonicalID { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+        let optimisticIDData = try XCTUnwrap(Data(hexString: optimistic.id))
+        let optimisticRecord = try await repository.getMessage(id: optimisticIDData)
+        XCTAssertNil(optimisticRecord)
+        let canonicalRecord = try await repository.getMessage(id: canonicalHash)
+        XCTAssertNotNil(canonicalRecord)
+        XCTAssertEqual(viewModel.currentMessage(for: optimistic).id, canonicalID)
+    }
+
+    @MainActor
+    func testReopenedConversationResolvesPendingSendIdOnFailure() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reopen-fail-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reopen failure")
+        XCTAssertTrue(accepted)
+        firstViewModel = nil
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .failed, method: .propagated, sendId: "reopen-fail-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "failed", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "reopen-fail-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .failed { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .failed)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+    }
+
+    @MainActor
+    func testReopenedPendingProofsResolveOutOfOrder() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let conversation = Data(repeating: 0x72, count: 16)
+        let firstOptimistic = Data(repeating: 0x91, count: 32)
+        let secondOptimistic = Data(repeating: 0x92, count: 32)
+        let firstCanonical = Data(repeating: 0x93, count: 32)
+        let secondCanonical = Data(repeating: 0x94, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: firstOptimistic, sendId: "order-a")
+        try await saveOptimisticOutbound(repository, optimisticHash: secondOptimistic, sendId: "order-b")
+        let viewModel = MessagingViewModel(
+            conversationHash: conversation,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 2)
+        let secondApplied = try await repository.applyDeliveryProof(
+            canonicalHash: secondCanonical, state: .delivered, method: .propagated, sendId: "order-b"
+        )
+        XCTAssertTrue(secondApplied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": secondCanonical, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "order-b",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first(where: { $0.id == secondCanonical.map { String(format: "%02x", $0) }.joined() }) != nil { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 2)
+        XCTAssertEqual(viewModel.messages.first(where: { $0.id == firstOptimistic.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .sending)
+        let firstApplied = try await repository.applyDeliveryProof(
+            canonicalHash: firstCanonical, state: .failed, method: .propagated, sendId: "order-a"
+        )
+        XCTAssertTrue(firstApplied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": firstCanonical, "state": "failed", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "order-a",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first(where: { $0.id == firstCanonical.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus == .failed { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 2)
+        XCTAssertEqual(viewModel.messages.first(where: { $0.id == firstCanonical.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .failed)
+        XCTAssertEqual(viewModel.messages.first(where: { $0.id == secondCanonical.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .delivered)
+    }
+
+    @MainActor
+    func testReopenedCanonicalLiveSendUpdatesByHash() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: canonicalID, sendId: "reopen-live-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reopen canonical")
+        XCTAssertTrue(accepted)
+        firstViewModel = nil
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "reopen-live-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+    }
+
+    @MainActor
+    func testLegacyOptimisticRowWithoutSendIdGetsNoGuessedAlias() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let conversation = Data(repeating: 0x72, count: 16)
+        let optimisticHash = Data(repeating: 0x95, count: 32)
+        let canonicalHash = Data(repeating: 0x96, count: 32)
+        let message = LXMessage(
+            destinationHash: conversation, sourceIdentity: nil,
+            content: Data("legacy".utf8), desiredMethod: .opportunistic
+        )
+        message.hash = optimisticHash
+        message.state = .sending
+        message.receivingInterface = MessageRepository.optimisticOutboundMarker
+        try await repository.saveMessage(message)
+        let viewModel = MessagingViewModel(
+            conversationHash: conversation,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        let optimisticID = try XCTUnwrap(viewModel.messages.first?.id)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "someone-else"
+        )
+        XCTAssertFalse(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "someone-else",
+            ]
+        )
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(viewModel.messages.first?.id, optimisticID)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+    }
+
+    @MainActor
+    func testRepeatedReloadsKeepSinglePendingBubble() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reload-send-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reload twice")
+        XCTAssertTrue(accepted)
+        firstViewModel = nil
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "reload-send-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "reload-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+    }
+
+    @MainActor
+    func testPendingProofResolvesBubbleLoadedByPagination() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let conversation = Data(repeating: 0x72, count: 16)
+        let optimisticHash = Data(repeating: 0x97, count: 32)
+        let canonicalHash = Data(repeating: 0x98, count: 32)
+        let optimistic = LXMessage(
+            destinationHash: conversation, sourceIdentity: nil,
+            content: Data("paged".utf8), desiredMethod: .opportunistic
+        )
+        optimistic.hash = optimisticHash
+        optimistic.state = .sending
+        optimistic.timestamp = 1_000
+        optimistic.receivingInterface = MessageRepository.optimisticOutboundMarker
+        optimistic.sendId = "paged-send-1"
+        try await repository.saveMessage(optimistic)
+        for index in 0..<50 {
+            var byte = UInt8(0xa0 + index)
+            let inbound = LXMessage(
+                destinationHash: conversation, sourceIdentity: nil,
+                content: Data("newer \(index)".utf8), desiredMethod: .opportunistic
+            )
+            inbound.hash = Data(repeating: byte, count: 32)
+            inbound.sourceHash = conversation
+            inbound.incoming = true
+            inbound.state = .delivered
+            inbound.timestamp = 2_000 + Double(index)
+            try await repository.saveMessage(inbound)
+        }
+        let viewModel = MessagingViewModel(
+            conversationHash: conversation,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 50)
+        let loadedMore = await viewModel.loadMoreMessages()
+        XCTAssertTrue(loadedMore)
+        XCTAssertEqual(viewModel.messages.count, 51)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "paged-send-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "paged-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalHash.map { String(format: "%02x", $0) }.joined())
+    }
     func testExplicitRelayClearFailsClosedWhenBackendIsUnavailable() async {
         let manager = PropagationNodeManager(appServices: AppServices())
         manager.autoSelectEnabled = true
