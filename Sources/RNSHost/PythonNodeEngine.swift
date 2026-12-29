@@ -629,22 +629,6 @@ final class PythonNodeEngine: @unchecked Sendable {
         return res
     }
 
-    /// Decode the hex `fieldsHex` staged for a live send back to bytes for
-    /// durable admission. Returns nil on malformed hex (the caller then
-    /// refuses the admission rather than dropping the send).
-    private static func data(fromHex hex: String) -> Data? {
-        guard hex.count % 2 == 0 else { return nil }
-        var out = Data(capacity: hex.count / 2)
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            out.append(byte)
-            index = next
-        }
-        return out
-    }
-
     private static func removeReplayStagedFile(_ value: Any?) {
         guard let staged = value as? [String: Any],
               let fileName = staged["fileName"] as? String,
