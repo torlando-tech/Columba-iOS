@@ -285,7 +285,9 @@ public enum AppGroupPaths {
         while let url = enumerator.nextObject() as? URL {
             let name = url.lastPathComponent
             guard !name.hasPrefix(".") else { continue }
-            if referenceStore.contains(name) { continue }
+            // Only delete when membership is positively known to be absent:
+            // a read failure (nil) must preserve the file, not delete it.
+            if referenceStore.containsChecked(name) != false { continue }
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
                   values.isRegularFile == true,
                   let modified = values.contentModificationDate,
@@ -397,12 +399,31 @@ public final class StagedReferenceStore {
 
     /// Stream the name's bucket file one chunk at a time, comparing each
     /// line against `fileName` without materializing the bucket.
-    public func contains(_ fileName: String) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: bucketURL(for: fileName)) else { return false }
+    ///
+    /// Returns `nil` when membership cannot be checked (bucket open or read
+    /// failure), distinguishing a genuinely missing bucket (`false`) from an
+    /// unreadable one. Callers that delete on absence must treat `nil` as
+    /// "preserve", never as "not referenced".
+    public func containsChecked(_ fileName: String) -> Bool? {
+        let url = bucketURL(for: fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            return nil
+        }
         defer { try? handle.close() }
         let target = Data(fileName.utf8)
         var line = Data()
-        while let chunk = try? handle.read(upToCount: Self.chunkSize), !chunk.isEmpty {
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: Self.chunkSize)
+            } catch {
+                return nil
+            }
+            guard let chunk, !chunk.isEmpty else { break }
             for byte in chunk {
                 if byte == 0x0A {
                     if line == target { return true }
@@ -413,6 +434,13 @@ public final class StagedReferenceStore {
             }
         }
         return line == target
+    }
+
+    /// Membership check for callers that only need a Bool; an unreadable
+    /// bucket reports `false` here, so deletion paths must use
+    /// `containsChecked` instead.
+    public func contains(_ fileName: String) -> Bool {
+        containsChecked(fileName) ?? false
     }
 
     /// Remove the store's bucket files and hidden directory.
