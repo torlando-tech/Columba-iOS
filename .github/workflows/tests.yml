@@ -280,7 +280,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Available Xcodes:"; ls -d /Applications/Xcode_*.app 2>/dev/null || true
-          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          XCODE=$(find /Applications -maxdepth 1 -type d -name 'Xcode_*.app' | sort -V | tail -1)
           echo "Using $XCODE"
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
