@@ -48,7 +48,8 @@ class OutboxWireTests(unittest.TestCase):
 
     def live_send_namespace(self, router):
         w = self.w
-        ns = dict(_state=dict(started=True, router=router, destination=self.source),
+        ns = dict(_state=dict(started=True, router=router, destination=self.source,
+                             identity=self.source.identity),
                   _lock=threading.RLock(), RNS=w.RNS, LXMF=w.LXMF,
                   threading=threading, Any=object, copy=copy, os=os,
                   _runtime_teardown_requested=threading.Event(),
@@ -56,7 +57,8 @@ class OutboxWireTests(unittest.TestCase):
         tree = ast.parse((APP / "rns_bridge.py").read_text())
         nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
                  and n.name in ("send_fields_file", "send_opportunistic",
-                                "send_outbox_frame", "outbox_header")]
+                                "send_outbox_frame", "outbox_header",
+                                "_current_identity_hash_hex")]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "rns_bridge.py", "exec"), ns)
         return ns
 
@@ -236,6 +238,112 @@ class OutboxWireTests(unittest.TestCase):
         self.assertEqual(large_invalid["reason"], "invalid-fields")
         self.assertEqual([], router.pending_outbound)
 
+    def test_send_opportunistic_rejects_identity_switch(self):
+        w = self.w
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        other = w.RNS.Identity()
+        with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+            matched = ns["send_opportunistic"](
+                self.target.hash.hex(), "live", method="direct",
+                expected_source_identity_hash_hex=self.source.identity.hash.hex())
+            self.assertTrue(matched["ok"], matched)
+            self.assertEqual(len(router.pending_outbound), 1)
+            switched = ns["send_opportunistic"](
+                self.target.hash.hex(), "live", method="direct",
+                expected_source_identity_hash_hex=other.hash.hex())
+            self.assertEqual(switched, {"ok": False, "reason": "identity-mismatch"})
+            self.assertEqual(len(router.pending_outbound), 1,
+                             "identity switch must not dispatch through the new identity")
+
+    def test_send_opportunistic_holds_after_identity_switch_between_admission_and_dispatch(self):
+        w = self.w
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        expected = self.source.identity.hash.hex()
+        with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+            admitted = ns["send_opportunistic"](
+                self.target.hash.hex(), "live", method="direct",
+                expected_source_identity_hash_hex=expected)
+            self.assertTrue(admitted["ok"], admitted)
+            # Stop/restart as a different identity before the next dispatch.
+            ns["_state"]["identity"] = w.RNS.Identity()
+            held = ns["send_opportunistic"](
+                self.target.hash.hex(), "live", method="direct",
+                expected_source_identity_hash_hex=expected)
+            self.assertEqual(held, {"ok": False, "reason": "identity-mismatch"})
+            self.assertEqual(len(router.pending_outbound), 1,
+                             "entry admitted for A must not be transmitted as B")
+            # Restoring A lets the held entry dispatch exactly once more.
+            ns["_state"]["identity"] = self.source.identity
+            restored = ns["send_opportunistic"](
+                self.target.hash.hex(), "live", method="direct",
+                expected_source_identity_hash_hex=expected)
+            self.assertTrue(restored["ok"], restored)
+            self.assertEqual(len(router.pending_outbound), 2)
+
+    def test_send_fields_file_rejects_identity_switch(self):
+        w = self.w
+        fields = {5: [["file.bin", b"small attachment"]]}
+        packed = w.mp.packb(fields)
+        source = tempfile.TemporaryFile()
+        self.addCleanup(source.close)
+        source.write(packed)
+        source.flush()
+        router = SimpleNamespace(pending_outbound=[], pending_deferred_stamps={})
+
+        def enqueue(msg):
+            msg.pack()
+            router.pending_outbound.append(msg)
+
+        router.handle_outbound = enqueue
+        ns = self.live_send_namespace(router)
+        other = w.RNS.Identity()
+        with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+            switched = ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(),
+                "live", method="direct",
+                expected_source_identity_hash_hex=other.hash.hex())
+            self.assertEqual(switched, {"ok": False, "reason": "identity-mismatch"})
+            self.assertEqual([], router.pending_outbound)
+            matched = ns["send_fields_file"](
+                source.fileno(), 0, len(packed), self.target.hash.hex(),
+                "live", method="direct",
+                expected_source_identity_hash_hex=self.source.identity.hash.hex())
+            self.assertTrue(matched["ok"], matched)
+            self.assertEqual(len(router.pending_outbound), 1)
+
+    def test_send_outbox_frame_rejects_identity_switch(self):
+        w = self.w
+        packed = w.mp.packb({5: [["file.bin", b"small attachment"]]})
+        with tempfile.TemporaryDirectory() as staging:
+            Path(staging, "canonical.fields").write_bytes(packed)
+            wire = self._staged_record(packed)
+            router, ns = self._router_namespace()
+            other = w.RNS.Identity()
+            with patch.object(w.RNS.Identity, "recall", return_value=self.target.identity):
+                switched = ns["send_outbox_frame"](
+                    self.queue.fileno(), 0, len(wire), staging_dir=staging,
+                    expected_source_identity_hash_hex=other.hash.hex())
+                self.assertEqual(switched, {"ok": False, "reason": "identity-mismatch"})
+                self.assertEqual([], router.pending_outbound)
+                matched = ns["send_outbox_frame"](
+                    self.queue.fileno(), 0, len(wire), staging_dir=staging,
+                    expected_source_identity_hash_hex=self.source.identity.hash.hex())
+                self.assertTrue(matched["ok"], matched)
+                self.assertEqual(len(router.pending_outbound), 1)
     def test_staged_outbox_replay_streams_fields_without_base64(self):
         w = self.w
         size = 2 * 1024 * 1024 + 31

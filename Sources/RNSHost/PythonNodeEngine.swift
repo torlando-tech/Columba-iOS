@@ -556,6 +556,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 "method": method,
                 "replay": replay,
                 "failure_fallback_method": failureFallbackMethod ?? "",
+                "source_identity_hash_hex": sourceIdentityHashHex ?? "",
             ]))
         } else {
             res = Self.dict(from: call("send_opportunistic", kwargs: [
@@ -565,7 +566,37 @@ final class PythonNodeEngine: @unchecked Sendable {
                 "fields_hex": fieldsHex,
                 "replay": replay,
                 "failure_fallback_method": failureFallbackMethod ?? "",
+                "source_identity_hash_hex": sourceIdentityHashHex ?? "",
             ]))
+        }
+        // Python validates the expected source identity inside its send lock,
+        // immediately before selecting the local destination, so a stop/restart
+        // identity switch between admission and dispatch refuses here instead
+        // of transmitting through the new identity. A live inline send refused
+        // this way is durably admitted by the engine and reported queued; the
+        // proxy sees a successful response and does not wake replay, so the
+        // engine re-arms the retry worker itself. Replay entries are already
+        // durable, so they are refused without re-appending (the replay
+        // closure retries and keeps the entry queued). File-backed live sends
+        // fall through to the dispatcher, which returns an error so the proxy
+        // durably enqueues the staged send and wakes replay.
+        if fieldsDescriptor == nil, !replay,
+           res?["ok"] as? Bool == false, res?["reason"] as? String == "identity-mismatch" {
+            let entry = OutboxEntry(
+                destHashHex: destHashHex, content: content, method: method,
+                fieldsData: fieldsHex.isEmpty ? nil : Self.data(fromHex: fieldsHex),
+                messageHashHex: nil, sendId: sendId,
+                createdAt: Date().timeIntervalSince1970,
+                failureFallbackMethod: failureFallbackMethod,
+                sourceIdentityHashHex: sourceIdentityHashHex)
+            guard fieldsHex.isEmpty || Self.data(fromHex: fieldsHex) != nil,
+                  outboxReplay.queue.append(entry) else {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: identity mismatch and durable admission failed (sendId=\(sendId ?? "nil"))")
+                return res
+            }
+            ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: identity mismatch - durably queued (sendId=\(sendId ?? "nil"))")
+            armReplayRetry()
+            return ["ok": true, "queued": true, "message_hash": ""]
         }
         // Log every send outcome (success AND the failure reason) so the send
         // path is observable in ext-diag.log. Previously only dedup-skip and a
@@ -596,6 +627,22 @@ final class PythonNodeEngine: @unchecked Sendable {
             }
         }
         return res
+    }
+
+    /// Decode the hex `fieldsHex` staged for a live send back to bytes for
+    /// durable admission. Returns nil on malformed hex (the caller then
+    /// refuses the admission rather than dropping the send).
+    private static func data(fromHex hex: String) -> Data? {
+        guard hex.count % 2 == 0 else { return nil }
+        var out = Data(capacity: hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            out.append(byte)
+            index = next
+        }
+        return out
     }
 
     private static func removeReplayStagedFile(_ value: Any?) {
@@ -663,14 +710,15 @@ final class PythonNodeEngine: @unchecked Sendable {
         }
         // Retry the identity lookup before gating: a transient `localInfo()`
         // failure at `start()` must not strand the queue behind `.held`
-        // forever, since `.held` stops the retry worker.
+        // forever, since `.held` stops the retry worker. An unknown running
+        // identity is transient, so keep the retry worker alive even when the
+        // outbox is empty: a later durable admission (engine-side or proxy
+        // wake-up) is then picked up without a restart.
         refreshSourceIdentity()
+        if currentSourceIdentityHashHex == nil { return true }
         if let current = currentSourceIdentityHashHex {
             _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
         }
-        // True only when an entry was held because the running identity is
-        // unknown (transient), not because it belongs to another identity.
-        var heldForUnknownIdentity = false
         // Record only staged file names while streaming, never the queue
         // itself: a large deferred backlog must not be materialized into
         // `Data` just to learn which staged files are still referenced.
@@ -719,7 +767,6 @@ final class PythonNodeEngine: @unchecked Sendable {
                 }
                 let source = header["source_identity_hash_hex"] as? String
                 if Self.isReplayHeld(sourceIdentityHashHex: source, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
-                    if self.currentSourceIdentityHashHex == nil { heldForUnknownIdentity = true }
                     return .held
                 }
                 let id = header["send_id"] as? String
@@ -732,6 +779,11 @@ final class PythonNodeEngine: @unchecked Sendable {
                 ) {
                     args["staging_dir"] = stagingDirectory.path
                 }
+                // Re-validate the entry's source identity inside Python's
+                // send lock at dispatch time: the Swift gate above can race
+                // a stop/restart, but Python's check is atomic with the
+                // local-destination selection.
+                args["source_identity_hash_hex"] = source ?? ""
                 guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
                 if result["unreadable"] as? Bool == true { return .unreadable }
                 guard result["ok"] as? Bool == true else { return .retry }
@@ -748,7 +800,6 @@ final class PythonNodeEngine: @unchecked Sendable {
                 }
                 guard !Task.isCancelled else { return .retry }
                 if Self.isReplayHeld(sourceIdentityHashHex: entry.sourceIdentityHashHex, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
-                    if self.currentSourceIdentityHashHex == nil { heldForUnknownIdentity = true }
                     return .held
                 }
                 if let id = entry.sendId,
@@ -772,12 +823,6 @@ final class PythonNodeEngine: @unchecked Sendable {
                     containerURL: AppGroupPaths.containerURL(),
                     referenceStore: referenceStore
                 )
-            }
-            // Unknown identity is transient: keep the retry worker alive so a
-            // later pass re-fetches the identity and drains the queue.
-            // Entries held for another identity still stop the worker.
-            if heldForUnknownIdentity, currentSourceIdentityHashHex == nil {
-                return true
             }
             return result
         } catch {
