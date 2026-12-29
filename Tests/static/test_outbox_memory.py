@@ -443,7 +443,7 @@ print("stamp count x size ok")
         self.assertIn("enumerator.nextObject()", cleanup)
         self.assertNotIn("contentsOfDirectory", cleanup)
         self.assertNotIn("Set<String>", cleanup)
-        self.assertIn("referenceStore.contains(", cleanup)
+        self.assertIn("referenceStore.containsChecked(", cleanup)
         self.assertIn("public final class StagedReferenceStore", paths)
         self.assertIn("public func contains(_ fileName: String) -> Bool", paths)
         self.assertIn("public func record(_ fileName: String) -> Bool", paths)
@@ -501,7 +501,8 @@ check(FileManager.default.fileExists(atPath: recent.path), "recent file deleted"
 print("constant-memory cleanup ok")
 ''')
             binary = Path(temp) / "probe"
-            subprocess.run(["swiftc", "-O", ROOT / "Sources/Shared/AppGroupPaths.swift",
+            subprocess.run(["swiftc", "-O", ROOT / "Sources/Shared/OutboxEntry.swift",
+                            ROOT / "Sources/Shared/AppGroupPaths.swift",
                             main, "-o", binary], check=True)
             result = subprocess.run([binary, Path(temp) / "root"],
                                    capture_output=True, text=True, timeout=120)
