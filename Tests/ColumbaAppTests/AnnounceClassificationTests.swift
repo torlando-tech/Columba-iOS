@@ -557,9 +557,10 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         XCTAssertTrue(applied)
         XCTAssertNil(try await repository.getMessage(id: optimisticHash))
-        let resolved = try XCTUnwrap(try await repository.getMessage(id: realHash))
-        XCTAssertEqual(resolved.state, .delivered)
-        XCTAssertNil(resolved.sendId)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
+        XCTAssertNil(resolved?.sendId)
     }
 
     func testEmptyHashAdmissionFailureProofResolvesOptimisticRow() async throws {
@@ -575,8 +576,9 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         XCTAssertTrue(applied)
         XCTAssertNil(try await repository.getMessage(id: optimisticHash))
-        let resolved = try XCTUnwrap(try await repository.getMessage(id: realHash))
-        XCTAssertEqual(resolved.state, .failed)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .failed)
     }
 
     func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
@@ -590,16 +592,18 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         }
         // Simulate process death: a fresh repository over the same store.
         let reloaded = try MessageRepository(grdbPath: databaseURL.path)
-        let pending = try XCTUnwrap(try await reloaded.getMessage(id: optimisticHash))
-        XCTAssertEqual(pending.state, .sending)
-        XCTAssertEqual(pending.sendId, "send-3")
+        let pending = try await reloaded.getMessage(id: optimisticHash)
+        XCTAssertNotNil(pending)
+        XCTAssertEqual(pending?.state, .sending)
+        XCTAssertEqual(pending?.sendId, "send-3")
 
         let applied = try await reloaded.applyDeliveryProof(
             canonicalHash: realHash, state: .delivered, method: .opportunistic
         )
         XCTAssertTrue(applied)
-        let resolved = try XCTUnwrap(try await reloaded.getMessage(id: realHash))
-        XCTAssertEqual(resolved.state, .delivered)
+        let resolved = try await reloaded.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
     }
 
     func testDefaultDeliveryMethodControlsInitialWireMethodAndRelayRetry() {
