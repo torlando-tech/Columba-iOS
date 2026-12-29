@@ -765,8 +765,14 @@ public final class MessagingViewModel {
         }
     }
 
-    private static func queuedHash(from outcome: SendOutcome) throws -> Data {
+    private static func queuedHash(from outcome: SendOutcome, fallback: Data) throws -> Data {
         if case .queued(let hashHex) = outcome {
+            // Durable outbox admission returns an empty hash: the outbox owns
+            // the send and the canonical hash is only computed NE-side at
+            // pack time. Keep the optimistic row hash and treat the send as
+            // queued instead of throwing, which would trigger a relay retry
+            // with a new sendId and duplicate the outbox entry.
+            if hashHex.isEmpty { return fallback }
             guard let hash = Data(hexString: hashHex), hash.count == 32 else {
                 throw SendFailure(
                     category: "invalid-message-hash",
@@ -1132,7 +1138,7 @@ public final class MessagingViewModel {
                 ),
                 backend: backend
             )
-            let sentHash = try Self.queuedHash(from: outcome)
+            let sentHash = try Self.queuedHash(from: outcome, fallback: optimisticHash)
             lxMessage.hash = sentHash
             // `.queued` means the local router accepted ownership. It does not
             // prove packet transmission, relay storage, or recipient delivery.
@@ -1223,7 +1229,7 @@ public final class MessagingViewModel {
                         ),
                         backend: backend
                     )
-                    let retryHash = try Self.queuedHash(from: retryOutcome)
+                    let retryHash = try Self.queuedHash(from: retryOutcome, fallback: optimisticHash)
                     retryMessage.hash = retryHash
                     retryMessage.state = .sending
                     retryMessage.method = .propagated
