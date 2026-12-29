@@ -139,6 +139,7 @@ public final class MessagingViewModel {
                   let state = notification.userInfo?["state"] as? String else { return }
             let proofPersisted = notification.userInfo?["persisted"] as? Bool ?? false
             let deliveryMethod = notification.userInfo?["deliveryMethod"] as? String
+            let sendId = notification.userInfo?["sendId"] as? String
             let hashHex = hashData.map { String(format: "%02x", $0) }.joined()
             Task { @MainActor in
                 let proofState: LXMessageState
@@ -177,7 +178,8 @@ public final class MessagingViewModel {
                     displayProofPersisted = (try? await self.repository.applyDeliveryProof(
                         canonicalHash: hashData,
                         state: displayProof.state,
-                        method: displayProof.method
+                        method: displayProof.method,
+                        sendId: sendId
                     )) == true
                 }
                 // Second-chance interface capture on terminal success
@@ -765,8 +767,13 @@ public final class MessagingViewModel {
         }
     }
 
+    private static func queuedSendId(from outcome: SendOutcome) -> String? {
+        if case .queued(_, let sendId) = outcome { return sendId }
+        return nil
+    }
+
     private static func queuedHash(from outcome: SendOutcome, fallback: Data) throws -> Data {
-        if case .queued(let hashHex) = outcome {
+        if case .queued(let hashHex, _) = outcome {
             // Durable outbox admission returns an empty hash: the outbox owns
             // the send and the canonical hash is only computed NE-side at
             // pack time. Keep the optimistic row hash and treat the send as
@@ -1139,11 +1146,12 @@ public final class MessagingViewModel {
                 backend: backend
             )
             let sentHash = try Self.queuedHash(from: outcome, fallback: optimisticHash)
+            lxMessage.sendId = Self.queuedSendId(from: outcome)
             lxMessage.hash = sentHash
             // Empty-hash durable admission keeps the optimistic row hash, which
             // is not a canonical message hash: mark it so reloads do not treat
             // it as safe for replies or reactions until the real hash is known.
-            if case .queued(let hashHex) = outcome, hashHex.isEmpty {
+            if case .queued(let hashHex, _) = outcome, hashHex.isEmpty {
                 lxMessage.receivingInterface = MessageRepository.optimisticOutboundMarker
             }
             // `.queued` means the local router accepted ownership. It does not
@@ -1236,8 +1244,9 @@ public final class MessagingViewModel {
                         backend: backend
                     )
                     let retryHash = try Self.queuedHash(from: retryOutcome, fallback: optimisticHash)
+                    retryMessage.sendId = Self.queuedSendId(from: retryOutcome)
                     retryMessage.hash = retryHash
-                    if case .queued(let hashHex) = retryOutcome, hashHex.isEmpty {
+                    if case .queued(let hashHex, _) = retryOutcome, hashHex.isEmpty {
                         retryMessage.receivingInterface = MessageRepository.optimisticOutboundMarker
                     }
                     retryMessage.state = .sending

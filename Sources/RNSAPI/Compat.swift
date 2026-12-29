@@ -603,6 +603,10 @@ public final class LXMessage: @unchecked Sendable {
     public var snr: Double?
     public var q: Double?
     public var receivingInterface: String?
+    /// Stable send id assigned by the backend for this logical send. Persisted
+    /// with optimistic (empty-hash) outbound rows so a later delivery proof
+    /// keyed by the real hash can resolve the row after process death.
+    public var sendId: String?
 
     /// Interface name snapshotted at send time (outbound only): the
     /// next-hop interface RNS reported when the message was queued /

@@ -462,6 +462,7 @@ enum NodeCommandDispatcher {
             // delivery
             state: e["state"] as? String,
             reason: e["reason"] as? String,
+            sendId: e["send_id"] as? String,
             // signal metrics (inbound)
             rssi: e["rssi"] as? Double,
             snr: e["snr"] as? Double,

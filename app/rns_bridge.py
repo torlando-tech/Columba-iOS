@@ -4265,12 +4265,14 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "",
                     failure_fallback_method=header.get("failureFallbackMethod") or "",
                     replay=True, fields_data=fields_data,
                     expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                    send_id=header.get("sendId") or "",
                 )
             return send_opportunistic(
                 header["destHashHex"], "", method=header["method"],
                 failure_fallback_method=header.get("failureFallbackMethod") or "",
                 replay=True, body=body,
                 expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                send_id=header.get("sendId") or "",
             )
         except (ValueError, TypeError, OverflowError, RecursionError):
             body.content.close()
@@ -4321,6 +4323,7 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "",
                         failure_fallback_method=header.get("failureFallbackMethod") or "",
                         replay=True, fields_data=bytes(fields_data),
                         expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                        send_id=header.get("sendId") or "",
                     )
                 else:
                     body.copy_fields(staged_fd, staged_offset, staged_length)
@@ -4329,6 +4332,7 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "",
                         failure_fallback_method=header.get("failureFallbackMethod") or "",
                         replay=True, body=body,
                         expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                        send_id=header.get("sendId") or "",
                     )
                     if not result.get("ok"):
                         body.content.close()
@@ -4352,7 +4356,8 @@ def send_fields_file(fd: int, offset: int, length: int,
                      dest_hash_hex: str, content: str,
                      method: str = "opportunistic",
                      failure_fallback_method: str = "", replay: bool = False,
-                     expected_source_identity_hash_hex: str = "") -> dict[str, Any]:
+                     expected_source_identity_hash_hex: str = "",
+                     send_id: str = "") -> dict[str, Any]:
     """Send live fields borrowed from Swift without hex or base64 expansion.
 
     Small field maps use the ordinary LXMF packet path. Large maps are copied
@@ -4403,6 +4408,7 @@ def send_fields_file(fd: int, offset: int, length: int,
         failure_fallback_method=failure_fallback_method,
         replay=replay, fields_data=fields_data, body=body,
         expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+        send_id=send_id,
     )
     if not result.get("ok") and body is not None:
         body.content.close()
@@ -4415,7 +4421,8 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                        failure_fallback_method: str = "", replay: bool = False,
                        frame: tuple | None = None, body: Any | None = None,
                        fields_data: bytes | None = None,
-                       expected_source_identity_hash_hex: str = "") -> dict[str, Any]:
+                       expected_source_identity_hash_hex: str = "",
+                       send_id: str = "") -> dict[str, Any]:
     """Send an LXMF message and optionally retry an async failure once.
 
     `method` selects the initial LXMF desired method. When
@@ -4572,6 +4579,7 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                         state=state,
                         reason=reason,
                         method=_effective_method_name(m),
+                        send_id=send_id,
                     )
                 except Exception:
                     pass

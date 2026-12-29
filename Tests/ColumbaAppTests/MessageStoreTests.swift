@@ -58,6 +58,9 @@ final class MessageStoreTests: XCTestCase {
             // The NE writer never touches it (inbound rows keep it NULL), so
             // it is absent from the NE INSERT column list by design.
             "sent_interface",
+            // App-owned extension: durable sendId linkage for optimistic
+            // empty-hash outbound rows. The NE writer never touches it.
+            "send_id",
         ]
         XCTAssertEqual(Set(columns), expected,
                        "messages schema drifted from the NE writer contract")
@@ -77,8 +80,8 @@ final class MessageStoreTests: XCTestCase {
             "method": "INTEGER", "delivery_attempts": "INTEGER", "progress": "DOUBLE",
             "incoming": "INTEGER", "rssi": "DOUBLE", "snr": "DOUBLE", "q": "DOUBLE",
             "ratchet_id": "BLOB", "packed_lxmf": "BLOB", "created_at": "DOUBLE",
-            "updated_at": "DOUBLE", "receiving_interface": "TEXT", "reply_to_id": "TEXT",
-            "reactions_json": "TEXT", "sent_interface": "TEXT",
+            "updated_at": "DOUBLE",             "receiving_interface": "TEXT", "reply_to_id": "TEXT",
+            "reactions_json": "TEXT", "sent_interface": "TEXT", "send_id": "TEXT",
         ]
         XCTAssertEqual(types, expectedTypes, "messages column types drifted")
 

@@ -955,7 +955,8 @@ public actor MessageRepository {
     public func applyDeliveryProof(
         canonicalHash: Data,
         state: RNSAPI.LXMessageState,
-        method: RNSAPI.LXDeliveryMethod? = nil
+        method: RNSAPI.LXDeliveryMethod? = nil,
+        sendId: String? = nil
     ) async throws -> Bool {
         try await replacementPool.write { db in
             let incomingState = Int(Self.mapStateToGRDB(state))
@@ -1019,6 +1020,69 @@ public actor MessageRepository {
                     aliasMethod,
                     now,
                     uncertaintyMarker,
+                ]
+            )
+            if db.changesCount == 1 { return true }
+
+            // Empty-hash durable admission: the optimistic `.sending` row is
+            // keyed by a locally generated hash and carries the durable
+            // `send_id` linkage. A proof keyed by the real hash cannot match
+            // `message_id`, so resolve the optimistic row for THIS send and
+            // rekey it to the canonical hash. This also covers failure proofs,
+            // which must surface the row as failed rather than leaving it
+            // `.sending` forever. Never guess by age: with several pending
+            // optimistic rows, an unmatched proof must not rekey the oldest
+            // row — that would give one send another send's hash and state.
+            // When the proof carries a `sendId`, match it exactly; when it
+            // does not (legacy sends), only rekey when exactly one pending
+            // optimistic row exists, so the match is unambiguous.
+            let optimisticId: Data?
+            if let sendId, !sendId.isEmpty {
+                optimisticId = try Data.fetchOne(
+                    db,
+                    sql: """
+                        SELECT message_id FROM messages
+                        WHERE incoming = 0 AND state = ?
+                          AND receiving_interface = ? AND send_id = ?
+                        """,
+                    arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker, sendId]
+                )
+            } else {
+                let pendingCount = try Int.fetchOne(
+                    db,
+                    sql: """
+                        SELECT COUNT(*) FROM messages
+                        WHERE incoming = 0 AND state = ?
+                          AND receiving_interface = ? AND send_id IS NOT NULL
+                        """,
+                    arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker]
+                ) ?? 0
+                guard pendingCount == 1 else { return false }
+                optimisticId = try Data.fetchOne(
+                    db,
+                    sql: """
+                        SELECT message_id FROM messages
+                        WHERE incoming = 0 AND state = ?
+                          AND receiving_interface = ? AND send_id IS NOT NULL
+                        """,
+                    arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker]
+                )
+            }
+            guard let optimisticId else { return false }
+            try db.execute(
+                sql: """
+                    UPDATE messages
+                    SET message_id = ?, state = ?, method = COALESCE(?, method),
+                        receiving_interface = NULL, send_id = NULL,
+                        updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                arguments: [
+                    canonicalHash,
+                    incomingState,
+                    mappedMethod,
+                    now,
+                    optimisticId,
                 ]
             )
             return db.changesCount == 1
@@ -1228,6 +1292,7 @@ extension MessageRepository {
         msg.snr = r.snr
         msg.q = r.q
         msg.receivingInterface = r.receivingInterface
+        msg.sendId = r.sendId
         msg.sentInterface = r.sentInterface
         // Keep `packed` as the field map (matching `msg.fields` and the A0
         // bridge contract): wire rows are normalized so this stays coherent.
@@ -1271,6 +1336,7 @@ extension MessageRepository {
             q: m.q,
             ratchetId: nil,
             receivingInterface: m.receivingInterface,
+            sendId: m.sendId,
             sentInterface: m.sentInterface,
             replyToId: replyToId,
             reactionsJson: nil,

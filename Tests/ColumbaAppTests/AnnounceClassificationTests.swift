@@ -526,6 +526,133 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertEqual(snapshot.method, .propagated)
     }
 
+    private func saveOptimisticOutbound(
+        _ repository: MessageRepository,
+        optimisticHash: Data,
+        sendId: String
+    ) async throws {
+        let message = LXMessage(
+            destinationHash: Data(repeating: 0x72, count: 16),
+            sourceIdentity: nil,
+            content: Data("optimistic".utf8),
+            desiredMethod: .opportunistic
+        )
+        message.hash = optimisticHash
+        message.state = .sending
+        message.receivingInterface = MessageRepository.optimisticOutboundMarker
+        message.sendId = sendId
+        try await repository.saveMessage(message)
+    }
+
+    func testEmptyHashAdmissionDeliveryProofResolvesOptimisticRow() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let optimisticHash = Data(repeating: 0x81, count: 32)
+        let realHash = Data(repeating: 0x82, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-1")
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic
+        )
+        XCTAssertTrue(applied)
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
+        XCTAssertNil(resolved?.sendId)
+    }
+
+    func testEmptyHashAdmissionFailureProofResolvesOptimisticRow() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let optimisticHash = Data(repeating: 0x83, count: 32)
+        let realHash = Data(repeating: 0x84, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-2")
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .failed, method: .opportunistic
+        )
+        XCTAssertTrue(applied)
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .failed)
+    }
+
+    func testDeliveryProofMatchesOptimisticRowBySendIdNotAge() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let firstOptimisticHash = Data(repeating: 0x87, count: 32)
+        let secondOptimisticHash = Data(repeating: 0x88, count: 32)
+        let realHash = Data(repeating: 0x89, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: firstOptimisticHash, sendId: "send-first")
+        try await saveOptimisticOutbound(repository, optimisticHash: secondOptimisticHash, sendId: "send-second")
+
+        // The second send completes first: its proof must rekey only its row.
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-second"
+        )
+        XCTAssertTrue(applied)
+        let firstAfterProof = try await repository.getMessage(id: firstOptimisticHash)
+        let secondAfterProof = try await repository.getMessage(id: secondOptimisticHash)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(firstAfterProof)
+        XCTAssertNil(secondAfterProof)
+        XCTAssertEqual(resolved?.state, .delivered)
+    }
+
+    func testDeliveryProofWithoutSendIdDoesNotGuessAmongPendingRows() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let firstOptimisticHash = Data(repeating: 0x8a, count: 32)
+        let secondOptimisticHash = Data(repeating: 0x8b, count: 32)
+        let realHash = Data(repeating: 0x8c, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: firstOptimisticHash, sendId: "send-a")
+        try await saveOptimisticOutbound(repository, optimisticHash: secondOptimisticHash, sendId: "send-b")
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic
+        )
+        XCTAssertFalse(applied)
+        let firstAfterProof = try await repository.getMessage(id: firstOptimisticHash)
+        let secondAfterProof = try await repository.getMessage(id: secondOptimisticHash)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(firstAfterProof)
+        XCTAssertNotNil(secondAfterProof)
+        XCTAssertNil(resolved)
+    }
+
+    func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let optimisticHash = Data(repeating: 0x85, count: 32)
+        let realHash = Data(repeating: 0x86, count: 32)
+        do {
+            let repository = try MessageRepository(grdbPath: databaseURL.path)
+            try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-3")
+        }
+        // Simulate process death: a fresh repository over the same store.
+        let reloaded = try MessageRepository(grdbPath: databaseURL.path)
+        let pending = try await reloaded.getMessage(id: optimisticHash)
+        XCTAssertNotNil(pending)
+        XCTAssertEqual(pending?.state, .sending)
+        XCTAssertEqual(pending?.sendId, "send-3")
+
+        let applied = try await reloaded.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic
+        )
+        XCTAssertTrue(applied)
+        let resolved = try await reloaded.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
+    }
+
     func testDefaultDeliveryMethodControlsInitialWireMethodAndRelayRetry() {
         let propagated = MessagingViewModel.deliveryPlan(
             defaultMethod: "propagated",

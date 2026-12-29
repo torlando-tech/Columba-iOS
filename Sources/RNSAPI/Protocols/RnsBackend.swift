@@ -47,7 +47,11 @@ public struct LocalInfo: Equatable, Sendable {
 /// message hash hex (empty if unavailable); callers persist the outbound row
 /// under it so a later `.delivery` event can correlate.
 public enum SendOutcome: Equatable, Sendable {
-    case queued(messageHash: String)
+    /// `sendId` is the stable id assigned to this logical send (nil for
+    /// backends that do not assign one). Callers persist it with optimistic
+    /// (empty-hash) rows so delivery proofs keyed by the real hash can
+    /// resolve the row after process death.
+    case queued(messageHash: String, sendId: String? = nil)
     case requestingPath
     case badHash
     case notStarted
@@ -69,7 +73,10 @@ public enum BackendEvent: Equatable, Sendable {
     case state(String, t: Date)
     /// Delivery lifecycle event for an outbound message. `method` is the
     /// effective transport used for this attempt and is independent of state.
-    case delivery(messageHash: String, state: String, method: LXDeliveryMethod?, t: Date)
+    /// `sendId` is the stable id of the logical send this proof belongs to
+    /// (nil for sends that predate send-id threading). Delivery-proof
+    /// persistence matches optimistic rows by it instead of by age.
+    case delivery(messageHash: String, state: String, method: LXDeliveryMethod?, sendId: String?, t: Date)
     // RNS.Link events — consumed by lxst-swift for voice calls.
     case linkState(linkId: Int, state: String, reason: String, inbound: Bool, t: Date)
     case linkPacket(linkId: Int, data: Data, t: Date)
