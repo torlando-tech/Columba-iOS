@@ -88,6 +88,7 @@ public final class MessagingViewModel {
     private var unsavedFailedOutboundIDs: Set<String> = []
     private var stagedRetryRecoveryHashes: [String: Data] = [:]
     private var pendingOutboundAliases: [String: String] = [:]
+    private var pendingOutboundSendIds: [String: String] = [:]
     private var canonicalizedOutboundAliases: [String: String] = [:]
     private var pendingDeliveryProofs: [String: PendingDeliveryProof] = [:]
 
@@ -154,11 +155,17 @@ public final class MessagingViewModel {
                     return
                 }
                 let proofMethod = Self.deliveryMethod(from: deliveryMethod)
-                let wasAliased = self.pendingOutboundAliases[hashHex] != nil
-                let visibleID = Self.visibleMessageID(
+                // Empty-hash queued sends alias under the local fallback hash,
+                // not the real hash, so resolve late proofs by durable sendId.
+                var visibleID = Self.visibleMessageID(
                     for: hashHex,
                     aliases: self.pendingOutboundAliases
                 )
+                if visibleID == hashHex, let sendId, !sendId.isEmpty,
+                   let bySendId = self.pendingOutboundSendIds[sendId] {
+                    visibleID = bySendId
+                }
+                let wasAliased = visibleID != hashHex
                 let incomingProof = PendingDeliveryProof(
                     state: proofState,
                     method: proofMethod,
@@ -206,11 +213,13 @@ public final class MessagingViewModel {
                     if let method = displayProof.method {
                         self.messages[index].deliveryMethod = method.rawValue
                     }
-                    Self.recordCanonicalAlias(
-                        canonicalID: hashHex,
-                        pendingAliases: &self.pendingOutboundAliases,
-                        canonicalizedAliases: &self.canonicalizedOutboundAliases
-                    )
+                    // The pending alias may be keyed by the fallback hash for
+                    // empty-hash sends; drop any entry pointing at this bubble.
+                    for key in self.pendingOutboundAliases.filter({ $0.value == visibleID }).keys {
+                        self.pendingOutboundAliases.removeValue(forKey: key)
+                    }
+                    self.canonicalizedOutboundAliases[visibleID] = hashHex
+                    if let sendId { self.pendingOutboundSendIds.removeValue(forKey: sendId) }
                     self.pendingDeliveryProofs.removeValue(forKey: hashHex)
                     await self.invalidatePaginationAndRefresh()
                 } else {
@@ -486,7 +495,17 @@ public final class MessagingViewModel {
                 break
             }
         }
-        guard let proof, let canonicalHash = Self.hexToData(proofKey) else { return }
+        guard let proof, let canonicalHash = Self.hexToData(proofKey) else {
+            // No proof buffered yet: finalize a known real-hash alias so a
+            // reload does not leave the pending alias pointing at a bubble
+            // that the reload replaces. Fallback-hash aliases (key == value)
+            // stay pending until the real hash is known.
+            if let optimisticID = pendingOutboundAliases.removeValue(forKey: hashHex),
+               optimisticID != hashHex {
+                canonicalizedOutboundAliases[optimisticID] = hashHex
+            }
+            return
+        }
         // Map the visible optimistic bubble to the proof's canonical hash
         // (not the locally generated hash, which would alias it to itself).
         if let optimisticID = pendingOutboundAliases.removeValue(forKey: hashHex) {
@@ -569,6 +588,9 @@ public final class MessagingViewModel {
             pendingDeliveryProofs.removeValue(forKey: hash)
         }
         canonicalizedOutboundAliases.removeValue(forKey: visibleID)
+        for sendId in pendingOutboundSendIds.filter({ $0.value == visibleID }).keys {
+            pendingOutboundSendIds.removeValue(forKey: sendId)
+        }
     }
 
     private static func hexString(_ data: Data) -> String {
@@ -582,18 +604,12 @@ public final class MessagingViewModel {
         aliases[realID] ?? realID
     }
 
-    static func recordCanonicalAlias(
-        canonicalID: String,
-        pendingAliases: inout [String: String],
-        canonicalizedAliases: inout [String: String]
-    ) {
-        guard let optimisticID = pendingAliases.removeValue(forKey: canonicalID) else { return }
-        canonicalizedAliases[optimisticID] = canonicalID
-    }
-
     @MainActor
-    func registerPendingOutboundAlias(canonicalHash: Data, optimisticID: String) {
+    func registerPendingOutboundAlias(canonicalHash: Data, optimisticID: String, sendId: String? = nil) {
         pendingOutboundAliases[Self.hexString(canonicalHash)] = optimisticID
+        if let sendId, !sendId.isEmpty {
+            pendingOutboundSendIds[sendId] = optimisticID
+        }
     }
 
     private static func deliveryMethod(from value: String?) -> RNSAPI.LXDeliveryMethod? {
@@ -1184,7 +1200,8 @@ public final class MessagingViewModel {
             lxMessage.sentInterface = await sentInterfaceSnapshot(method: selectedDeliveryMethod)
             registerPendingOutboundAlias(
                 canonicalHash: sentHash,
-                optimisticID: optimisticId
+                optimisticID: optimisticId,
+                sendId: lxMessage.sendId
             )
 
             // Persist so a subsequent loadMessages() doesn't wipe it.
@@ -1276,7 +1293,8 @@ public final class MessagingViewModel {
                     retryMessage.sentInterface = await sentInterfaceSnapshot(method: .propagated)
                     registerPendingOutboundAlias(
                         canonicalHash: retryHash,
-                        optimisticID: optimisticId
+                        optimisticID: optimisticId,
+                        sendId: retryMessage.sendId
                     )
                     do {
                         try await persistMessage(retryMessage, replacing: localRetryHash)
