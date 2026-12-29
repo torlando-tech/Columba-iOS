@@ -522,6 +522,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 "replay": replay,
                 "failure_fallback_method": failureFallbackMethod ?? "",
                 "expected_source_identity_hash_hex": sourceIdentityHashHex ?? "",
+                "send_id": sendId ?? "",
             ]))
         } else {
             res = Self.dict(from: call("send_opportunistic", kwargs: [
@@ -532,6 +533,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 "replay": replay,
                 "failure_fallback_method": failureFallbackMethod ?? "",
                 "expected_source_identity_hash_hex": sourceIdentityHashHex ?? "",
+                "send_id": sendId ?? "",
             ]))
         }
         // Python validates the expected source identity inside its send lock,

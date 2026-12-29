@@ -3742,7 +3742,7 @@ public final class AppServices {
         case .state(let value, _):
             DiagLog.log("[RNS] state \(value)")
             logger.info("Python state: \(value, privacy: .public)")
-        case .delivery(let messageHash, let state, let method, _):
+        case .delivery(let messageHash, let state, let method, let sendId, _):
             DiagLog.log("[RNS] delivery \(messageHash.prefix(16)) state=\(state)")
             guard let hashData = Data(hexString: messageHash) else { return }
             let newState: LXMessageState
@@ -3772,7 +3772,8 @@ public final class AppServices {
                 proofPersisted = (try? await repo.applyDeliveryProof(
                     canonicalHash: hashData,
                     state: newState,
-                    method: acceptedMethod
+                    method: acceptedMethod,
+                    sendId: sendId
                 )) ?? false
                 if proofPersisted,
                    let persisted = try? await repo.persistedDeliveryProof(canonicalHash: hashData) {
@@ -3793,6 +3794,7 @@ public final class AppServices {
                     "state": effectiveEventState,
                     "deliveryMethod": effectiveMethod?.rawValue ?? "",
                     "persisted": proofPersisted,
+                    "sendId": sendId as Any,
                 ]
             )
         case .linkState(let linkId, let state, let reason, let inbound, _):

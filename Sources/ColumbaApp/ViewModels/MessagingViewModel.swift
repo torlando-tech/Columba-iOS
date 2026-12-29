@@ -139,6 +139,7 @@ public final class MessagingViewModel {
                   let state = notification.userInfo?["state"] as? String else { return }
             let proofPersisted = notification.userInfo?["persisted"] as? Bool ?? false
             let deliveryMethod = notification.userInfo?["deliveryMethod"] as? String
+            let sendId = notification.userInfo?["sendId"] as? String
             let hashHex = hashData.map { String(format: "%02x", $0) }.joined()
             Task { @MainActor in
                 let proofState: LXMessageState
@@ -177,7 +178,8 @@ public final class MessagingViewModel {
                     displayProofPersisted = (try? await self.repository.applyDeliveryProof(
                         canonicalHash: hashData,
                         state: displayProof.state,
-                        method: displayProof.method
+                        method: displayProof.method,
+                        sendId: sendId
                     )) == true
                 }
                 // Second-chance interface capture on terminal success

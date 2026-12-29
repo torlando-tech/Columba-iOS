@@ -73,7 +73,10 @@ public enum BackendEvent: Equatable, Sendable {
     case state(String, t: Date)
     /// Delivery lifecycle event for an outbound message. `method` is the
     /// effective transport used for this attempt and is independent of state.
-    case delivery(messageHash: String, state: String, method: LXDeliveryMethod?, t: Date)
+    /// `sendId` is the stable id of the logical send this proof belongs to
+    /// (nil for sends that predate send-id threading). Delivery-proof
+    /// persistence matches optimistic rows by it instead of by age.
+    case delivery(messageHash: String, state: String, method: LXDeliveryMethod?, sendId: String?, t: Date)
     // RNS.Link events — consumed by lxst-swift for voice calls.
     case linkState(linkId: Int, state: String, reason: String, inbound: Bool, t: Date)
     case linkPacket(linkId: Int, data: Data, t: Date)

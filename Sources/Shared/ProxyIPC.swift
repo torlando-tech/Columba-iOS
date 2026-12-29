@@ -733,6 +733,10 @@ public struct ProxyEvent: Codable, Sendable, Equatable {
     // delivery
     public let state: String?
     public let reason: String?
+    /// Stable send id of the logical send this proof belongs to (empty when
+    /// the send predates send-id threading). Lets delivery proofs rekey the
+    /// exact optimistic row instead of guessing by age.
+    public let sendId: String?
 
     // signal metrics (inbound)
     public let rssi: Double?
@@ -771,7 +775,7 @@ public struct ProxyEvent: Codable, Sendable, Equatable {
         publicKeysHex: String? = nil, interfaceName: String? = nil, hops: Int? = nil,
         sourceHashHex: String? = nil, messageHashHex: String? = nil, content: String? = nil,
         title: String? = nil, fieldsHex: String? = nil, method: String? = nil,
-        state: String? = nil, reason: String? = nil, rssi: Double? = nil, snr: Double? = nil,
+        state: String? = nil, reason: String? = nil, sendId: String? = nil, rssi: Double? = nil, snr: Double? = nil,
         linkId: Int? = nil, dataHex: String? = nil, identityHashHex: String? = nil, inbound: Bool? = nil,
         publicKeyHex: String? = nil, seq: Int? = nil,
         pending: Int? = nil, hbAge: Double? = nil, threads: String? = nil
@@ -792,6 +796,7 @@ public struct ProxyEvent: Codable, Sendable, Equatable {
         self.method = method
         self.state = state
         self.reason = reason
+        self.sendId = sendId
         self.rssi = rssi
         self.snr = snr
         self.linkId = linkId
@@ -812,6 +817,7 @@ public struct ProxyEvent: Codable, Sendable, Equatable {
         case sourceHashHex = "source_hash", messageHashHex = "message_hash"
         case content, title, fieldsHex = "fields_hex", method
         case state, reason, rssi, snr
+        case sendId = "send_id"
         case linkId = "link_id", dataHex = "data_hex", identityHashHex = "identity_hash"
         case inbound
         case publicKeyHex = "public_key"

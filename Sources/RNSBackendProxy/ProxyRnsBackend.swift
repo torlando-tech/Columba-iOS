@@ -465,6 +465,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                     messageHash: e.messageHashHex ?? "",
                     state: e.state ?? "",
                     method: deliveryMethod,
+                    sendId: e.sendId,
                     t: Date(timeIntervalSince1970: e.t)
                 ))
             case "state":
