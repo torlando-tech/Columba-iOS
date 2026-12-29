@@ -1140,6 +1140,12 @@ public final class MessagingViewModel {
             )
             let sentHash = try Self.queuedHash(from: outcome, fallback: optimisticHash)
             lxMessage.hash = sentHash
+            // Empty-hash durable admission keeps the optimistic row hash, which
+            // is not a canonical message hash: mark it so reloads do not treat
+            // it as safe for replies or reactions until the real hash is known.
+            if case .queued(let hashHex) = outcome, hashHex.isEmpty {
+                lxMessage.receivingInterface = MessageRepository.optimisticOutboundMarker
+            }
             // `.queued` means the local router accepted ownership. It does not
             // prove packet transmission, relay storage, or recipient delivery.
             lxMessage.state = .sending
@@ -1231,6 +1237,9 @@ public final class MessagingViewModel {
                     )
                     let retryHash = try Self.queuedHash(from: retryOutcome, fallback: optimisticHash)
                     retryMessage.hash = retryHash
+                    if case .queued(let hashHex) = retryOutcome, hashHex.isEmpty {
+                        retryMessage.receivingInterface = MessageRepository.optimisticOutboundMarker
+                    }
                     retryMessage.state = .sending
                     retryMessage.method = .propagated
                     retryMessage.sentInterface = await sentInterfaceSnapshot(method: .propagated)
