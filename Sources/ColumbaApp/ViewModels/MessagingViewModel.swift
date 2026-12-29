@@ -161,7 +161,12 @@ public final class MessagingViewModel {
                     for: hashHex,
                     aliases: self.pendingOutboundAliases
                 )
+                // Prefer a canonical bubble already in the open chat: a
+                // send-ID alias registered for a live (canonical-hash) send
+                // must not redirect the proof to the obsolete optimistic ID
+                // after persistence/reload replaced that bubble.
                 if visibleID == hashHex, let sendId, !sendId.isEmpty,
+                   !self.messages.contains(where: { $0.id == hashHex }),
                    let bySendId = self.pendingOutboundSendIds[sendId] {
                     visibleID = bySendId
                 }
@@ -538,10 +543,14 @@ public final class MessagingViewModel {
             guard pendingOutboundAliases[hashHex] == nil,
                   let hash = Self.hexToData(hashHex) else { continue }
             do {
-                let rowUpdated = try await repository.updateMessageState(
-                    id: hash,
+                // Retries must preserve the send-ID linkage so
+                // `applyDeliveryProof` can rekey an optimistic row that is
+                // still awaiting its canonical hash.
+                let rowUpdated = try await repository.applyDeliveryProof(
+                    canonicalHash: hash,
                     state: proof.state,
-                    method: proof.method
+                    method: proof.method,
+                    sendId: proof.sendId
                 )
                 if rowUpdated, pendingDeliveryProofs[hashHex] == proof {
                     pendingDeliveryProofs.removeValue(forKey: hashHex)
@@ -623,9 +632,19 @@ public final class MessagingViewModel {
     }
 
     @MainActor
-    func registerPendingOutboundAlias(canonicalHash: Data, optimisticID: String, sendId: String? = nil) {
+    func registerPendingOutboundAlias(
+        canonicalHash: Data,
+        optimisticID: String,
+        sendId: String? = nil,
+        emptyHashAdmission: Bool = false
+    ) {
         pendingOutboundAliases[Self.hexString(canonicalHash)] = optimisticID
-        if let sendId, !sendId.isEmpty {
+        // Only empty-hash admissions need a send-ID alias: their durable row
+        // keeps the optimistic hash, so a later proof keyed by the real hash
+        // can only resolve the bubble via `sendId`. Canonical-hash sends
+        // already resolve by hash, and a stale send-ID alias would redirect
+        // proofs to the obsolete optimistic ID after reload.
+        if emptyHashAdmission, let sendId, !sendId.isEmpty {
             pendingOutboundSendIds[sendId] = optimisticID
         }
     }
@@ -1219,7 +1238,8 @@ public final class MessagingViewModel {
             registerPendingOutboundAlias(
                 canonicalHash: sentHash,
                 optimisticID: optimisticId,
-                sendId: lxMessage.sendId
+                sendId: lxMessage.sendId,
+                emptyHashAdmission: sentHash == optimisticHash
             )
 
             // Persist so a subsequent loadMessages() doesn't wipe it.
@@ -1312,7 +1332,8 @@ public final class MessagingViewModel {
                     registerPendingOutboundAlias(
                         canonicalHash: retryHash,
                         optimisticID: optimisticId,
-                        sendId: retryMessage.sendId
+                        sendId: retryMessage.sendId,
+                        emptyHashAdmission: retryHash == optimisticHash
                     )
                     do {
                         try await persistMessage(retryMessage, replacing: localRetryHash)
