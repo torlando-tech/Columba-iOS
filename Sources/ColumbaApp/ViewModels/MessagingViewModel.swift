@@ -473,11 +473,6 @@ public final class MessagingViewModel {
     @MainActor
     func reconcilePendingDeliveryProof(for hash: Data, sendId: String? = nil) async {
         let hashHex = Self.hexString(hash)
-        Self.recordCanonicalAlias(
-            canonicalID: hashHex,
-            pendingAliases: &pendingOutboundAliases,
-            canonicalizedAliases: &canonicalizedOutboundAliases
-        )
         // A proof buffered before the optimistic row was persisted is keyed
         // by the real hash, which differs from the locally generated hash
         // used for empty-hash durable admission. Match it by the durable
@@ -491,8 +486,12 @@ public final class MessagingViewModel {
                 break
             }
         }
-        print("[DEBUG-RECONCILE] hashHex=\(hashHex) sendId=\(String(describing: sendId)) proofKey=\(proofKey) proof=\(String(describing: proof)) pending=\(pendingDeliveryProofs)")
         guard let proof, let canonicalHash = Self.hexToData(proofKey) else { return }
+        // Map the visible optimistic bubble to the proof's canonical hash
+        // (not the locally generated hash, which would alias it to itself).
+        if let optimisticID = pendingOutboundAliases.removeValue(forKey: hashHex) {
+            canonicalizedOutboundAliases[optimisticID] = proofKey
+        }
         do {
             let rowUpdated = try await repository.applyDeliveryProof(
                 canonicalHash: canonicalHash,
@@ -500,7 +499,6 @@ public final class MessagingViewModel {
                 method: proof.method,
                 sendId: proof.sendId
             )
-            print("[DEBUG-RECONCILE] applied=\(rowUpdated) canonical=\(Self.hexString(canonicalHash))")
             if rowUpdated, pendingDeliveryProofs[proofKey] == proof {
                 pendingDeliveryProofs.removeValue(forKey: proofKey)
             }
