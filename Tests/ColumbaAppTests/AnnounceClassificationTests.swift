@@ -598,9 +598,12 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-second"
         )
         XCTAssertTrue(applied)
-        XCTAssertNotNil(try await repository.getMessage(id: firstOptimisticHash))
-        XCTAssertNil(try await repository.getMessage(id: secondOptimisticHash))
-        XCTAssertEqual((try await repository.getMessage(id: realHash))?.state, .delivered)
+        let firstAfterProof = try await repository.getMessage(id: firstOptimisticHash)
+        let secondAfterProof = try await repository.getMessage(id: secondOptimisticHash)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(firstAfterProof)
+        XCTAssertNil(secondAfterProof)
+        XCTAssertEqual(resolved?.state, .delivered)
     }
 
     func testDeliveryProofWithoutSendIdDoesNotGuessAmongPendingRows() async throws {
@@ -617,9 +620,12 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             canonicalHash: realHash, state: .delivered, method: .opportunistic
         )
         XCTAssertFalse(applied)
-        XCTAssertNotNil(try await repository.getMessage(id: firstOptimisticHash))
-        XCTAssertNotNil(try await repository.getMessage(id: secondOptimisticHash))
-        XCTAssertNil(try await repository.getMessage(id: realHash))
+        let firstAfterProof = try await repository.getMessage(id: firstOptimisticHash)
+        let secondAfterProof = try await repository.getMessage(id: secondOptimisticHash)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(firstAfterProof)
+        XCTAssertNotNil(secondAfterProof)
+        XCTAssertNil(resolved)
     }
 
     func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
