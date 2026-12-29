@@ -1459,6 +1459,9 @@ public struct MessageRecord: Identifiable, Equatable, Sendable, Codable {
     /// Interface name snapshotted at send time (outbound only). See
     /// `LXMessage.sentInterface`.
     public var sentInterface: String?
+    /// Durable send ID for empty-hash outbound admissions. Preserved so a
+    /// reopened conversation can restore pending delivery aliases.
+    public var sendId: String?
     /// MessagePack-encoded LXMF field map (the `[UInt8: Any]` produced by
     /// `LxmfFieldCodec.pack`). Carries attachment payloads — FIELD_IMAGE
     /// appearance (0x04), reply hash (0x30), etc. — so they survive a DB
@@ -1489,6 +1492,7 @@ public struct MessageRecord: Identifiable, Equatable, Sendable, Codable {
         snr: Double? = nil,
         receivingInterface: String? = nil,
         sentInterface: String? = nil,
+        sendId: String? = nil,
         replyToId: String? = nil,
         reactionsJson: String? = nil,
         packedLxmf: Data = Data(),
@@ -1507,6 +1511,7 @@ public struct MessageRecord: Identifiable, Equatable, Sendable, Codable {
         self.snr = snr
         self.receivingInterface = receivingInterface
         self.sentInterface = sentInterface
+        self.sendId = sendId
         self.replyToId = replyToId
         self.reactionsJson = reactionsJson
         self.packedLxmf = packedLxmf

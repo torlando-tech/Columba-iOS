@@ -1241,6 +1241,7 @@ extension MessageRepository {
             snr: r.snr,
             receivingInterface: r.receivingInterface,
             sentInterface: r.sentInterface,
+            sendId: r.sendId,
             replyToId: r.replyToId,
             reactionsJson: r.reactionsJson,
             packedLxmf: normalizedFieldMap(r.packedLxmf),

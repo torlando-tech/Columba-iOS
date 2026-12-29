@@ -323,6 +323,9 @@ public final class MessagingViewModel {
             )
             let trimmedToPriorWindow = retainedCount < records.count
             records = Array(records.prefix(retainedCount))
+            for record in records {
+                restorePendingOutboundAlias(from: record)
+            }
             let loaded = records.reversed()
                 .map { Message(from: $0, localHash: appServices.localIdentityHash) }
                 .filter { !$0.isEmpty }  // Hide telemetry-only messages (e.g. location sharing)
@@ -435,6 +438,9 @@ public final class MessagingViewModel {
                     allMessagesLoaded = true
                 } else {
                     pageCursor.recordFetchedPage(recordCount: records.count)
+                    for record in records {
+                        restorePendingOutboundAlias(from: record)
+                    }
                     let older = records.reversed()
                         .map { Message(from: $0, localHash: appServices.localIdentityHash) }
                         .filter { !$0.isEmpty }  // Hide telemetry-only messages
@@ -646,6 +652,25 @@ public final class MessagingViewModel {
             pendingAliases.removeValue(forKey: key)
         }
         canonicalizedAliases[optimisticID] = canonicalID
+    }
+
+    /// Restore the send-ID alias for a persisted optimistic outbound row
+    /// loaded from the database. Only rows still awaiting a canonical hash
+    /// (`.sending`, optimistic marker, durable `sendId`) qualify; canonical,
+    /// failed, delivered, and incoming rows never acquire pending aliases.
+    @MainActor
+    private func restorePendingOutboundAlias(from record: RNSAPI.MessageRecord) {
+        guard record.direction == .outbound,
+              record.state == LXMessageState.sending.rawValue,
+              record.receivingInterface == MessageRepository.optimisticOutboundMarker,
+              let sendId = record.sendId, !sendId.isEmpty,
+              !record.messageId.isEmpty else { return }
+        registerPendingOutboundAlias(
+            canonicalHash: record.messageId,
+            optimisticID: Self.hexString(record.messageId),
+            sendId: sendId,
+            emptyHashAdmission: true
+        )
     }
 
     @MainActor
