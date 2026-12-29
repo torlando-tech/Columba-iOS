@@ -125,7 +125,7 @@ final class KeyStampSeamTests: XCTestCase {
     func testBridgeRetainsRoundsWhenCancellationIsReported() throws {
         let requests = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: requestName)
         let responses = SharedFrameQueue(appGroupIdentifier: appGroupIdentifier, name: responseName)
-        let bridge = self.bridge
+        let bridge = self.bridge!
         let material = self.material
         let target = self.easyTarget
         let startResult = OSAllocatedUnfairLock(initialState: UInt64(0))
