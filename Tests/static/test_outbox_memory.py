@@ -391,6 +391,47 @@ print("stamp count x size ok")
                         start_body.index("currentSourceIdentityHashHex = hash"),
                         "a failed identity lookup during restart must leave the cache nil, not stale")
 
+    def test_python_send_lock_validates_source_identity(self):
+        bridge = (ROOT / "app" / "rns_bridge.py").read_text()
+        # The expected identity must be threaded through every send entry point.
+        self.assertIn("expected_source_identity_hash_hex", bridge)
+        self.assertIn("def send_opportunistic(", bridge)
+        self.assertIn("def send_fields_file(", bridge)
+        self.assertIn("def send_outbox_frame(", bridge)
+        # Validation happens inside the send lock, immediately before the
+        # local destination is selected, so a stop/restart identity switch
+        # cannot slip between admission and dispatch.
+        send = bridge[bridge.index("def send_opportunistic("):]
+        send = send[:send.index("\n        local_dest = _state[\"destination\"]")]
+        lock_block = send[send.index("    with _lock:"):]
+        self.assertIn("expected_source_identity_hash_hex", lock_block)
+        self.assertIn('"identity-mismatch"', lock_block)
+        self.assertIn("if expected_source_identity_hash_hex:", lock_block)
+        # Both wrappers forward the expectation to send_opportunistic.
+        fields = bridge[bridge.index("def send_fields_file("):bridge.index("def send_opportunistic(")]
+        self.assertIn("expected_source_identity_hash_hex", fields)
+        frame = bridge[bridge.index("def send_outbox_frame("):bridge.index("def send_fields_file(")]
+        self.assertIn("expected_source_identity_hash_hex", frame)
+
+    def test_engine_admits_identity_mismatch_and_rearms_replay(self):
+        engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
+        # Live dispatch passes the expected identity to Python for both ops.
+        self.assertIn('"source_identity_hash_hex": sourceIdentityHashHex ?? ""', engine)
+        # Replay large/staged dispatch re-validates inside Python's send lock.
+        self.assertIn('args["source_identity_hash_hex"] = source ?? ""', engine)
+        # A live identity mismatch is durably admitted by the engine and the
+        # retry worker is re-armed, so the proxy need not wake replay.
+        lxmf = engine[engine.index("func lxmfSend("):engine.index("private static func removeReplayStagedFile")]
+        self.assertIn('"identity-mismatch"', lxmf)
+        self.assertIn("outboxReplay.queue.append(entry)", lxmf)
+        self.assertIn("armReplayRetry()", lxmf)
+        self.assertLess(lxmf.index("outboxReplay.queue.append(entry)"),
+                        lxmf.index("armReplayRetry()"))
+        # An unknown running identity after refresh keeps the retry worker
+        # alive even when the outbox is empty, so a later durable admission
+        # is picked up without a restart.
+        replay = engine[engine.index("func replayOutbox()"):]
+        self.assertIn("if currentSourceIdentityHashHex == nil { return true }", replay)
     def test_cleanup_collects_references_during_streaming(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
         # Cleanup must never materialize the whole queue to learn which

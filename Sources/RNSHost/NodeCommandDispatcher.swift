@@ -42,6 +42,13 @@ enum NodeCommandDispatcher {
     }
 
     private static func sendResponse(_ res: [String: Any]?, fileBacked: Bool = false) -> ProxyResponse {
+        // Python's send-lock identity validation refused the dispatch: the
+        // running identity changed between admission and dispatch. Return a
+        // transport error so the proxy durably enqueues the send (with its
+        // staged fields) and wakes replay, instead of reporting it sent.
+        if res?["ok"] as? Bool != true, res?["reason"] as? String == "identity-mismatch" {
+            return .error("identity-mismatch")
+        }
         if fileBacked {
             guard let res else { return .error("send dispatch failed") }
             if res["ok"] as? Bool != true,

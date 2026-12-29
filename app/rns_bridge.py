@@ -4606,7 +4606,31 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
         return {"unreadable": True}
 
 
-def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") -> dict:
+def _current_identity_hash_hex() -> str | None:
+    """Identity hash of the currently running node, or None when unknown.
+
+    Callers must hold `_lock`: `start()` and `stop()` swap `_state` under
+    that lock, so reading the identity here is atomic with the send-lock
+    validation in `send_opportunistic`.
+    """
+    identity = _state.get("identity")
+    if identity is not None:
+        try:
+            return identity.hash.hex()
+        except Exception:
+            pass
+    destination = _state.get("destination")
+    identity = getattr(destination, "identity", None)
+    if identity is not None:
+        try:
+            return identity.hash.hex()
+        except Exception:
+            pass
+    return None
+
+
+def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "",
+                      expected_source_identity_hash_hex: str = "") -> dict:
     """Replay inline legacy frames or borrow a staged canonical field map.
 
     Fields are validated with the same bounded MessagePack validator as live
@@ -4657,11 +4681,13 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
                     header["destHashHex"], content, method=header["method"],
                     failure_fallback_method=header.get("failureFallbackMethod") or "",
                     replay=True, fields_data=fields_data,
+                    expected_source_identity_hash_hex=expected_source_identity_hash_hex,
                 )
             return send_opportunistic(
                 header["destHashHex"], "", method=header["method"],
                 failure_fallback_method=header.get("failureFallbackMethod") or "",
                 replay=True, body=body,
+                expected_source_identity_hash_hex=expected_source_identity_hash_hex,
             )
         except (ValueError, TypeError, OverflowError, RecursionError):
             body.content.close()
@@ -4711,6 +4737,7 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
                         header["destHashHex"], content, method=header["method"],
                         failure_fallback_method=header.get("failureFallbackMethod") or "",
                         replay=True, fields_data=bytes(fields_data),
+                        expected_source_identity_hash_hex=expected_source_identity_hash_hex,
                     )
                 else:
                     body.copy_fields(staged_fd, staged_offset, staged_length)
@@ -4718,6 +4745,7 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
                         header["destHashHex"], "", method=header["method"],
                         failure_fallback_method=header.get("failureFallbackMethod") or "",
                         replay=True, body=body,
+                        expected_source_identity_hash_hex=expected_source_identity_hash_hex,
                     )
                     if not result.get("ok"):
                         body.content.close()
@@ -4740,7 +4768,8 @@ def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "") 
 def send_fields_file(fd: int, offset: int, length: int,
                      dest_hash_hex: str, content: str,
                      method: str = "opportunistic",
-                     failure_fallback_method: str = "", replay: bool = False) -> dict[str, Any]:
+                     failure_fallback_method: str = "", replay: bool = False,
+                     expected_source_identity_hash_hex: str = "") -> dict[str, Any]:
     """Send live fields borrowed from Swift without hex or base64 expansion.
 
     Small field maps use the ordinary LXMF packet path. Large maps are copied
@@ -4790,6 +4819,7 @@ def send_fields_file(fd: int, offset: int, length: int,
         dest_hash_hex, content, method=method,
         failure_fallback_method=failure_fallback_method,
         replay=replay, fields_data=fields_data, body=body,
+        expected_source_identity_hash_hex=expected_source_identity_hash_hex,
     )
     if not result.get("ok") and body is not None:
         body.content.close()
@@ -4801,7 +4831,8 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                        method: str = "opportunistic",
                        failure_fallback_method: str = "", replay: bool = False,
                        frame: tuple | None = None, body: Any | None = None,
-                       fields_data: bytes | None = None) -> dict[str, Any]:
+                       fields_data: bytes | None = None,
+                       expected_source_identity_hash_hex: str = "") -> dict[str, Any]:
     """Send an LXMF message and optionally retry an async failure once.
 
     `method` selects the initial LXMF desired method. When
@@ -4828,6 +4859,16 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
             # stay durable until the router drains, not retain unbounded
             # file-backed work.
             return {"ok": False, "reason": "resource-busy"}
+        # Validate the expected source identity inside the send lock,
+        # immediately before selecting the local destination. `start()` and
+        # `stop()` swap the running identity under this same lock, so a
+        # stop/restart between admission and dispatch cannot transmit an
+        # entry admitted for identity A through identity B. An empty
+        # expectation (legacy/unowned callers) skips the check.
+        if expected_source_identity_hash_hex:
+            current = _current_identity_hash_hex()
+            if current is None or current != expected_source_identity_hash_hex:
+                return {"ok": False, "reason": "identity-mismatch"}
         local_dest = _state["destination"]
         try:
             dest_hash = bytes.fromhex(dest_hash_hex)
