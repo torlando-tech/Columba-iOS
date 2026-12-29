@@ -644,7 +644,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertFalse(applied)
         let pendingAfterProof = try await repository.getMessage(id: optimisticHash)
         XCTAssertNotNil(pendingAfterProof)
-        XCTAssertNil(try await repository.getMessage(id: realHash))
+        let resolvedAfterProof = try await repository.getMessage(id: realHash)
+        XCTAssertNil(resolvedAfterProof)
     }
 
     func testRetriedMessageKeepsNewSendIdAndResolvesOnDeliveryProof() async throws {
@@ -701,7 +702,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "retry-send"
         )
         XCTAssertTrue(applied)
-        XCTAssertNil(try await repository.getMessage(id: optimisticHash))
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
         let resolved = try await repository.getMessage(id: realHash)
         XCTAssertNotNil(resolved)
         XCTAssertEqual(resolved?.state, .delivered)
