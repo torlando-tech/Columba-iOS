@@ -445,7 +445,12 @@ public final class StagedReferenceStore {
 
     /// Remove the store's bucket files and hidden directory.
     public func remove() {
-        try? FileManager.default.removeItem(at: directory)
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch {
+            let nsError = error as NSError
+            NSLog("Staged reference store removal failed (domain=%@ code=%d)", nsError.domain, nsError.code)
+        }
     }
 }
 
