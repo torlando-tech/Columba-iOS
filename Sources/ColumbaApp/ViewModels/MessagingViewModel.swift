@@ -553,6 +553,23 @@ public final class MessagingViewModel {
                     sendId: proof.sendId
                 )
                 if rowUpdated, pendingDeliveryProofs[hashHex] == proof {
+                    // `applyDeliveryProof` may have rekeyed an empty-hash
+                    // optimistic row to this canonical hash. Record the
+                    // old-to-new mapping before dropping the buffered proof
+                    // so `currentMessage(for:)` still resolves an open
+                    // detail sheet after `loadMessages()` replaces the
+                    // optimistic bubble.
+                    if let sendId = proof.sendId,
+                       let optimisticID = pendingOutboundSendIds[sendId],
+                       optimisticID != hashHex {
+                        Self.recordCanonicalAlias(
+                            canonicalID: hashHex,
+                            optimisticID: optimisticID,
+                            pendingAliases: &pendingOutboundAliases,
+                            canonicalizedAliases: &canonicalizedOutboundAliases
+                        )
+                        pendingOutboundSendIds.removeValue(forKey: proof.sendId)
+                    }
                     pendingDeliveryProofs.removeValue(forKey: hashHex)
                 }
             } catch {
