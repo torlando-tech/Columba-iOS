@@ -568,7 +568,7 @@ public final class MessagingViewModel {
                             pendingAliases: &pendingOutboundAliases,
                             canonicalizedAliases: &canonicalizedOutboundAliases
                         )
-                        pendingOutboundSendIds.removeValue(forKey: proof.sendId)
+                        pendingOutboundSendIds.removeValue(forKey: sendId)
                     }
                     pendingDeliveryProofs.removeValue(forKey: hashHex)
                 }
