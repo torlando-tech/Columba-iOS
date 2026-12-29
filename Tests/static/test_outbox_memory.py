@@ -434,9 +434,9 @@ print("stamp count x size ok")
     def test_engine_admits_identity_mismatch_and_rearms_replay(self):
         engine = (ROOT / "Sources/RNSHost/PythonNodeEngine.swift").read_text()
         # Live dispatch passes the expected identity to Python for both ops.
-        self.assertIn('"source_identity_hash_hex": sourceIdentityHashHex ?? ""', engine)
+        self.assertIn('"expected_source_identity_hash_hex": sourceIdentityHashHex ?? ""', engine)
         # Replay large/staged dispatch re-validates inside Python's send lock.
-        self.assertIn('args["source_identity_hash_hex"] = source ?? ""', engine)
+        self.assertIn('args["expected_source_identity_hash_hex"] = source ?? ""', engine)
         # A live identity mismatch is durably admitted by the engine and the
         # retry worker is re-armed, so the proxy need not wake replay.
         lxmf = engine[engine.index("func lxmfSend("):engine.index("private static func removeReplayStagedFile")]
