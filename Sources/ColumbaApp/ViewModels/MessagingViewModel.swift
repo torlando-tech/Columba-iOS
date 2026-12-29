@@ -491,6 +491,7 @@ public final class MessagingViewModel {
                 break
             }
         }
+        print("[DEBUG-RECONCILE] hashHex=\(hashHex) sendId=\(String(describing: sendId)) proofKey=\(proofKey) proof=\(String(describing: proof)) pending=\(pendingDeliveryProofs)")
         guard let proof, let canonicalHash = Self.hexToData(proofKey) else { return }
         do {
             let rowUpdated = try await repository.applyDeliveryProof(
@@ -499,6 +500,7 @@ public final class MessagingViewModel {
                 method: proof.method,
                 sendId: proof.sendId
             )
+            print("[DEBUG-RECONCILE] applied=\(rowUpdated) canonical=\(Self.hexString(canonicalHash))")
             if rowUpdated, pendingDeliveryProofs[proofKey] == proof {
                 pendingDeliveryProofs.removeValue(forKey: proofKey)
             }
