@@ -465,6 +465,9 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertEqual(viewModel.messages.last?.deliveryStatus, .delivered)
+        // The handler updates the bubble without persisting; the reload
+        // retry must rekey the optimistic row via `applyDeliveryProof`.
+        await viewModel.loadMessages()
         let storedRecord = try await repository.getMessageRecord(id: canonicalHash)
         XCTAssertEqual(try XCTUnwrap(storedRecord).state, LXMessageState.delivered.rawValue)
     }
@@ -485,14 +488,14 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         let accepted = await viewModel.sendMessage(text: "retry proof")
         XCTAssertTrue(accepted)
-        // `persisted: true` with no prior proof buffers the proof without
-        // persisting it; the retry on reload must resolve the optimistic row
-        // via `applyDeliveryProof` + `sendId`.
+        // Neither notification persists (persisted: false), so both proofs
+        // stay buffered while the durable row remains `.sending`; the
+        // reload retry must resolve it via `applyDeliveryProof` + `sendId`.
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
             userInfo: [
-                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "messageHash": canonicalHash, "state": "failed", "persisted": false,
                 "deliveryMethod": "propagated", "sendId": "retry-send-1",
             ]
         )
@@ -500,6 +503,20 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             if viewModel.hasPendingDeliveryProof(for: canonicalHash) { break }
             await Task.yield()
         }
+        XCTAssertTrue(viewModel.hasPendingDeliveryProof(for: canonicalHash))
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "retry-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.last?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.last?.deliveryStatus, .delivered)
         XCTAssertTrue(viewModel.hasPendingDeliveryProof(for: canonicalHash))
         await viewModel.loadMessages()
         XCTAssertFalse(viewModel.hasPendingDeliveryProof(for: canonicalHash))
