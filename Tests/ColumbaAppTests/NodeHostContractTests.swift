@@ -31,7 +31,11 @@ final class NodeHostContractTests: XCTestCase {
             failureFallbackMethod: .propagated, imageData: nil, imageFormat: nil, fileAttachments: nil,
             audioAttachment: nil, iconAppearance: nil, replyToMessageHashHex: nil,
             replyQuotedContent: nil, extraFields: nil)
-        XCTAssertEqual(outcome, .queued(messageHash: "hash"))
+        if case .queued(let hash, _) = outcome {
+            XCTAssertEqual(hash, "hash")
+        } else {
+            XCTFail("expected .queued, got \(outcome)")
+        }
     }
 
     func testLocalAdapterPreservesTheCommandEnvelope() async throws {
@@ -503,7 +507,11 @@ final class NodeHostContractTests: XCTestCase {
         }, outboxQueue: OutboxQueue(fileURL: outboxURL), stagingContainerURL: root)
 
         let outcome = try await sendExtraFields(backend, Data(repeating: 0xcd, count: 128 * 1024))
-        XCTAssertEqual(outcome, .queued(messageHash: ""))
+        if case .queued(let hash, _) = outcome {
+            XCTAssertEqual(hash, "")
+        } else {
+            XCTFail("expected .queued, got \(outcome)")
+        }
         guard let reference = probe.reference,
               let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {
             return XCTFail("staged request was not sent")
@@ -543,7 +551,11 @@ final class NodeHostContractTests: XCTestCase {
         }, outboxQueue: OutboxQueue(fileURL: outboxURL), stagingContainerURL: root)
 
         let outcome = try await sendExtraFields(backend, Data(repeating: 0xcd, count: 128 * 1024))
-        XCTAssertEqual(outcome, .queued(messageHash: ""))
+        if case .queued(let hash, _) = outcome {
+            XCTAssertEqual(hash, "")
+        } else {
+            XCTFail("expected .queued, got \(outcome)")
+        }
         XCTAssertTrue(probe.wokeReplay, "durable admission must wake replay")
         guard let reference = probe.reference,
               let url = AppGroupPaths.stagedFileURL(reference, containerURL: root) else {

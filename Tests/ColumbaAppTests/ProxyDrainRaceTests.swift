@@ -525,7 +525,11 @@ extension ProxyDrainRaceTests {
             audioAttachment: nil, iconAppearance: nil,
             replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil)
 
-        XCTAssertEqual(outcome, .queued(messageHash: ""))
+        if case .queued(let hash, _) = outcome {
+            XCTAssertEqual(hash, "")
+        } else {
+            XCTFail("expected .queued, got \(outcome)")
+        }
         await fulfillment(of: [replayed], timeout: 5)
         let state = node.snapshot()
         XCTAssertEqual(state.starts, 1, "the healthy node must not be restarted")
