@@ -772,7 +772,8 @@ public actor MessageRepository {
                 sql: """
                     UPDATE messages
                     SET message_id = ?, state = ?, method = ?, timestamp = ?,
-                        receiving_interface = ?, sent_interface = ?, updated_at = ?
+                        receiving_interface = ?, sent_interface = ?, send_id = ?,
+                        updated_at = ?
                     WHERE message_id = ?
                     """,
                 arguments: StatementArguments([
@@ -785,6 +786,7 @@ public actor MessageRepository {
                     // failed direct route): the new attempt's snapshot — or its
                     // absence — supersedes the old route, never keeps it.
                     message.sentInterface,
+                    message.sendId,
                     Date().timeIntervalSince1970,
                     oldId,
                 ] as [DatabaseValueConvertible?])

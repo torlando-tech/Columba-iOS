@@ -648,6 +648,66 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertNil(resolvedAfterProof)
     }
 
+    func testRetriedMessageKeepsNewSendIdAndResolvesOnDeliveryProof() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let destination = Data(repeating: 0x72, count: 16)
+        let failedHash = Data(repeating: 0x91, count: 32)
+        let optimisticHash = Data(repeating: 0x92, count: 32)
+        let realHash = Data(repeating: 0x93, count: 32)
+
+        let failed = LXMessage(
+            destinationHash: destination,
+            sourceIdentity: nil,
+            content: Data("retry me".utf8),
+            desiredMethod: .opportunistic
+        )
+        failed.hash = failedHash
+        failed.state = .failed
+        failed.method = .opportunistic
+        failed.sendId = "original-send"
+        try await repository.saveMessage(failed)
+
+        // Stage the retry, then replace it with the optimistic queued row
+        // carrying the new send's durable sendId.
+        let staged = LXMessage(
+            destinationHash: destination,
+            sourceIdentity: nil,
+            content: Data("retry me".utf8),
+            desiredMethod: .opportunistic
+        )
+        // A retry reuses the failed row's ID while staging.
+        staged.hash = failedHash
+        staged.state = .sending
+        try await repository.stageRetry(staged, replacing: failedHash)
+
+        let queued = LXMessage(
+            destinationHash: destination,
+            sourceIdentity: nil,
+            content: Data("retry me".utf8),
+            desiredMethod: .opportunistic
+        )
+        queued.hash = optimisticHash
+        queued.state = .sending
+        queued.receivingInterface = MessageRepository.optimisticOutboundMarker
+        queued.sendId = "retry-send"
+        try await repository.replaceMessage(queued, replacing: failedHash)
+
+        let replaced = try await repository.getMessage(id: optimisticHash)
+        XCTAssertEqual(replaced?.sendId, "retry-send")
+        XCTAssertEqual(replaced?.state, .sending)
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "retry-send"
+        )
+        XCTAssertTrue(applied)
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
+    }
     func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
         let databaseURL = temporaryDatabaseURL()
         defer { removeDatabase(at: databaseURL) }
@@ -805,6 +865,7 @@ final class MessageDetailAliasTests: XCTestCase {
                         "state": "delivered",
                         "persisted": false,
                         "deliveryMethod": "propagated",
+                        "sendId": "early-send-1",
                     ]
                 )
                 for _ in 0..<1_000 {
@@ -818,7 +879,7 @@ final class MessageDetailAliasTests: XCTestCase {
                 guard viewModel.hasPendingDeliveryProof(for: canonicalHash) else {
                     throw NSError(domain: "MessageDetailAliasTests", code: 2)
                 }
-                return .queued(messageHash: canonicalID)
+                return .queued(messageHash: "", sendId: "early-send-1")
             }
         )
 
