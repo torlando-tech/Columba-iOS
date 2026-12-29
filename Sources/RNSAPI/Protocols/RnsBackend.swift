@@ -47,7 +47,11 @@ public struct LocalInfo: Equatable, Sendable {
 /// message hash hex (empty if unavailable); callers persist the outbound row
 /// under it so a later `.delivery` event can correlate.
 public enum SendOutcome: Equatable, Sendable {
-    case queued(messageHash: String)
+    /// `sendId` is the stable id assigned to this logical send (nil for
+    /// backends that do not assign one). Callers persist it with optimistic
+    /// (empty-hash) rows so delivery proofs keyed by the real hash can
+    /// resolve the row after process death.
+    case queued(messageHash: String, sendId: String? = nil)
     case requestingPath
     case badHash
     case notStarted

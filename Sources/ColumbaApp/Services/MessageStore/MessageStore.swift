@@ -196,6 +196,15 @@ public actor MessageStore {
             }
         }
 
+        // v8: Add send_id column to messages (durable sendId linkage for
+        // optimistic empty-hash outbound rows). Nullable; the Python inbound
+        // writer never touches it.
+        migrator.registerMigration("v8_add_send_id") { db in
+            try db.alter(table: "messages") { t in
+                t.add(column: "send_id", .text)
+            }
+        }
+
         // Only the writer runs migrations: GRDB's migrator issues an internal
         // `write {}` to atomically check/apply schema versions, which returns
         // SQLITE_READONLY (throws) on a read-only pool. In background hosting the writer (the

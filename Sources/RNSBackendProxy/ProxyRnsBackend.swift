@@ -798,7 +798,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 Self.log.warning("send committed but sendId NOT persisted to the sent-id store - lost-reply double-send guard degraded for this message")
             }
             // Live IPC success — behave exactly as before (real LXMF hash from NE).
-            return Self.sendOutcome(from: outcome)
+            return Self.sendOutcome(from: outcome, sendId: sendId)
         case .error, .unsupported:
             // NE answered but did NOT accept the send (node not running / send
             // rejected). Persist for replay rather than dropping it.
@@ -851,7 +851,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // Durable admission now owns the staged reference. The file must remain
         // until the NE confirms replay; on admission failure it is also retained
         // for diagnosis/retry instead of being lost.
-        return .queued(messageHash: "")
+        return .queued(messageHash: "", sendId: sendId)
     }
 
     @discardableResult
@@ -889,7 +889,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                   let outcome = try? JSONDecoder().decode(ProxySendOutcome.self, from: payload) else {
                 return .other("malformed send response")
             }
-            return Self.sendOutcome(from: outcome)
+            return Self.sendOutcome(from: outcome, sendId: sendId)
         case .error, .unsupported:
             return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex)
         }
@@ -1177,9 +1177,9 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         }
     }
 
-    private static func sendOutcome(from outcome: ProxySendOutcome) -> SendOutcome {
+    private static func sendOutcome(from outcome: ProxySendOutcome, sendId: String? = nil) -> SendOutcome {
         switch outcome.kind {
-        case .queued:         return .queued(messageHash: outcome.detail ?? "")
+        case .queued:         return .queued(messageHash: outcome.detail ?? "", sendId: sendId)
         case .requestingPath: return .requestingPath
         case .badHash:        return .badHash
         case .notStarted:     return .notStarted
