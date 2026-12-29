@@ -39,6 +39,7 @@ public final class MessagingViewModel {
     struct PendingDeliveryProof: Equatable {
         let state: LXMessageState
         let method: RNSAPI.LXDeliveryMethod?
+        let sendId: String? = nil
     }
 
     // MARK: - Published Properties
@@ -160,7 +161,8 @@ public final class MessagingViewModel {
                 )
                 let incomingProof = PendingDeliveryProof(
                     state: proofState,
-                    method: proofMethod
+                    method: proofMethod,
+                    sendId: sendId
                 )
                 // Reduce every callback against any earlier proof, including
                 // callbacks which already reached Room. A stale persisted
@@ -469,22 +471,36 @@ public final class MessagingViewModel {
     }
 
     @MainActor
-    func reconcilePendingDeliveryProof(for hash: Data) async {
+    func reconcilePendingDeliveryProof(for hash: Data, sendId: String? = nil) async {
         let hashHex = Self.hexString(hash)
         Self.recordCanonicalAlias(
             canonicalID: hashHex,
             pendingAliases: &pendingOutboundAliases,
             canonicalizedAliases: &canonicalizedOutboundAliases
         )
-        guard let proof = pendingDeliveryProofs[hashHex] else { return }
+        // A proof buffered before the optimistic row was persisted is keyed
+        // by the real hash, which differs from the locally generated hash
+        // used for empty-hash durable admission. Match it by the durable
+        // `sendId` so `applyDeliveryProof` can rekey the optimistic row.
+        var proofKey = hashHex
+        var proof = pendingDeliveryProofs[hashHex]
+        if proof == nil, let sendId, !sendId.isEmpty {
+            for (key, candidate) in pendingDeliveryProofs where candidate.sendId == sendId {
+                proofKey = key
+                proof = candidate
+                break
+            }
+        }
+        guard let proof, let canonicalHash = Self.hexToData(proofKey) else { return }
         do {
-            let rowUpdated = try await repository.updateMessageState(
-                id: hash,
+            let rowUpdated = try await repository.applyDeliveryProof(
+                canonicalHash: canonicalHash,
                 state: proof.state,
-                method: proof.method
+                method: proof.method,
+                sendId: proof.sendId
             )
-            if rowUpdated, pendingDeliveryProofs[hashHex] == proof {
-                pendingDeliveryProofs.removeValue(forKey: hashHex)
+            if rowUpdated, pendingDeliveryProofs[proofKey] == proof {
+                pendingDeliveryProofs.removeValue(forKey: proofKey)
             }
         } catch {
             logger.error("[MSG_VM] failed to persist delivery proof: \(error.localizedDescription)")
@@ -688,14 +704,20 @@ public final class MessagingViewModel {
         incoming: PendingDeliveryProof
     ) -> PendingDeliveryProof {
         guard let existing else { return incoming }
+        // Keep the durable `sendId` link when the winning proof predates it.
+        let preserved = PendingDeliveryProof(
+            state: existing.state,
+            method: existing.method,
+            sendId: existing.sendId ?? incoming.sendId
+        )
         if existing.state == .delivered || incoming.state == .delivered {
-            return incoming.state == .delivered ? incoming : existing
+            return incoming.state == .delivered ? incoming : preserved
         }
         if existing.state == .sent && incoming.state == .sending {
-            return existing
+            return preserved
         }
         if existing.state == .failed && incoming.state == .sending {
-            return existing
+            return preserved
         }
         return incoming
     }
@@ -1168,7 +1190,7 @@ public final class MessagingViewModel {
             // Persist so a subsequent loadMessages() doesn't wipe it.
             do {
                 try await persistMessage(lxMessage, replacing: localRetryHash)
-                await reconcilePendingDeliveryProof(for: sentHash)
+                await reconcilePendingDeliveryProof(for: sentHash, sendId: lxMessage.sendId)
                 unpersistedOutboundIDs.remove(optimisticId)
                 unsavedFailedOutboundIDs.remove(optimisticId)
                 stagedRetryRecoveryHashes.removeValue(forKey: optimisticId)
@@ -1258,7 +1280,7 @@ public final class MessagingViewModel {
                     )
                     do {
                         try await persistMessage(retryMessage, replacing: localRetryHash)
-                        await reconcilePendingDeliveryProof(for: retryHash)
+                        await reconcilePendingDeliveryProof(for: retryHash, sendId: retryMessage.sendId)
                         unpersistedOutboundIDs.remove(optimisticId)
                         unsavedFailedOutboundIDs.remove(optimisticId)
                         stagedRetryRecoveryHashes.removeValue(forKey: optimisticId)
