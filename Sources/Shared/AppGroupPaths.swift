@@ -350,14 +350,17 @@ public enum AppGroupPaths {
         guard let directory = stagedFieldsDirectoryURL(containerURL: containerURL),
               let enumerator = FileManager.default.enumerator(
                 at: directory,
-                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey]
               ) else {
             return
         }
         while let url = enumerator.nextObject() as? URL {
             let name = url.lastPathComponent
-            guard !name.hasPrefix(".") else { continue }
+            // Hidden entries are staging `.tmp` files orphaned by a process
+            // death between write and move (never referenced, so the age
+            // check below reclaims them); other hidden entries (the
+            // reference-store directory) are never touched.
+            guard !name.hasPrefix(".") || name.hasSuffix(".tmp") else { continue }
             // Only delete when membership is positively known to be absent:
             // a read failure (nil) must preserve the file, not delete it.
             if referenceStore.containsChecked(name) != false { continue }
