@@ -556,7 +556,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             canonicalHash: realHash, state: .delivered, method: .opportunistic
         )
         XCTAssertTrue(applied)
-        XCTAssertNil(try await repository.getMessage(id: optimisticHash))
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
         let resolved = try await repository.getMessage(id: realHash)
         XCTAssertNotNil(resolved)
         XCTAssertEqual(resolved?.state, .delivered)
@@ -575,7 +576,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             canonicalHash: realHash, state: .failed, method: .opportunistic
         )
         XCTAssertTrue(applied)
-        XCTAssertNil(try await repository.getMessage(id: optimisticHash))
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
         let resolved = try await repository.getMessage(id: realHash)
         XCTAssertNotNil(resolved)
         XCTAssertEqual(resolved?.state, .failed)
