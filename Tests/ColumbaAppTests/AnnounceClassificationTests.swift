@@ -538,7 +538,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             identity: Identity(),
             outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reopen-send-1") }
         )
-        XCTAssertTrue(await firstViewModel!.sendMessage(text: "reopen delivery"))
+        let accepted = await firstViewModel!.sendMessage(text: "reopen delivery")
+        XCTAssertTrue(accepted)
         let optimistic = try XCTUnwrap(firstViewModel!.messages.last)
         XCTAssertEqual(optimistic.deliveryStatus, .sending)
         XCTAssertNotEqual(optimistic.id, canonicalID)
@@ -575,8 +576,11 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertEqual(viewModel.messages.count, 1)
         XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
         XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
-        XCTAssertNil(try await repository.getMessage(id: Data(hexString: optimistic.id)))
-        XCTAssertNotNil(try await repository.getMessage(id: canonicalHash))
+        let optimisticIDData = try XCTUnwrap(Data(hexString: optimistic.id))
+        let optimisticRecord = try await repository.getMessage(id: optimisticIDData)
+        XCTAssertNil(optimisticRecord)
+        let canonicalRecord = try await repository.getMessage(id: canonicalHash)
+        XCTAssertNotNil(canonicalRecord)
         XCTAssertEqual(viewModel.currentMessage(for: optimistic).id, canonicalID)
     }
 
@@ -595,7 +599,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             identity: Identity(),
             outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reopen-fail-1") }
         )
-        XCTAssertTrue(await firstViewModel!.sendMessage(text: "reopen failure"))
+        let accepted = await firstViewModel!.sendMessage(text: "reopen failure")
+        XCTAssertTrue(accepted)
         firstViewModel = nil
         let viewModel = MessagingViewModel(
             conversationHash: destination,
@@ -606,6 +611,10 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         await viewModel.loadMessages()
         XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .failed, method: .propagated, sendId: "reopen-fail-1"
+        )
+        XCTAssertTrue(applied)
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
@@ -643,6 +652,10 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         await viewModel.loadMessages()
         XCTAssertEqual(viewModel.messages.count, 2)
+        let secondApplied = try await repository.applyDeliveryProof(
+            canonicalHash: secondCanonical, state: .delivered, method: .propagated, sendId: "order-b"
+        )
+        XCTAssertTrue(secondApplied)
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
@@ -657,6 +670,10 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         }
         XCTAssertEqual(viewModel.messages.count, 2)
         XCTAssertEqual(viewModel.messages.first(where: { $0.id == firstOptimistic.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .sending)
+        let firstApplied = try await repository.applyDeliveryProof(
+            canonicalHash: firstCanonical, state: .failed, method: .propagated, sendId: "order-a"
+        )
+        XCTAssertTrue(firstApplied)
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
@@ -689,7 +706,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             identity: Identity(),
             outboundSendOperation: { _ in .queued(messageHash: canonicalID, sendId: "reopen-live-1") }
         )
-        XCTAssertTrue(await firstViewModel!.sendMessage(text: "reopen canonical"))
+        let accepted = await firstViewModel!.sendMessage(text: "reopen canonical")
+        XCTAssertTrue(accepted)
         firstViewModel = nil
         let viewModel = MessagingViewModel(
             conversationHash: destination,
@@ -741,11 +759,15 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         await viewModel.loadMessages()
         let optimisticID = try XCTUnwrap(viewModel.messages.first?.id)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "someone-else"
+        )
+        XCTAssertFalse(applied)
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
             userInfo: [
-                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
                 "deliveryMethod": "propagated", "sendId": "someone-else",
             ]
         )
@@ -768,7 +790,8 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             identity: Identity(),
             outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reload-send-1") }
         )
-        XCTAssertTrue(await firstViewModel!.sendMessage(text: "reload twice"))
+        let accepted = await firstViewModel!.sendMessage(text: "reload twice")
+        XCTAssertTrue(accepted)
         firstViewModel = nil
         let viewModel = MessagingViewModel(
             conversationHash: destination,
@@ -781,6 +804,10 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         await viewModel.loadMessages()
         XCTAssertEqual(viewModel.messages.count, 1)
         XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "reload-send-1"
+        )
+        XCTAssertTrue(applied)
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
@@ -837,9 +864,14 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         await viewModel.loadMessages()
         XCTAssertEqual(viewModel.messages.count, 50)
-        XCTAssertTrue(await viewModel.loadMoreMessages())
+        let loadedMore = await viewModel.loadMoreMessages()
+        XCTAssertTrue(loadedMore)
         XCTAssertEqual(viewModel.messages.count, 51)
         XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "paged-send-1"
+        )
+        XCTAssertTrue(applied)
         NotificationCenter.default.post(
             name: Notification.Name("ColumbaPythonDelivery"),
             object: nil,
