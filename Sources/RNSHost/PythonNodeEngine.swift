@@ -637,6 +637,11 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// nil, so replay stays held rather than dispatching under an unknown
     /// identity.
     private func refreshSourceIdentity() {
+        // Serialize with start()/stop() (both hold lifecycleLock): a lookup
+        // started under the previous identity must never overwrite the cache
+        // after a restart has saved the new identity.
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         guard currentSourceIdentityHashHex == nil else { return }
         if let info = localInfo(),
            let obj = Self.dict(from: info),
