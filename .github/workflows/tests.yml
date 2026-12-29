@@ -127,9 +127,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install SwiftLint
-        run: brew install swiftlint
-
       - name: Clone sibling packages
         run: |
           set -euo pipefail
@@ -189,9 +186,6 @@ jobs:
           path: ${{ runner.temp }}/swift-concurrency-warnings.log
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Run SwiftLint analyzer rules
-        run: make lint-swift-analyze PYTHON=python3 SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swift-concurrency-warnings.log"
 
       - name: Verify unified host capabilities
         run: |
@@ -259,6 +253,81 @@ jobs:
         with:
           files: coverage/coverage.lcov
           fail_ci_if_error: false
+
+  swift-analyze:
+    # Analyzer rules need SourceKit and a clean compiler log. Keep this
+    # independent of the hosted XCTest job so a slow or failing analyzer cannot
+    # prevent simulator tests from running.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
+      - name: Clone sibling packages
+        run: |
+          set -euo pipefail
+          git clone https://github.com/torlando-tech/LXST-swift.git ../LXST-swift
+
+      - name: Fetch Python framework + wheels
+        run: |
+          set -euo pipefail
+          support/fetch-python.sh
+          support/fetch-wheels.sh
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          echo "Available Xcodes:"; ls -d /Applications/Xcode_*.app 2>/dev/null || true
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Resolve shipping Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Columba.xcodeproj \
+            -scheme Columba
+
+      - name: Find simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          DEVICE_ID=$(xcrun simctl list devices available -j \
+            | python3 -c "import sys,json; devs=json.load(sys.stdin)['devices']; print(next(d['udid'] for rt in devs for d in devs[rt] if 'iPhone' in d['name']))")
+          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $DEVICE_ID"
+
+      - name: Capture clean iOS compiler log
+        run: |
+          set -euo pipefail
+          rm -rf DerivedData-SwiftAnalyze
+          xcodebuild build \
+            -project Columba.xcodeproj \
+            -scheme Columba \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.device_id }}" \
+            -derivedDataPath "$PWD/DerivedData-SwiftAnalyze" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+            > "$RUNNER_TEMP/swift-analyze-xcodebuild.log" 2>&1
+
+      - name: Run SwiftLint analyzer rules
+        run: make lint-swift-analyze PYTHON=python3 SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swift-analyze-xcodebuild.log" SWIFTLINT_COMPILE_COMMANDS="$RUNNER_TEMP/swift-analyze-compile-commands.json"
+
+      - name: Upload analyzer diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: swift-analyze-logs
+          path: |
+            ${{ runner.temp }}/swift-analyze-xcodebuild.log
+            ${{ runner.temp }}/swift-analyze-compile-commands.json
+          if-no-files-found: warn
+          retention-days: 14
 
   interop:
     # External-peer tests need a configured self-hosted macOS runner. Manual

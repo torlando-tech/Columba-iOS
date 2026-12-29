@@ -6,6 +6,7 @@ SHELLCHECK ?= shellcheck
 ACTIONLINT ?= actionlint
 SWIFTLINT ?= swiftlint
 SWIFTLINT_COMPILER_LOG ?=
+SWIFTLINT_COMPILE_COMMANDS ?= $(SWIFTLINT_COMPILER_LOG).compile-commands.json
 DEVICE_UDID ?=
 DEVICE_BUNDLE_ID ?= network.columba.Columba
 DEVICE_APP_GROUP ?= group.network.columba.Columba
@@ -87,8 +88,13 @@ lint-columba:
 lint-swift-analyze:
 	@test "$$(uname -s)" = Darwin || { echo "error: SwiftLint analysis requires macOS" >&2; exit 1; }
 	@test -n "$(SWIFTLINT_COMPILER_LOG)" || { echo "error: set SWIFTLINT_COMPILER_LOG to a clean xcodebuild log" >&2; exit 1; }
+	# Expand Xcode response files and select one target context per shared file;
+	# SwiftLint's log parser otherwise skips files or analyzes app files as the NE.
+	$(PYTHON) support/swiftlint_compile_commands.py \
+	  --log "$(SWIFTLINT_COMPILER_LOG)" \
+	  --output "$(SWIFTLINT_COMPILE_COMMANDS)"
 	$(SWIFTLINT) analyze --quiet --strict \
-	  --compiler-log-path "$(SWIFTLINT_COMPILER_LOG)" \
+	  --compile-commands "$(SWIFTLINT_COMPILE_COMMANDS)" \
 	  --reporter json \
 	  --baseline support/lint-baselines/swiftlint.json \
 	  Sources Tests
