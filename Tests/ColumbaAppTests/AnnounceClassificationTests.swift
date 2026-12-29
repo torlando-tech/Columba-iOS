@@ -643,8 +643,9 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         )
         XCTAssertFalse(applied)
         let pendingAfterProof = try await repository.getMessage(id: optimisticHash)
+        let resolvedAfterProof = try await repository.getMessage(id: realHash)
         XCTAssertNotNil(pendingAfterProof)
-        XCTAssertNil(try await repository.getMessage(id: realHash))
+        XCTAssertNil(resolvedAfterProof)
     }
 
     func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
