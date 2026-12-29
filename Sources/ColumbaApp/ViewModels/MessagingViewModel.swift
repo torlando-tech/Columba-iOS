@@ -39,7 +39,7 @@ public final class MessagingViewModel {
     struct PendingDeliveryProof: Equatable {
         let state: LXMessageState
         let method: RNSAPI.LXDeliveryMethod?
-        let sendId: String? = nil
+        var sendId: String? = nil
     }
 
     // MARK: - Published Properties
