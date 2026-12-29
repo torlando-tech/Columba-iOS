@@ -521,7 +521,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 "method": method,
                 "replay": replay,
                 "failure_fallback_method": failureFallbackMethod ?? "",
-                "source_identity_hash_hex": sourceIdentityHashHex ?? "",
+                "expected_source_identity_hash_hex": sourceIdentityHashHex ?? "",
             ]))
         } else {
             res = Self.dict(from: call("send_opportunistic", kwargs: [
@@ -531,7 +531,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 "fields_hex": fieldsHex,
                 "replay": replay,
                 "failure_fallback_method": failureFallbackMethod ?? "",
-                "source_identity_hash_hex": sourceIdentityHashHex ?? "",
+                "expected_source_identity_hash_hex": sourceIdentityHashHex ?? "",
             ]))
         }
         // Python validates the expected source identity inside its send lock,
@@ -748,7 +748,7 @@ final class PythonNodeEngine: @unchecked Sendable {
                 // send lock at dispatch time: the Swift gate above can race
                 // a stop/restart, but Python's check is atomic with the
                 // local-destination selection.
-                args["source_identity_hash_hex"] = source ?? ""
+                args["expected_source_identity_hash_hex"] = source ?? ""
                 guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
                 if result["unreadable"] as? Bool == true { return .unreadable }
                 guard result["ok"] as? Bool == true else { return .retry }
