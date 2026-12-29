@@ -215,10 +215,12 @@ public final class MessagingViewModel {
                     }
                     // The pending alias may be keyed by the fallback hash for
                     // empty-hash sends; drop any entry pointing at this bubble.
-                    for key in self.pendingOutboundAliases.filter({ $0.value == visibleID }).keys {
-                        self.pendingOutboundAliases.removeValue(forKey: key)
-                    }
-                    self.canonicalizedOutboundAliases[visibleID] = hashHex
+                    Self.recordCanonicalAlias(
+                        canonicalID: hashHex,
+                        optimisticID: visibleID,
+                        pendingAliases: &self.pendingOutboundAliases,
+                        canonicalizedAliases: &self.canonicalizedOutboundAliases
+                    )
                     if let sendId { self.pendingOutboundSendIds.removeValue(forKey: sendId) }
                     self.pendingDeliveryProofs.removeValue(forKey: hashHex)
                     await self.invalidatePaginationAndRefresh()
@@ -500,9 +502,13 @@ public final class MessagingViewModel {
             // reload does not leave the pending alias pointing at a bubble
             // that the reload replaces. Fallback-hash aliases (key == value)
             // stay pending until the real hash is known.
-            if let optimisticID = pendingOutboundAliases.removeValue(forKey: hashHex),
-               optimisticID != hashHex {
-                canonicalizedOutboundAliases[optimisticID] = hashHex
+            if let optimisticID = pendingOutboundAliases[hashHex], optimisticID != hashHex {
+                Self.recordCanonicalAlias(
+                    canonicalID: hashHex,
+                    optimisticID: optimisticID,
+                    pendingAliases: &pendingOutboundAliases,
+                    canonicalizedAliases: &canonicalizedOutboundAliases
+                )
             }
             return
         }
@@ -602,6 +608,18 @@ public final class MessagingViewModel {
         aliases: [String: String]
     ) -> String {
         aliases[realID] ?? realID
+    }
+
+    static func recordCanonicalAlias(
+        canonicalID: String,
+        optimisticID: String,
+        pendingAliases: inout [String: String],
+        canonicalizedAliases: inout [String: String]
+    ) {
+        for key in pendingAliases.filter({ $0.value == optimisticID }).keys {
+            pendingAliases.removeValue(forKey: key)
+        }
+        canonicalizedAliases[optimisticID] = canonicalID
     }
 
     @MainActor
