@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from support import lint
+from support import lint, swiftlint_analyzer_report, swiftlint_compile_commands
 
 
 class LintBaselineTests(unittest.TestCase):
@@ -18,6 +19,39 @@ class LintBaselineTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary_directory.cleanup()
+
+    def test_analyzer_includes_hosted_tests_and_prefers_app_for_shared_source(self):
+        app = self.root / "Sources/Shared/Shared.swift"
+        test = self.root / "Tests/ColumbaAppTests/Example.swift"
+        for source in (app, test):
+            source.parent.mkdir(parents=True)
+            source.touch()
+        (self.root / "tests.rsp").write_text(str(test), encoding="utf-8")
+        log = self.root / "build.log"
+        prefix = "builtin-Swift-Compilation -- swiftc -module-name "
+        log.write_text(
+            f"{prefix}ColumbaNetworkExtension {app}\n"
+            f"{prefix}ColumbaApp {app}\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "missing hosted test sources"):
+            swiftlint_compile_commands.convert(log, self.root.resolve())
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(f"{prefix}ColumbaAppTests @tests.rsp\n")
+        entries, _ = swiftlint_compile_commands.convert(log, self.root.resolve())
+        self.assertEqual(
+            {entry["file"]: entry["arguments"][1] for entry in entries},
+            {str(app.resolve()): "ColumbaApp", str(test.resolve()): "ColumbaAppTests"},
+        )
+
+    def test_only_known_analyzer_findings_are_advisory(self):
+        report = self.root / "report.json"
+        report.write_text(json.dumps([{"rule_id": "unused_import"}]), encoding="utf-8")
+        self.assertIn("1 `unused_import`", swiftlint_analyzer_report.summarize(report))
+        for invalid in ("", "[]", "compiler failed", '[{"rule_id":"force_cast"}]'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                report.write_text(invalid, encoding="utf-8")
+                swiftlint_analyzer_report.summarize(report)
 
     def fingerprint(self, line, column=1, logical_python=False):
         finding = {

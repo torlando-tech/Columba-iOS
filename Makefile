@@ -45,7 +45,7 @@ help:
 	  'make swift-concurrency     Build and check Swift concurrency warnings' \
 	  'make swift-concurrency-check  Check an existing warning log' \
 	  'make swift-concurrency-capture  Rebaseline from a fresh build log' \
-	  'make lint-swift-analyze  Analyze Swift with a clean xcodebuild log' \
+	  'make lint-swift-analyze  Analyze Swift with a clean xcodebuild build-for-testing log' \
 	  'make test-python    Run static, reference, and pytest Python lanes' \
 	  'make test-swift     Run SwiftPM tests (macOS)' \
 	  'make test-memory    Run startup-memory, SQLite, and scaling Python tests' \

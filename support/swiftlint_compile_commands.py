@@ -128,6 +128,11 @@ def convert(log_path: Path, root: Path) -> tuple[list[dict[str, object]], int]:
 
     if not entries:
         raise ValueError(f"no repository Swift sources found in {log_path}")
+    if not any(
+        Path(entry["file"]).is_relative_to(root / "Tests" / "ColumbaAppTests")
+        for entry in entries
+    ):
+        raise ValueError("missing hosted test sources, capture a clean xcodebuild build-for-testing log")
     return entries, len(ordered_modules)
 
 
@@ -145,7 +150,7 @@ def main() -> int:
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print(f"wrote {len(entries)} SwiftLint compilation entries from {module_count} modules")
+    print(f"wrote {len(entries)} SwiftLint compilation entries from {module_count} modules", file=sys.stderr)
     return 0
 
 

@@ -301,11 +301,11 @@ jobs:
           echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
           echo "Using simulator: $DEVICE_ID"
 
-      - name: Capture clean iOS compiler log
+      - name: Capture clean app and hosted test compiler log
         run: |
           set -euo pipefail
           rm -rf DerivedData-SwiftAnalyze
-          xcodebuild build \
+          xcodebuild build-for-testing \
             -project Columba.xcodeproj \
             -scheme Columba \
             -configuration Debug \
@@ -315,8 +315,18 @@ jobs:
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
             > "$RUNNER_TEMP/swift-analyze-xcodebuild.log" 2>&1
 
-      - name: Run SwiftLint analyzer rules
-        run: make lint-swift-analyze PYTHON=python3 SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swift-analyze-xcodebuild.log" SWIFTLINT_COMPILE_COMMANDS="$RUNNER_TEMP/swift-analyze-compile-commands.json"
+      # SourceKit still reports cross-target false positives. Only validated
+      # unused-symbol findings are advisory. Build and tool errors still fail.
+      - name: Run SwiftLint analyzer rules (advisory)
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/swift-analyze-findings.json"
+          if ! make -s lint-swift-analyze PYTHON=python3 \
+            SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swift-analyze-xcodebuild.log" \
+            SWIFTLINT_COMPILE_COMMANDS="$RUNNER_TEMP/swift-analyze-compile-commands.json" > "$report"; then
+            python3 support/swiftlint_analyzer_report.py "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::SwiftLint analyzer findings are advisory. See the job summary and swift-analyze-logs artifact."
+          fi
 
       - name: Upload analyzer diagnostics
         if: always()
@@ -326,6 +336,7 @@ jobs:
           path: |
             ${{ runner.temp }}/swift-analyze-xcodebuild.log
             ${{ runner.temp }}/swift-analyze-compile-commands.json
+            ${{ runner.temp }}/swift-analyze-findings.json
           if-no-files-found: warn
           retention-days: 14
 
