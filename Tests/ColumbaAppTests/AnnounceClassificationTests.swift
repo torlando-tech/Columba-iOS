@@ -363,17 +363,9 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             .appendingPathComponent("columba-truthful-propagation-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        try? fm.removeItem(atPath: url.path + "-wal")
-        try? fm.removeItem(atPath: url.path + "-shm")
-    }
-
     func testQueuedSendRemainsPendingUntilLifecycleCallback() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let viewModel = MessagingViewModel(
@@ -399,8 +391,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testCanonicalLiveSendUpdatesOpenChatAfterReloadOnDelivery() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
@@ -438,8 +429,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testEmptyHashAdmissionResolvesOptimisticBubbleBySendId() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let viewModel = MessagingViewModel(
@@ -475,8 +465,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testBufferedProofRetriesViaApplyDeliveryProofWithSendId() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let viewModel = MessagingViewModel(
@@ -526,8 +515,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testReopenedConversationResolvesPendingSendIdOnDelivery() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
@@ -587,8 +575,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testReopenedConversationResolvesPendingSendIdOnFailure() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
@@ -634,8 +621,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testReopenedPendingProofsResolveOutOfOrder() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let conversation = Data(repeating: 0x72, count: 16)
         let firstOptimistic = Data(repeating: 0x91, count: 32)
         let secondOptimistic = Data(repeating: 0x92, count: 32)
@@ -694,8 +680,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testReopenedCanonicalLiveSendUpdatesByHash() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
@@ -737,8 +722,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testLegacyOptimisticRowWithoutSendIdGetsNoGuessedAlias() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let conversation = Data(repeating: 0x72, count: 16)
         let optimisticHash = Data(repeating: 0x95, count: 32)
         let canonicalHash = Data(repeating: 0x96, count: 32)
@@ -779,8 +763,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testRepeatedReloadsKeepSinglePendingBubble() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         var firstViewModel: MessagingViewModel? = MessagingViewModel(
@@ -827,8 +810,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     @MainActor
     func testPendingProofResolvesBubbleLoadedByPagination() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let conversation = Data(repeating: 0x72, count: 16)
         let optimisticHash = Data(repeating: 0x97, count: 32)
         let canonicalHash = Data(repeating: 0x98, count: 32)
@@ -991,8 +973,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testPersistedSnapshotReportsReducedStateAndMethod() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let hash = Data(repeating: 0x71, count: 32)
         let message = LXMessage(
             destinationHash: Data(repeating: 0x72, count: 16),
@@ -1037,8 +1018,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testEmptyHashAdmissionDeliveryProofResolvesOptimisticRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let optimisticHash = Data(repeating: 0x81, count: 32)
         let realHash = Data(repeating: 0x82, count: 32)
         try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-1")
@@ -1057,8 +1037,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testEmptyHashAdmissionFailureProofResolvesOptimisticRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let optimisticHash = Data(repeating: 0x83, count: 32)
         let realHash = Data(repeating: 0x84, count: 32)
         try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-2")
@@ -1076,8 +1055,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testDeliveryProofMatchesOptimisticRowBySendIdNotAge() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let firstOptimisticHash = Data(repeating: 0x87, count: 32)
         let secondOptimisticHash = Data(repeating: 0x88, count: 32)
         let realHash = Data(repeating: 0x89, count: 32)
@@ -1099,8 +1077,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testDeliveryProofWithoutSendIdDoesNotGuessAmongPendingRows() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let firstOptimisticHash = Data(repeating: 0x8a, count: 32)
         let secondOptimisticHash = Data(repeating: 0x8b, count: 32)
         let realHash = Data(repeating: 0x8c, count: 32)
@@ -1121,8 +1098,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testDeliveryProofWithoutSendIdDoesNotRekeySinglePendingRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let optimisticHash = Data(repeating: 0x8d, count: 32)
         let realHash = Data(repeating: 0x8e, count: 32)
         try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-only")
@@ -1141,8 +1117,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testRetriedMessageKeepsNewSendIdAndResolvesOnDeliveryProof() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x72, count: 16)
         let failedHash = Data(repeating: 0x91, count: 32)
         let optimisticHash = Data(repeating: 0x92, count: 32)
@@ -1201,15 +1176,15 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
     }
     func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
         let optimisticHash = Data(repeating: 0x85, count: 32)
         let realHash = Data(repeating: 0x86, count: 32)
         do {
             let repository = try MessageRepository(grdbPath: databaseURL.path)
             try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-3")
+            try await repository.closeForTesting()
         }
         // Simulate process death: a fresh repository over the same store.
-        let reloaded = try MessageRepository(grdbPath: databaseURL.path)
+        let reloaded = try temporaryMessageRepository(at: databaseURL)
         let pending = try await reloaded.getMessage(id: optimisticHash)
         XCTAssertNotNil(pending)
         XCTAssertEqual(pending?.state, .sending)
@@ -1324,17 +1299,10 @@ final class MessageDetailAliasTests: XCTestCase {
             .appendingPathComponent("columba-detail-alias-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(atPath: url.path + "-shm")
-        try? FileManager.default.removeItem(atPath: url.path + "-wal")
-    }
-
     @MainActor
     func testPublicSendBuffersProofBeforeAliasAndRefreshesOpenDetail() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
@@ -1400,12 +1368,6 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
             .appendingPathComponent("columba-atomic-retry-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(atPath: url.path + "-shm")
-        try? FileManager.default.removeItem(atPath: url.path + "-wal")
-    }
-
     private func rawMessageSnapshot(_ queue: DatabaseQueue, id: Data) throws -> [String: String] {
         try queue.read { db in
             let row = try XCTUnwrap(
@@ -1420,8 +1382,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testInboundPropagatedMethodPersistsForMessageDetails() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let source = Data(repeating: 0x31, count: 16)
         let messageHash = Data(repeating: 0x32, count: 32)
         let message = RNSAPI.LXMessage(
@@ -1446,8 +1407,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testUnknownInboundMethodDoesNotRenderAsOpportunistic() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let source = Data(repeating: 0x33, count: 16)
         let messageHash = Data(repeating: 0x34, count: 32)
         let message = RNSAPI.LXMessage(
@@ -1472,9 +1432,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testUnknownInboundMethodDoesNotUseCorrectiveUpdate() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let inspectionQueue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try inspectionQueue.close() }
         try await inspectionQueue.write { db in
             try db.execute(sql: """
                 CREATE TRIGGER reject_unknown_method_correction
@@ -1510,9 +1470,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testUnknownInboundInsertFailureRollsBackConversation() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let inspectionQueue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try inspectionQueue.close() }
         try await inspectionQueue.write { db in
             try db.execute(sql: """
                 CREATE TRIGGER reject_unknown_method_insert
@@ -1552,8 +1512,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testPaperInboundMethodPersistsForMessageDetails() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let source = Data(repeating: 0x35, count: 16)
         let messageHash = Data(repeating: 0x36, count: 32)
         let message = RNSAPI.LXMessage(
@@ -1578,8 +1537,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testAnnouncedNameAtomicallyReplacesGeneratedFallback() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data([0x05, 0xc5, 0x7e, 0x42] + Array(repeating: 0xaa, count: 12))
 
         try await repository.ensureConversation(destination, displayName: "Peer 05c57e42")
@@ -1596,8 +1554,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testCachedAnnouncedNameAtomicallyFillsNewContactConversation() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data([0x42, 0x42, 0x42, 0x42] + Array(repeating: 0xbb, count: 12))
 
         try await repository.ensureConversation(destination, displayName: nil)
@@ -1616,8 +1573,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testAnnouncedNameCompareAndSetPreservesCurrentCustomName() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data([0x05, 0xc5, 0x7e, 0x42] + Array(repeating: 0xaa, count: 12))
 
         try await repository.ensureConversation(destination, displayName: "Peer 05c57e42")
@@ -1635,9 +1591,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testRetryReplacementRekeysExactlyOneDurableRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let queue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try queue.close() }
         let destination = Data(repeating: 0x11, count: 16)
         let oldHash = Data(repeating: 0x22, count: 32)
         let canonicalHash = Data(repeating: 0x33, count: 32)
@@ -1694,8 +1650,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testMissingRetrySourceDoesNotCreateCanonicalRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let canonicalHash = Data(repeating: 0x44, count: 32)
         let message = RNSAPI.LXMessage(
             destinationHash: Data(repeating: 0x55, count: 16),
@@ -1719,9 +1674,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testReplacementRollsBackAfterPostUpdateFailure() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let queue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try queue.close() }
         let destination = Data(repeating: 0x81, count: 16)
         let oldHash = Data(repeating: 0x82, count: 32)
         let canonicalHash = Data(repeating: 0x83, count: 32)
@@ -1774,8 +1729,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testInterruptedRetryIsRecoveredAsUserVisibleFailure() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x61, count: 16)
         let retryHash = Data(repeating: 0x62, count: 32)
         let retry = RNSAPI.LXMessage(
@@ -1812,8 +1766,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testRecoveredCanonicalRetryKeepsStorageIdentityForRetryAndDelete() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x73, count: 16)
         let storageHash = Data(repeating: 0x74, count: 32)
         let canonicalHash = Data(repeating: 0x75, count: 32)
@@ -1853,8 +1806,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testDeliveryProofRekeysCanonicalUncertainRetryWithoutOpenViewModel() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x76, count: 16)
         let storageHash = Data(repeating: 0x77, count: 32)
         let canonicalHash = Data(repeating: 0x78, count: 32)
@@ -1903,8 +1855,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testDeliveryProofRemovesCanonicalCollisionAliasAndWarning() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x7c, count: 16)
         let storageHash = Data(repeating: 0x7d, count: 32)
         let canonicalHash = Data(repeating: 0x7e, count: 32)
@@ -1946,8 +1897,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testReloadedOptimisticFailureIsNotTargetSafeAndCanBeStaged() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x79, count: 16)
         let oldHash = Data(repeating: 0x7a, count: 32)
         let optimisticHash = Data(repeating: 0x7b, count: 32)
@@ -1978,8 +1928,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testNonAppSendingRowIsNotRecovered() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x71, count: 16)
         let retryHash = Data(repeating: 0x72, count: 32)
         let retry = RNSAPI.LXMessage(

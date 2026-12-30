@@ -5,7 +5,6 @@ import XCTest
 final class CallHistoryRepositoryTests: XCTestCase {
 
     private var repo: CallHistoryRepository!
-    private var dbURL: URL!
     private var idHex: String = ""
 
     override func setUpWithError() throws {
@@ -13,16 +12,15 @@ final class CallHistoryRepositoryTests: XCTestCase {
         // test). An in-memory `DatabasePool` is NOT shared across its
         // connections in GRDB 6 — `useSingletonConnections` was removed — so
         // tests use a real file, which shares correctly.
-        dbURL = URL(fileURLWithPath: NSTemporaryDirectory())
+        let dbURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("callhist-\(UUID().uuidString).db")
-        repo = try CallHistoryRepository(grdbPath: dbURL.path)
+        let repository = try CallHistoryRepository(grdbPath: dbURL.path)
+        repo = repository
+        addTeardownBlock {
+            try await repository.closeForTesting()
+            try Self.removeSQLiteFixture(at: dbURL)
+        }
         idHex = String(repeating: "a", count: 32)
-    }
-
-    override func tearDownWithError() throws {
-        // The actor is deallocated here; GRDB closes its pool on deinit, so no
-        // explicit close() is needed (XCTest has no async tearDown to await one).
-        try? FileManager.default.removeItem(at: dbURL)
     }
 
     func testInsertThenFetchRoundTrip() async throws {

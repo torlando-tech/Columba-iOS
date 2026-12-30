@@ -63,6 +63,11 @@ public actor CallHistoryRepository {
 
     public func close() { try? pool.close() }
 
+    /// A failed close must prevent fixture teardown from deleting a live database.
+    func closeForTesting() throws {
+        try pool.close()
+    }
+
     // MARK: writes (idempotent, milestone-only)
 
     /// Insert a new attempt. `INSERT OR IGNORE` makes a duplicate callback for the

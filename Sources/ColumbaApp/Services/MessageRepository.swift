@@ -115,6 +115,12 @@ public actor MessageRepository {
     private let replacementPool: DatabasePool
 
 
+    /// Hosted tests must close both pools before unlinking a temporary database.
+    func closeForTesting() async throws {
+        try replacementPool.close()
+        try await store.closeForTesting()
+    }
+
     // MARK: - Initialization
 
     /// Open the repository over the GRDB store at `grdbPath`.

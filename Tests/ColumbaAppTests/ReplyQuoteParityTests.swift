@@ -32,20 +32,12 @@ final class ReplyQuoteParityTests: XCTestCase {
             .appendingPathComponent("columba-reply-quote-parity-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        try? fm.removeItem(atPath: url.path + "-wal")
-        try? fm.removeItem(atPath: url.path + "-shm")
-    }
-
     /// A reply to a message longer than the 80-char preview cap must put the
     /// FULL original content on the wire (field 0x31), byte-for-byte, not a
     /// truncated prefix.
     func testReplyQuoteShipsFullContentOnTheWire() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
 
         // The original message the reply is quoting: 200 chars, well past the
@@ -136,8 +128,7 @@ final class ReplyQuoteParityTests: XCTestCase {
     /// exactly the original content (no cap to observe at this length).
     func testReplyQuoteForShortMessageIsUnchanged() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
 
         let originalContent = "short quoted line"

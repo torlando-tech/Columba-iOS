@@ -38,6 +38,10 @@ public actor MessageStore {
 
     private let dbPool: DatabasePool
 
+    func closeForTesting() throws {
+        try dbPool.close()
+    }
+
     // MARK: - Initialization
 
     /// Create or open the message store.

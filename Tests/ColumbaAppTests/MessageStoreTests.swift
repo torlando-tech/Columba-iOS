@@ -26,6 +26,29 @@ import UIKit
 #endif
 @testable import ColumbaApp
 
+extension XCTestCase {
+    /// SQLite readers can outlive the test method through notification tasks.
+    /// Close the pools explicitly, even when the test throws, before unlinking.
+    func temporaryMessageRepository(at url: URL) throws -> MessageRepository {
+        let repository = try MessageRepository(grdbPath: url.path)
+        addTeardownBlock {
+            try await repository.closeForTesting()
+            try Self.removeSQLiteFixture(at: url)
+        }
+        return repository
+    }
+
+    static func removeSQLiteFixture(at url: URL) throws {
+        for suffix in ["", "-wal", "-shm"] {
+            do {
+                try FileManager.default.removeItem(atPath: url.path + suffix)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                // Closing the final connection normally removes WAL and SHM.
+            }
+        }
+    }
+}
+
 final class MessageStoreTests: XCTestCase {
     private func temporaryDatabaseURL() -> URL {
         let dir = FileManager.default.temporaryDirectory
