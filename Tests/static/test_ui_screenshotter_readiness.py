@@ -1,8 +1,28 @@
 from pathlib import Path
+import subprocess
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
 
 
 class UIScreenshotterReadinessContractTests(unittest.TestCase):
@@ -69,7 +89,16 @@ class UIScreenshotterReadinessContractTests(unittest.TestCase):
 
     def test_pull_request_ci_installs_runs_and_uploads_screenshotter_output(self):
         workflow = (ROOT / ".github/workflows/tests.yml").read_text()
-        self.assertIn("Tests.static.test_ui_screenshotter_readiness", workflow)
+        self.assertIn("Tests.static.test_ui_screenshotter_readiness", static_unittest_modules())
+        self.assertIn(
+            'module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"',
+            workflow,
+        )
+        self.assertIn('python3 -B -m unittest -v "${modules[@]}"', workflow)
+        self.assertIn(
+            "$(python3 support/python_test_discovery.py modules --lane static --runner unittest)",
+            workflow,
+        )
         self.assertIn("Install Maestro", workflow)
         self.assertIn("Run screenshot flows", workflow)
         self.assertIn("mobile-dev-inc/Maestro/releases/download/cli-", workflow)
@@ -96,7 +125,7 @@ class UIScreenshotterReadinessContractTests(unittest.TestCase):
         app = (ROOT / "Sources/ColumbaApp/App/ColumbaApp.swift").read_text()
         self.assertIn('arguments.contains("ui-screenshotter")', app)
         self.assertIn("!isScreenshotterLaunch", app)
-        self.assertIn("creating disposable screenshotter identity", app)
+        self.assertIn("creating disposable automation identity", app)
 
     def test_simulator_screenshot_launch_selects_foreground_before_host_activation(self):
         app = (ROOT / "Sources/ColumbaApp/App/ColumbaApp.swift").read_text()

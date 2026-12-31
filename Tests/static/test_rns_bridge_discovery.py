@@ -1,18 +1,15 @@
 """Unit test for `discovery_json()` in app/rns_bridge.py (issue #193, T-B).
 
-Runs WITHOUT a live RNS: `sys.modules['RNS']` and `sys.modules['LXMF']` are
-patched with lightweight stubs BEFORE `app.rns_bridge` is imported (the module
-does a top-level `import RNS` / `import LXMF`, which the stubs satisfy), then
-the real `discovery_json()` from the imported module is exercised end-to-end
-(JSON shape, bytes→hex coercion, enabled flag, autoconnected endpoints, and
-the not-started empty shape).
+Runs WITHOUT a live RNS: lightweight RNS/LXMF stubs are bound directly to the
+imported bridge, then the real `discovery_json()` from the imported module is exercised
+end-to-end (JSON shape, bytes→hex coercion, enabled flag, autoconnected
+endpoints, and the not-started empty shape).
 
 Run from the worktree root:
-    python3 -m pytest tests/test_rns_bridge_discovery.py -q
-    python3 tests/test_rns_bridge_discovery.py
+    python3 -m unittest -v Tests.static.test_rns_bridge_discovery
+    python3 Tests/static/test_rns_bridge_discovery.py
 """
 
-import ast
 import json
 import sys
 import types
@@ -20,9 +17,9 @@ import unittest
 from pathlib import Path
 
 # Make the worktree root importable regardless of how this file is launched
-# (pytest inserts CWD when run as `python -m pytest`; running the file
-# directly would only put tests/ on sys.path).
-ROOT = Path(__file__).resolve().parents[1]
+# (module runs insert CWD; running the file directly would only put
+# Tests/static on sys.path).
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -53,7 +50,7 @@ def _make_plain_iface(endpoint: str):
     return _Iface()
 
 
-def _install_stubs() -> None:
+def _install_stubs() -> tuple[types.ModuleType, types.ModuleType]:
     # Fixed discovery result from the "on-disk announce store" read path.
     # transport_id / network_id arrive as msgpack BYTES — the bridge must
     # hex-encode them.
@@ -106,16 +103,32 @@ def _install_stubs() -> None:
 
     lxmf_stub = types.ModuleType("LXMF")
 
-    sys.modules["RNS"] = rns_stub
-    sys.modules["LXMF"] = lxmf_stub
+    return rns_stub, lxmf_stub
 
 
-_install_stubs()
+RNS_STUB, LXMF_STUB = _install_stubs()
 
-import app.rns_bridge  # noqa: E402  (must follow _install_stubs())
-
-
-BRIDGE_PATH = ROOT / "app" / "rns_bridge.py"
+# The legacy bridge imports RNS/LXMF at module import time. Patch only those
+# two entries, leaving the imported bridge cached for the other test methods.
+_missing = object()
+_saved_rns = sys.modules.get("RNS", _missing)
+_saved_lxmf = sys.modules.get("LXMF", _missing)
+sys.modules["RNS"] = RNS_STUB
+sys.modules["LXMF"] = LXMF_STUB
+try:
+    import app.rns_bridge  # noqa: E402
+finally:
+    if _saved_rns is _missing:
+        sys.modules.pop("RNS", None)
+    else:
+        sys.modules["RNS"] = _saved_rns
+    if _saved_lxmf is _missing:
+        sys.modules.pop("LXMF", None)
+    else:
+        sys.modules["LXMF"] = _saved_lxmf
+# Bind the test runtime doubles explicitly after the guarded import.
+app.rns_bridge.RNS = RNS_STUB
+app.rns_bridge.LXMF = LXMF_STUB
 
 
 class DiscoveryJsonTest(unittest.TestCase):
@@ -129,11 +142,8 @@ class DiscoveryJsonTest(unittest.TestCase):
         else:
             app.rns_bridge._state["started"] = self._started
 
-    def test_ast_contract(self):
-        """ast.parse contract: discovery_json exists and the module parses."""
-        tree = ast.parse(BRIDGE_PATH.read_text(encoding="utf-8"))
-        names = [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
-        self.assertIn("discovery_json", names)
+    def test_discovery_json_is_importable_business_logic(self):
+        self.assertTrue(callable(app.rns_bridge.discovery_json))
 
     def test_discovery_json_shape_and_coercion(self):
         raw = app.rns_bridge.discovery_json()
@@ -177,7 +187,7 @@ class DiscoveryJsonTest(unittest.TestCase):
         app.rns_bridge._state["started"] = True
         try:
             import app.rns_bridge as bridge
-            rns_stub = sys.modules["RNS"]
+            rns_stub = RNS_STUB
 
             # Discover_interfaces on, and NO autoconnect accessor at all —
             # if the bridge tried to read the autoconnect count, this would
@@ -199,7 +209,7 @@ class DiscoveryJsonTest(unittest.TestCase):
                           "is on, regardless of the auto-connect count")
         finally:
             # Restore the flag so other tests in the module are unaffected.
-            sys.modules["RNS"].Reticulum._Reticulum__discover_interfaces = True
+            RNS_STUB.Reticulum._Reticulum__discover_interfaces = True
             if self._started is None:
                 app.rns_bridge._state.pop("started", None)
             else:
@@ -224,10 +234,10 @@ class StatusAutoconnectTest(unittest.TestCase):
     def setUp(self):
         self._started = app.rns_bridge._state.get("started")
         app.rns_bridge._state["started"] = True
-        self._saved = sys.modules["RNS"].Transport.interfaces
+        self._saved = RNS_STUB.Transport.interfaces
 
     def tearDown(self):
-        sys.modules["RNS"].Transport.interfaces = self._saved
+        RNS_STUB.Transport.interfaces = self._saved
         if self._started is None:
             app.rns_bridge._state.pop("started", None)
         else:
@@ -249,7 +259,7 @@ class StatusAutoconnectTest(unittest.TestCase):
         return _Iface()
 
     def test_status_reports_is_autoconnect_per_interface(self):
-        sys.modules["RNS"].Transport.interfaces = [
+        RNS_STUB.Transport.interfaces = [
             self._iface("Home", "TCPInterface[Home/10.0.4.63:4242]", autoconnect=False),
             self._iface(
                 "Synth Hub",

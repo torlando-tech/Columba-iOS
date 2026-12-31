@@ -38,6 +38,10 @@ public actor MessageStore {
 
     private let dbPool: DatabasePool
 
+    func closeForTesting() throws {
+        try dbPool.close()
+    }
+
     // MARK: - Initialization
 
     /// Create or open the message store.
@@ -193,6 +197,15 @@ public actor MessageStore {
         migrator.registerMigration("v7_add_sent_interface") { db in
             try db.alter(table: "messages") { t in
                 t.add(column: "sent_interface", .text)
+            }
+        }
+
+        // v8: Add send_id column to messages (durable sendId linkage for
+        // optimistic empty-hash outbound rows). Nullable; the Python inbound
+        // writer never touches it.
+        migrator.registerMigration("v8_add_send_id") { db in
+            try db.alter(table: "messages") { t in
+                t.add(column: "send_id", .text)
             }
         }
 

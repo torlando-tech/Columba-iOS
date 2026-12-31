@@ -283,7 +283,7 @@ public final class CallManager {
         // Prepare the CallKit UUID as soon as an inbound link establishes
         // (pre-identify), mirroring the old handleIncomingLink → prepare timing.
         await networkTransport.setIncomingCallStartedHandler { [weak self] in
-            await MainActor.run { self?.prepareForIncomingCall() }
+            await MainActor.run { [weak self] in self?.prepareForIncomingCall() }
         }
 
         // Wire diagnostic logging
@@ -291,7 +291,7 @@ public final class CallManager {
 
         // Set decoded audio callback so remote audio frames reach AudioManager
         await phone.setDecodedAudioCallback { [weak self] samples, rate, channels in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 if self.playReceivedCount == 0 {
                     DiagLog.log("[AUDIO_RX] First decoded frame: \(samples.count) samples, rate=\(rate), ch=\(channels), audioManager=\(self.audioManager != nil)")
@@ -304,7 +304,7 @@ public final class CallManager {
         // PREFERRED_PROFILE arrives before ESTABLISHED, so activeProfile is correct
         // by the time establishedCallback fires and startAudio() is called.
         await phone.setProfileNegotiatedCallback { [weak self] profile in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 self?.activeProfile = profile
                 self?.logger.error("[CALL] Profile negotiated: \(profile.displayName, privacy: .public)")
             }
@@ -316,7 +316,7 @@ public final class CallManager {
         // (via the incoming-call-started hook wired above).
 
         await phone.setRingingCallback { [weak self] remoteHash in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 self?.handleCallerIdentified(remoteHash)
                 // Outgoing-only: our own call started ringing on the far end.
                 // (For incoming, handleCallerIdentified above begins the attempt;
@@ -331,7 +331,7 @@ public final class CallManager {
         }
 
         await phone.setEstablishedCallback { [weak self] remoteHash in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 DiagLog.log("[CALL] establishedCallback fired, isIncoming=\(self.isIncoming), profile=\(self.activeProfile.displayName)")
                 self.callState = .established
@@ -367,7 +367,7 @@ public final class CallManager {
         }
 
         await phone.setEndedCallback { [weak self] _, reason in
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.stopDurationTimer()
                 #if os(iOS)

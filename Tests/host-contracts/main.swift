@@ -1,5 +1,12 @@
 import Foundation
 
+// AppGroupConstants.swift supplies the authoritative appGroupIdentifier.
+#if os(Linux)
+extension FileManager {
+    func containerURL(forSecurityApplicationGroupIdentifier: String) -> URL? { nil }
+}
+#endif
+
 // Runs the production Foundation-only host seam on Darwin and Linux.
 func require(_ condition: @autoclosure () -> Bool, _ message: String) {
     precondition(condition(), message)
@@ -36,17 +43,40 @@ require(!FileManager.default.fileExists(atPath: destination.appendingPathCompone
 
 let request = ProxyRequest.lxmfSend(destHashHex: "peer", content: "body", method: "direct", fieldsData: Data([1, 2]), sendId: "stable", failureFallbackMethod: "propagated")
 let decoded = try ProxyIPC.decodeRequest(ProxyIPC.encodeRequest(request))
-guard case .lxmfSend(let hash, let body, let method, let fields, let id, let fallback) = decoded else {
+guard case .lxmfSend(let hash, let body, let method, let fields, let id, let fallback, let sourceIdentity) = decoded else {
     fatalError("send command failed to round-trip")
 }
 require(hash == "peer" && body == "body" && method == "direct", "command must preserve send intent")
-require(fields == Data([1, 2]) && id == "stable" && fallback == "propagated", "command must retain fields, dedup, and fallback")
+require(fields == Data([1, 2]) && id == "stable" && fallback == "propagated" && sourceIdentity == nil, "command must retain fields, dedup, and fallback")
 let entry = OutboxEntry(destHashHex: hash, content: body, method: method, fieldsData: fields, messageHashHex: nil, sendId: id, createdAt: 1, failureFallbackMethod: fallback)
 let restored = try JSONDecoder().decode(OutboxEntry.self, from: JSONEncoder().encode(entry))
 require(restored == entry, "durable recovery must preserve the complete command")
 let legacy = Data("{\"destHashHex\":\"peer\",\"content\":\"old\",\"method\":\"direct\",\"createdAt\":1}".utf8)
 let oldEntry = try JSONDecoder().decode(OutboxEntry.self, from: legacy)
 require(oldEntry.failureFallbackMethod == nil && oldEntry.sendId == nil, "old outbox records must remain readable")
+
+let stagedFile = try StagedFileReference(fileName: "fields.bin", offset: 3, length: 5)
+let stagedRequest = ProxyRequest.lxmfSendStaged(
+    destHashHex: "peer", content: "body", method: "direct", stagedFile: stagedFile,
+    sendId: "stable-staged", failureFallbackMethod: "propagated"
+)
+let stagedDecoded = try ProxyIPC.decodeRequest(ProxyIPC.encodeRequest(stagedRequest))
+guard case .lxmfSendStaged(let hash, let body, let method, let reference, let id, let fallback, _) = stagedDecoded else {
+    fatalError("staged send command failed to round-trip")
+}
+require(hash == "peer" && body == "body" && method == "direct", "staged command must preserve send intent")
+require(reference == stagedFile && id == "stable-staged" && fallback == "propagated", "staged command must retain its descriptor")
+let stagedURL = AppGroupPaths.stagedFileURL(stagedFile, containerURL: root)
+require(stagedURL?.deletingLastPathComponent().lastPathComponent == "staged-fields", "staged reference must resolve inside App Group storage")
+require(AppGroupPaths.stagedFileURL(stagedFile, containerURL: nil) == nil, "staged resolution must not fall back to temporary storage")
+do {
+    _ = try StagedFileReference(fileName: "../escape", length: 1)
+    fatalError("staged reference accepted path traversal")
+} catch StagedFileReference.Error.invalidFileName {}
+do {
+    _ = try StagedFileReference(fileName: "fields.bin", offset: UInt64.max, length: 2)
+    fatalError("staged reference accepted overflowing range")
+} catch StagedFileReference.Error.invalidRange {}
 
 let suiteName = "test.host-mode.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suiteName)!

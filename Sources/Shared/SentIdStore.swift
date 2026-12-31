@@ -74,6 +74,14 @@ public final class SentIdStore: @unchecked Sendable {
     /// simulator (the app group is not present there).
     public init(appGroupIdentifier: String = appGroupIdentifier, name: String = SentIdStore.defaultFileName, maxCapacity: Int = SentIdStore.defaultMaxCapacity) {
         self.maxCapacity = maxCapacity
+        #if DEBUG
+        if let testDirectory = AppGroupPaths.startupMemoryTestDirectory,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
+            == AppGroupPaths.containerURL() {
+            self.fileURL = testDirectory.appendingPathComponent(name)
+            return
+        }
+        #endif
         if let containerURL = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupIdentifier
         ) {
@@ -106,9 +114,16 @@ public final class SentIdStore: @unchecked Sendable {
     ///
     /// P1 #12: the contains-check consults the in-memory cache (O(1)) and the
     /// append keeps the store bounded by `maxCapacity` (pruning the oldest ids).
+    /// Scoped dedup key: the same `sendId` under different source identities is
+    /// a distinct send. A nil source keeps the legacy bare-id key.
+    static func scopedKey(_ id: String, sourceIdentityHashHex: String?) -> String {
+        guard let source = sourceIdentityHashHex, !source.isEmpty else { return id }
+        return "\(source)\u{1F}\(id)"
+    }
+
     @discardableResult
-    public func record(_ id: String) -> Bool {
-        let payload = Data(id.utf8)
+    public func record(_ id: String, sourceIdentityHashHex: String? = nil) -> Bool {
+        let payload = Data(Self.scopedKey(id, sourceIdentityHashHex: sourceIdentityHashHex).utf8)
         guard !payload.isEmpty else { return true }
         let length = UInt32(payload.count)
         var header = Data(count: Self.headerSize)
@@ -121,7 +136,9 @@ public final class SentIdStore: @unchecked Sendable {
         withFileLock {
             ensureCacheLocked()
             // Idempotency: already recorded is a success (keeps the file a set).
-            if cachedIds.contains(payload) { return }
+            // Legacy records were written under the bare id before scoping.
+            if cachedIds.contains(payload)
+                || (sourceIdentityHashHex != nil && cachedIds.contains(Data(id.utf8))) { return }
             let fh: FileHandle
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 guard let h = try? FileHandle(forWritingTo: fileURL) else { recorded = false; return }
@@ -145,11 +162,16 @@ public final class SentIdStore: @unchecked Sendable {
         return recorded
     }
 
-    /// True if the id has been recorded (already sent).
-    public func contains(_ id: String) -> Bool {
+    /// True if the id has been recorded (already sent), scoped by source identity.
+    /// Legacy records written before scoping used the bare id; those still
+    /// count, so a stamped legacy entry is not sent twice after an upgrade.
+    public func contains(_ id: String, sourceIdentityHashHex: String? = nil) -> Bool {
         withFileLock {
             ensureCacheLocked()
-            return cachedIds.contains(Data(id.utf8))
+            if cachedIds.contains(Data(Self.scopedKey(id, sourceIdentityHashHex: sourceIdentityHashHex).utf8)) {
+                return true
+            }
+            return sourceIdentityHashHex != nil && cachedIds.contains(Data(id.utf8))
         }
     }
 

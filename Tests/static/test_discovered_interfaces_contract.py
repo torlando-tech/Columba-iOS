@@ -2,9 +2,10 @@ import json
 import unittest
 from pathlib import Path
 
+from Tests.static.bridge_test_support import load_bridge
+
 
 ROOT = Path(__file__).resolve().parents[2]
-RNS_BRIDGE = ROOT / "app/rns_bridge.py"
 PYTHON_BRIDGE = ROOT / "Sources/RNSBackendProxy/ProxyRnsBackend.swift"
 PYTHON_BACKEND = ROOT / "Sources/RNSBackendProxy/ProxyRnsBackend.swift"
 DISCOVERED_MODEL = ROOT / "Sources/RNSAPI/Models/DiscoveredInterface.swift"
@@ -29,9 +30,9 @@ def strip_comments(source: str) -> str:
 
 class DiscoveredInterfacesContractTests(unittest.TestCase):
     def test_rns_bridge_exposes_discovery_json(self) -> None:
-        self.assertIn(
-            "def discovery_json",
-            RNS_BRIDGE.read_text(encoding="utf-8"),
+        bridge = load_bridge({})
+        self.assertTrue(
+            callable(bridge["discovery_json"]),
             "app/rns_bridge.py must expose discovery_json() for the Swift bridge",
         )
 

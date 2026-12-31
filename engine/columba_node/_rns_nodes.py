@@ -14,7 +14,6 @@ from the app's embedded-interpreter bridge.
 from __future__ import annotations
 
 import os
-import tempfile
 
 import RNS
 import LXMF

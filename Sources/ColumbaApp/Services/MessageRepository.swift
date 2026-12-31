@@ -115,6 +115,12 @@ public actor MessageRepository {
     private let replacementPool: DatabasePool
 
 
+    /// Hosted tests must close both pools before unlinking a temporary database.
+    func closeForTesting() async throws {
+        try replacementPool.close()
+        try await store.closeForTesting()
+    }
+
     // MARK: - Initialization
 
     /// Open the repository over the GRDB store at `grdbPath`.
@@ -772,7 +778,8 @@ public actor MessageRepository {
                 sql: """
                     UPDATE messages
                     SET message_id = ?, state = ?, method = ?, timestamp = ?,
-                        receiving_interface = ?, sent_interface = ?, updated_at = ?
+                        receiving_interface = ?, sent_interface = ?, send_id = ?,
+                        updated_at = ?
                     WHERE message_id = ?
                     """,
                 arguments: StatementArguments([
@@ -785,6 +792,7 @@ public actor MessageRepository {
                     // failed direct route): the new attempt's snapshot — or its
                     // absence — supersedes the old route, never keeps it.
                     message.sentInterface,
+                    message.sendId,
                     Date().timeIntervalSince1970,
                     oldId,
                 ] as [DatabaseValueConvertible?])
@@ -955,7 +963,8 @@ public actor MessageRepository {
     public func applyDeliveryProof(
         canonicalHash: Data,
         state: RNSAPI.LXMessageState,
-        method: RNSAPI.LXDeliveryMethod? = nil
+        method: RNSAPI.LXDeliveryMethod? = nil,
+        sendId: String? = nil
     ) async throws -> Bool {
         try await replacementPool.write { db in
             let incomingState = Int(Self.mapStateToGRDB(state))
@@ -1019,6 +1028,46 @@ public actor MessageRepository {
                     aliasMethod,
                     now,
                     uncertaintyMarker,
+                ]
+            )
+            if db.changesCount == 1 { return true }
+
+            // Empty-hash durable admission: the optimistic `.sending` row is
+            // keyed by a locally generated hash and carries the durable
+            // `send_id` linkage. A proof keyed by the real hash cannot match
+            // `message_id`, so resolve the optimistic row for THIS send and
+            // rekey it to the canonical hash. This also covers failure proofs,
+            // which must surface the row as failed rather than leaving it
+            // `.sending` forever. Require a proven link: only a proof that
+            // carries the row's `sendId` may rekey it. A proof without one
+            // (legacy sends predating send-id threading) must not rekey any
+            // row — even when exactly one is pending, that row may belong to
+            // a different send whose own proof has not arrived yet.
+            guard let sendId, !sendId.isEmpty else { return false }
+            let optimisticId = try Data.fetchOne(
+                db,
+                sql: """
+                    SELECT message_id FROM messages
+                    WHERE incoming = 0 AND state = ?
+                      AND receiving_interface = ? AND send_id = ?
+                    """,
+                arguments: [GRDBState.sending.rawValue, Self.optimisticOutboundMarker, sendId]
+            )
+            guard let optimisticId else { return false }
+            try db.execute(
+                sql: """
+                    UPDATE messages
+                    SET message_id = ?, state = ?, method = COALESCE(?, method),
+                        receiving_interface = NULL, send_id = NULL,
+                        updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                arguments: [
+                    canonicalHash,
+                    incomingState,
+                    mappedMethod,
+                    now,
+                    optimisticId,
                 ]
             )
             return db.changesCount == 1
@@ -1198,6 +1247,7 @@ extension MessageRepository {
             snr: r.snr,
             receivingInterface: r.receivingInterface,
             sentInterface: r.sentInterface,
+            sendId: r.sendId,
             replyToId: r.replyToId,
             reactionsJson: r.reactionsJson,
             packedLxmf: normalizedFieldMap(r.packedLxmf),
@@ -1228,6 +1278,7 @@ extension MessageRepository {
         msg.snr = r.snr
         msg.q = r.q
         msg.receivingInterface = r.receivingInterface
+        msg.sendId = r.sendId
         msg.sentInterface = r.sentInterface
         // Keep `packed` as the field map (matching `msg.fields` and the A0
         // bridge contract): wire rows are normalized so this stays coherent.
@@ -1271,6 +1322,7 @@ extension MessageRepository {
             q: m.q,
             ratchetId: nil,
             receivingInterface: m.receivingInterface,
+            sendId: m.sendId,
             sentInterface: m.sentInterface,
             replyToId: replyToId,
             reactionsJson: nil,

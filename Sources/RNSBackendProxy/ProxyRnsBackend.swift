@@ -36,6 +36,7 @@ public enum BackendError: Error, LocalizedError, Equatable {
 public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     private static let log = Logger(subsystem: "network.columba.Columba", category: "ProxyRnsBackend")
+    private static let stagedFieldsChunkBytes = 64 * 1024
 
     /// Injected IPC transport: encode-send-receive a single request/response.
     /// Decoupled from `TunnelManager` (which wraps `sendProviderMessage`'s
@@ -43,6 +44,20 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// stub closure. Returns the raw response `Data` (the NE's encoded
     /// `ProxyResponse`), or `nil` on a transport-level failure.
     private let send: @Sendable (Data) async -> Data?
+
+    /// Durable admission target. The internal initializer allows tests to use an
+    /// explicit backing file without App Group entitlements.
+    private let outboxQueue: OutboxQueue
+
+    /// App-Group container used for live field staging. Tests inject a hermetic
+    /// container; nil deliberately disables staging rather than using tmp.
+    private let stagingContainerURL: URL?
+
+    /// App-side authoritative source identity for outbound sends. Read from the
+    /// App-Group suite (`rnsConfigIdentityHashHex`, written when the identity
+    /// starts) so admission is correct even when the NE is down — never from the
+    /// NE's cached `localInfo`.
+    private let sourceIdentityHashHexProvider: @Sendable () -> String?
 
     /// Last `LocalInfo` learned from a `.start` response. The protocol's
     /// `localInfo` is synchronous (`get`-only), so cache the async-fetched value
@@ -89,8 +104,22 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     private let eventStream: AsyncStream<BackendEvent>
     private let eventContinuation: AsyncStream<BackendEvent>.Continuation
 
-    public init(send: @escaping @Sendable (Data) async -> Data?) {
+    public convenience init(send: @escaping @Sendable (Data) async -> Data?) throws {
+        self.init(send: send, outboxQueue: try OutboxQueue())
+    }
+
+    init(
+        send: @escaping @Sendable (Data) async -> Data?,
+        outboxQueue: OutboxQueue,
+        stagingContainerURL: URL? = AppGroupPaths.containerURL(),
+        sourceIdentityHashHexProvider: @escaping @Sendable () -> String? = {
+            UserDefaults(suiteName: appGroupIdentifier)?.string(forKey: "rnsConfigIdentityHashHex")
+        }
+    ) {
         self.send = send
+        self.outboxQueue = outboxQueue
+        self.stagingContainerURL = stagingContainerURL
+        self.sourceIdentityHashHexProvider = sourceIdentityHashHexProvider
         (eventStream, eventContinuation) = AsyncStream.makeStream()
     }
 
@@ -202,7 +231,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         var lastError: Error = RNSError.backendNotReady
         // Snapshot the generation up front; if stop() bumps it while we're still
         // handshaking, abandon the result instead of resurrecting cleared state.
-        stateLock.lock(); let myGeneration = startGeneration; stateLock.unlock()
+        let myGeneration = stateLock.withLock { startGeneration }
         for attempt in 0..<maxAttempts {
             do {
                 let response = try await roundTrip(.start(displayName: params.displayName), op: "start")
@@ -213,15 +242,16 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                         throw BackendError.ipcFailed(operation: "start")
                     }
                     let local = LocalInfo(identityHash: info.identityHash, destinationHash: info.destinationHash)
-                    stateLock.lock()
-                    guard myGeneration == startGeneration else {
+                    let generationIsCurrent = stateLock.withLock {
+                        guard myGeneration == startGeneration else { return false }
+                        cachedLocalInfo = local
+                        return true
+                    }
+                    guard generationIsCurrent else {
                         // stop() ran while this handshake was in flight — do NOT cache
                         // or register the event-drain observer; honor the stop.
-                        stateLock.unlock()
                         throw RNSError.backendNotReady
                     }
-                    cachedLocalInfo = local
-                    stateLock.unlock()
                     startEventDrain(expectedGeneration: myGeneration)
                     return local
                 case .error(let message):
@@ -245,22 +275,22 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     public func stop() async {
         _ = try? await roundTrip(.stop, op: "stop")
-        stateLock.lock()
-        startGeneration &+= 1   // invalidate any in-flight start() handshake loop
-        cachedLocalInfo = nil
-        lastSeenAnnounce.removeAll()
-        draining = false
-        rescanRequested = false
-        if let token = eventDrainObserverToken {
-            CFNotificationCenterRemoveObserver(
-                CFNotificationCenterGetDarwinNotifyCenter(),
-                token,
-                CFNotificationName(Self.eventsDarwinName),
-                nil
-            )
-            eventDrainObserverToken = nil
+        stateLock.withLock {
+            startGeneration &+= 1   // invalidate any in-flight start() handshake loop
+            cachedLocalInfo = nil
+            lastSeenAnnounce.removeAll()
+            draining = false
+            rescanRequested = false
+            if let token = eventDrainObserverToken {
+                CFNotificationCenterRemoveObserver(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    token,
+                    CFNotificationName(Self.eventsDarwinName),
+                    nil
+                )
+                eventDrainObserverToken = nil
+            }
         }
-        stateLock.unlock()
     }
 
     /// Event-driven drain of the NE's durable event inbox (background hosting) — NO poll.
@@ -332,16 +362,19 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         stateLock.unlock()
         Task { [weak self] in
             defer {
-                self?.stateLock.lock()
-                // A stopped worker must not clear a restarted worker's state.
-                let ownsDrain = self?.startGeneration == drainGeneration
-                let again = ownsDrain && (self?.rescanRequested ?? false)
-                if ownsDrain {
-                    self?.draining = false
-                    self?.rescanRequested = false
+                if let self {
+                    let again = self.stateLock.withLock {
+                        // A stopped worker must not clear a restarted worker's state.
+                        let ownsDrain = self.startGeneration == drainGeneration
+                        let again = ownsDrain && self.rescanRequested
+                        if ownsDrain {
+                            self.draining = false
+                            self.rescanRequested = false
+                        }
+                        return again
+                    }
+                    if again { self.requestDrain(expectedGeneration: drainGeneration) }
                 }
-                self?.stateLock.unlock()
-                if again { self?.requestDrain(expectedGeneration: drainGeneration) }
             }
             await self?.drainNow(expectedGeneration: drainGeneration)
         }
@@ -356,9 +389,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// stale drain discards its payload instead of yielding events or resurrecting
     /// `lastSeenAnnounce` for a node that is stopped.
     private func drainNow(expectedGeneration myGeneration: Int) async {
-        stateLock.lock()
-        let isLive = myGeneration == startGeneration
-        stateLock.unlock()
+        let isLive = stateLock.withLock { myGeneration == startGeneration }
         guard isLive else { return }
         guard let response = try? await roundTrip(.drainEvents, op: "drainEvents"),
               case .ok(let payload) = response, let payload,
@@ -366,12 +397,8 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         else { return }
         // Re-check under the lock: if stop() ran during the await, this drain is
         // a stale incarnation - discard its payload entirely (no yield, no state).
-        stateLock.lock()
-        guard myGeneration == startGeneration else {
-            stateLock.unlock()
-            return
-        }
-        stateLock.unlock()
+        let stillLive = stateLock.withLock { myGeneration == startGeneration }
+        guard stillLive else { return }
         // Contract §5: `drainEvents` is now a bounded, non-destructive read. After
         // we have re-emitted the whole batch on the event stream, ack the highest
         // `seq` so the NE advances its cursor and deletes only the processed
@@ -388,11 +415,12 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 // Diff + update under the lock: stop() clears lastSeenAnnounce
                 // under the same lock, so an unguarded access here was a data
                 // race (and could resurrect an entry after a stop).
-                stateLock.lock()
-                let prevSeen = lastSeenAnnounce[dh]
-                let fresh = (prevSeen == nil) || (prevSeen! < e.t)
-                if fresh { lastSeenAnnounce[dh] = e.t }
-                stateLock.unlock()
+                let fresh = stateLock.withLock {
+                    let prevSeen = lastSeenAnnounce[dh]
+                    let fresh = (prevSeen == nil) || (prevSeen! < e.t)
+                    if fresh { lastSeenAnnounce[dh] = e.t }
+                    return fresh
+                }
                 guard fresh else { continue }
                 eventContinuation.yield(.announce(
                     destHash: dh,
@@ -436,6 +464,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                     messageHash: e.messageHashHex ?? "",
                     state: e.state ?? "",
                     method: deliveryMethod,
+                    sendId: e.sendId,
                     t: Date(timeIntervalSince1970: e.t)
                 ))
             case "state":
@@ -478,9 +507,7 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // batch would advance the cursor past rows the new incarnation has not
         // yet seen (the new node re-emits its own events on its own drain).
         if let ackSeq {
-            stateLock.lock()
-            let stillLive = (myGeneration == startGeneration)
-            stateLock.unlock()
+            let stillLive = stateLock.withLock { myGeneration == startGeneration }
             if stillLive {
                 let reply = try? await roundTrip(.ackInbox(maxSeq: ackSeq), op: "ackInbox")
                 let acknowledged: Bool
@@ -495,9 +522,9 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 if !acknowledged {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
-                stateLock.lock()
-                if myGeneration == startGeneration { rescanRequested = true }
-                stateLock.unlock()
+                stateLock.withLock {
+                    if myGeneration == startGeneration { rescanRequested = true }
+                }
             }
         }
     }
@@ -601,6 +628,45 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
 
     // MARK: - RnsLxmf
 
+    /// Publish canonical fields with bounded writes. The temporary and final
+    /// names are direct children of the App-Group staging directory, so the
+    /// final move is atomic and no process-local fallback can leak into IPC.
+    private func stageFields(
+        _ fields: [UInt8: Any],
+        fileAttachments: [RnsFileAttachment]?
+    ) throws -> StagedFileReference {
+        guard let container = stagingContainerURL,
+              let directory = AppGroupPaths.stagedFieldsDirectoryURL(containerURL: container) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let fileName = "\(UUID().uuidString).fields"
+        let placeholder = try StagedFileReference(fileName: fileName, length: 0)
+        guard let finalURL = AppGroupPaths.stagedFileURL(placeholder, containerURL: container) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let temporaryURL = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
+        do {
+            let length = try LxmfFieldCodec.write(
+                fields, to: temporaryURL, fileAttachments: fileAttachments,
+                chunkSize: Self.stagedFieldsChunkBytes
+            )
+            let reference = try StagedFileReference(fileName: fileName, length: length)
+            try FileManager.default.moveItem(at: temporaryURL, to: finalURL)
+            return reference
+        } catch {
+            try? FileManager.default.removeItem(at: temporaryURL)
+            throw error
+        }
+    }
+
+    private func removeStagedFile(_ reference: StagedFileReference?) {
+        guard let reference,
+              let url = AppGroupPaths.stagedFileURL(reference, containerURL: stagingContainerURL) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
     @discardableResult
     public func sendLxmfMessage(
         destHashHex: String,
@@ -638,45 +704,90 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         if method != .propagated, let resolved = try? await resolvePath(destHashHex: destHashHex), !resolved {
             return .requestingPath
         }
-        // Assemble the canonical on-wire LXMF field map APP-SIDE (RNSAPI's
-        // `LxmfFieldCodec` is in scope here; the NE-side dispatch is NOT — it
-        // doesn't import RNSAPI) and pass it across the seam as MessagePack
-        // bytes. The NE rebuilds the `LXMessage` from `(destHashHex, content,
-        // method, fieldsData)`.
+        // Assemble the canonical field map APP-SIDE, then stream its MessagePack
+        // representation into App-Group storage. The live IPC carries only a
+        // bounded file reference; the NE never receives a packed-fields Data or
+        // a hexadecimal/base64 payload string.
         let fields = LxmfFieldCodec.buildFieldMap(
             imageData: imageData, imageFormat: imageFormat,
             fileAttachments: fileAttachments, audioAttachment: audioAttachment, iconAppearance: iconAppearance,
             replyToMessageHashHex: replyToMessageHashHex, replyQuotedContent: replyQuotedContent,
-            extraFields: extraFields)
-        let fieldsData = fields.isEmpty ? Data() : LxmfFieldCodec.pack(fields)
-
+            extraFields: extraFields, loadFileBackedData: false)
         // A5c — durable outbox. The round-trip throws `BackendError.ipcFailed`
         // when the NE is unreachable (nil / garbled reply). Catch that here and
         // treat it the same as the NE answering `.error` / `.unsupported`: the NE
         // did NOT accept the send, so persist it to the App-Group outbox and
-        // return optimistically (`.queued`) — the NE replays it on its next start.
+        // return `.queued` only when that durable append succeeds — the NE replays
+        // it after a wake-up IPC (and on its next start as a legacy fallback). A
+        // failed append returns a failed send outcome.
         //
         // P1 #6 (send-response ambiguity): assign ONE stable `sendId` to this
         // logical send and use it in BOTH the live IPC request and the outbox
         // fallback. The NE dedups on it, so if the live reply is lost (the app
-        // enqueues) and the NE had already sent it, the replay on next start sees
-        // the recorded id and does not send it a second time.
+        // enqueues) and the NE had already sent it, a wake-up or startup replay
+        // sees the recorded id and does not send it a second time.
         let sendId = UUID().uuidString
+        let sourceIdentityHashHex = sourceIdentityHashHexProvider()
+        var stagedFile: StagedFileReference?
+        if !fields.isEmpty {
+            do {
+                // An extraFields entry with the same ID replaces the typed
+                // attachment field in buildFieldMap, so only override it when
+                // the typed attachments are the canonical source.
+                let typedAttachments = extraFields?[LxmfFields.FIELD_FILE_ATTACHMENTS] == nil
+                    ? fileAttachments : nil
+                stagedFile = try stageFields(fields, fileAttachments: typedAttachments)
+            } catch {
+                // Without a published file there is no bounded durable
+                // representation to enqueue. Never pack/base64 the payload as
+                // a last-resort fallback for a large live send.
+                return .other("The message could not be staged for retry.")
+            }
+        }
+        let request: ProxyRequest
+        if let stagedFile {
+            request = .lxmfSendStaged(
+                destHashHex: destHashHex, content: content, method: method.rawValue,
+                stagedFile: stagedFile, sendId: sendId,
+                failureFallbackMethod: failureFallbackMethod?.rawValue,
+                sourceIdentityHashHex: sourceIdentityHashHex
+            )
+        } else {
+            // Empty field maps retain the legacy request shape.
+            request = .lxmfSend(
+                destHashHex: destHashHex, content: content, method: method.rawValue,
+                fieldsData: Data(), sendId: sendId,
+                failureFallbackMethod: failureFallbackMethod?.rawValue,
+                sourceIdentityHashHex: sourceIdentityHashHex
+            )
+        }
         let response: ProxyResponse
         do {
-            response = try await roundTrip(
-                .lxmfSend(destHashHex: destHashHex, content: content, method: method.rawValue, fieldsData: fieldsData, sendId: sendId, failureFallbackMethod: failureFallbackMethod?.rawValue),
-                op: "lxmfSend")
+            response = try await roundTrip(request, op: "lxmfSend")
         } catch {
-            // Transport-level failure (no/garbled response) — NE down/unreachable.
-            return enqueueToOutbox(destHashHex: destHashHex, content: content, method: method.rawValue, fieldsData: fieldsData, sendId: sendId, failureFallbackMethod: failureFallbackMethod?.rawValue)
+            // Ambiguous transport failure: admit the same stable send to the
+            // outbox before releasing the only staged copy of the fields.
+            return await enqueueToOutbox(
+                destHashHex: destHashHex, content: content, method: method.rawValue,
+                fieldsData: nil, sendId: sendId,
+                failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile,
+                sourceIdentityHashHex: sourceIdentityHashHex
+            )
         }
         switch response {
         case .ok(let payload):
             guard let payload,
                   let outcome = try? JSONDecoder().decode(ProxySendOutcome.self, from: payload) else {
-                return .other("malformed send response")
+                // A malformed reply is also ambiguous; never clean up without
+                // durable admission.
+                return await enqueueToOutbox(
+                    destHashHex: destHashHex, content: content, method: method.rawValue,
+                    fieldsData: nil, sendId: sendId,
+                    failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile,
+                    sourceIdentityHashHex: sourceIdentityHashHex
+                )
             }
+            removeStagedFile(stagedFile)
             // Surface a degraded dedup guard: the message went out, so the outcome
             // stays .queued (flipping to failure would make the app re-enqueue and
             // double-send, strictly worse). But when the NE could not persist the
@@ -685,17 +796,23 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                 Self.log.warning("send committed but sendId NOT persisted to the sent-id store - lost-reply double-send guard degraded for this message")
             }
             // Live IPC success — behave exactly as before (real LXMF hash from NE).
-            return Self.sendOutcome(from: outcome)
+            return Self.sendOutcome(from: outcome, sendId: sendId)
         case .error, .unsupported:
             // NE answered but did NOT accept the send (node not running / send
             // rejected). Persist for replay rather than dropping it.
-            return enqueueToOutbox(destHashHex: destHashHex, content: content, method: method.rawValue, fieldsData: fieldsData, sendId: sendId, failureFallbackMethod: failureFallbackMethod?.rawValue)
+            return await enqueueToOutbox(
+                destHashHex: destHashHex, content: content, method: method.rawValue,
+                fieldsData: nil, sendId: sendId,
+                failureFallbackMethod: failureFallbackMethod?.rawValue, stagedFile: stagedFile,
+                sourceIdentityHashHex: sourceIdentityHashHex
+            )
         }
     }
 
     /// Persist an undelivered send to the durable App-Group outbox and return an
     /// optimistic `.queued` outcome so the UI shows it pending (the NE replays the
-    /// queue on its next `start()`, A5c).
+    /// queue after a wake-up IPC or on its next `start()`, A5c). If durable admission fails, return a
+    /// failed `.other` outcome instead of falsely reporting the send as queued.
     ///
     /// `sendId` (P1 #6) is the stable id this logical send was sent with over IPC;
     /// the NE's replay dedups on it. `messageHashHex` is stored `nil`: the real
@@ -704,21 +821,35 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
     /// The returned `.queued` hash is therefore empty, matching the existing
     /// "no real hash yet" shape (the live path's `ProxySendOutcome.detail` is
     /// likewise empty until the NE packs).
-    private func enqueueToOutbox(destHashHex: String, content: String, method: String, fieldsData: Data, sendId: String, failureFallbackMethod: String? = nil) -> SendOutcome {
+    private func enqueueToOutbox(destHashHex: String, content: String, method: String, fieldsData: Data?, sendId: String, failureFallbackMethod: String? = nil, stagedFile: StagedFileReference? = nil, sourceIdentityHashHex: String? = nil) async -> SendOutcome {
         let entry = OutboxEntry(
             destHashHex: destHashHex,
             content: content,
             method: method,
-            fieldsData: fieldsData.isEmpty ? nil : fieldsData,
+            fieldsData: fieldsData,
             messageHashHex: nil,
             sendId: sendId,
             createdAt: Date().timeIntervalSince1970,
-            failureFallbackMethod: failureFallbackMethod
+            failureFallbackMethod: failureFallbackMethod,
+            stagedFile: stagedFile,
+            sourceIdentityHashHex: sourceIdentityHashHex
         )
-        OutboxQueue().append(entry)
         let destPrefix = String(destHashHex.prefix(8))
-        Self.log.info("Node unreachable - queued LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…)")
-        return .queued(messageHash: "")
+        guard outboxQueue.append(entry) else {
+            Self.log.error("Node unreachable - could not append LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…")
+            return .other("The message could not be saved for retry.")
+        }
+        // The startup replay may already have drained an empty queue and exited.
+        // Notify the still-running NE only after the durable append succeeds so
+        // this later entry cannot remain pending until a node restart. Wait only
+        // for the lightweight arm acknowledgement; replay itself remains async,
+        // and replay dedup and confirmation still own all send semantics.
+        _ = try? await roundTrip(.wakeOutboxReplay, op: "wakeOutboxReplay", deadline: 1)
+        Self.log.info("Node unreachable - queued LXMF send to durable outbox (dest=\(destPrefix, privacy: .public)…")
+        // Durable admission now owns the staged reference. The file must remain
+        // until the NE confirms replay; on admission failure it is also retained
+        // for diagnosis/retry instead of being lost.
+        return .queued(messageHash: "", sendId: sendId)
     }
 
     @discardableResult
@@ -741,13 +872,14 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         // and the outbox fallback (reactions replay through the same dedup path).
         if let resolved = try? await resolvePath(destHashHex: destHashHex), !resolved { return .requestingPath }
         let sendId = UUID().uuidString
+        let sourceIdentityHashHex = sourceIdentityHashHexProvider()
         let response: ProxyResponse
         do {
             response = try await roundTrip(
-                .lxmfSend(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId),
+                .lxmfSend(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex),
                 op: "lxmfSend(reaction)")
         } catch {
-            return enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
+            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex)
         }
         switch response {
         case .ok(let payload):
@@ -755,9 +887,9 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
                   let outcome = try? JSONDecoder().decode(ProxySendOutcome.self, from: payload) else {
                 return .other("malformed send response")
             }
-            return Self.sendOutcome(from: outcome)
+            return Self.sendOutcome(from: outcome, sendId: sendId)
         case .error, .unsupported:
-            return enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId)
+            return await enqueueToOutbox(destHashHex: destHashHex, content: "", method: method, fieldsData: fieldsData, sendId: sendId, sourceIdentityHashHex: sourceIdentityHashHex)
         }
     }
 
@@ -1043,9 +1175,9 @@ public final class ProxyRnsBackend: RnsBackend, @unchecked Sendable {
         }
     }
 
-    private static func sendOutcome(from outcome: ProxySendOutcome) -> SendOutcome {
+    private static func sendOutcome(from outcome: ProxySendOutcome, sendId: String? = nil) -> SendOutcome {
         switch outcome.kind {
-        case .queued:         return .queued(messageHash: outcome.detail ?? "")
+        case .queued:         return .queued(messageHash: outcome.detail ?? "", sendId: sendId)
         case .requestingPath: return .requestingPath
         case .badHash:        return .badHash
         case .notStarted:     return .notStarted

@@ -15,6 +15,7 @@ class SQLiteBudgetTests(unittest.TestCase):
 if __name__ == "__main__":
     import sqlite3
     from Tests.static.test_rns_bridge_inbox import InboxReplayTests
+    from app.inbound_persistence import InboxStore
 
     fixture = InboxReplayTests()
     fixture.setUp()
@@ -25,7 +26,11 @@ if __name__ == "__main__":
     db.execute("INSERT INTO ne_inbox VALUES (1, 'state', ?)", (wire,))
     db.execute("""INSERT INTO ne_inbox VALUES (2, 'state', '{"kind":"state"}')""")
     db.commit()
-    fixture.ns["_inbox_conn"] = db
+    fixture.ns["_inbox_store"] = InboxStore(
+        post=lambda name: None,
+        log=lambda message, level: None,
+        connection=db,
+    )
     fixture.assertEqual(db.execute("PRAGMA hard_heap_limit=4194304").fetchone(), (4194304,))
     batch = fixture.drain()
     fixture.assertEqual([row["kind"] for row in batch], ["inbox_error", "state"])

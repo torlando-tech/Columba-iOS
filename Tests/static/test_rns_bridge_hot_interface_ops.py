@@ -1,10 +1,7 @@
-"""Static test for the RNS 1.5.5 hot interface attach/detach refactor.
+"""Behavioral test for the RNS 1.5.5 hot interface attach/detach refactor.
 
-`app/rns_bridge.py` cannot be imported whole (import-time side effects: sys
-redirect, ctypes.CDLL, platform patch - see
-references/rns-bridge-static-test-seam.md). We AST-extract only
-`add_interface` / `remove_interface` and exec them in a seeded namespace whose
-`RNS` is a controllable fake. This verifies the refactor's core contract:
+The import-safe bridge runs `add_interface` / `remove_interface` in a seeded
+namespace whose `RNS` is a controllable fake. This verifies the refactor's core contract:
 
 - `add_interface` delegates to RNS 1.5.5's PUBLIC `Reticulum.attach_interface`
   (not the removed internal `_synthesize_interface` path) and maps its
@@ -23,7 +20,6 @@ The RNS 1.5.5 return semantics under test (from RNS/Reticulum.py
            False -> I2P/Local or failed
            True  -> detached
 """
-import ast
 import re
 import sys
 import threading
@@ -31,18 +27,9 @@ import types
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
+from Tests.static.bridge_test_support import load_bridge
 
-WANTED = {"add_interface", "remove_interface"}
-
-
-def _extract_namespace():
-    """AST-extract add_interface/remove_interface into a fresh, seeded ns."""
-    tree = ast.parse(BRIDGE.read_text())
-    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in WANTED]
-    assert len(fns) == len(WANTED), f"expected {WANTED}, got {[f.name for f in fns]}"
-
+def _load_namespace():
     ns = {
         "os": __import__("os"),
         "Any": __import__("typing").Any,
@@ -54,8 +41,7 @@ def _extract_namespace():
         },
         "RNS": None,  # set per-test below
     }
-    exec(compile(ast.Module(body=fns, type_ignores=[]), str(BRIDGE), "exec"), ns)
-    return ns
+    return load_bridge(ns)
 
 
 # --- Fake RNS objects -------------------------------------------------------
@@ -156,7 +142,7 @@ def _restore_fake_configobj(prior):
 class HotInterfaceOpsTest(unittest.TestCase):
     def setUp(self):
         self._mod_prior = _install_fake_configobj()
-        self.ns = _extract_namespace()
+        self.ns = _load_namespace()
         self.transport = _Transport()
         self.rns = _FakeRNS(self.transport)
         self.config_dir = _write_config(["relay1"])
@@ -225,30 +211,6 @@ class HotInterfaceOpsTest(unittest.TestCase):
         self.ret.detach_interface = lambda name: False
         res = self.ns["remove_interface"]("relay1")
         self.assertEqual(res, {"ok": False, "reason": "detach-failed"})
-
-
-class HotInterfaceOpsSourceContractTest(unittest.TestCase):
-    """The refactor must call RNS 1.5.5's PUBLIC attach/detach API. A structural
-    AST check (call nodes, not docstring text) proves the code invokes
-    `reticulum.attach_interface` / `reticulum.detach_interface`."""
-
-    def _callee_calls(self, func_name):
-        tree = ast.parse(BRIDGE.read_text())
-        fn = next(n for n in tree.body
-                  if isinstance(n, ast.FunctionDef) and n.name == func_name)
-        callees = set()
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                value = node.func.value
-                if isinstance(value, ast.Name):
-                    callees.add(f"{value.id}.{node.func.attr}")
-        return callees
-
-    def test_add_calls_public_attach_interface(self):
-        self.assertIn("reticulum.attach_interface", self._callee_calls("add_interface"))
-
-    def test_remove_calls_public_detach_interface(self):
-        self.assertIn("reticulum.detach_interface", self._callee_calls("remove_interface"))
 
 
 def _write_config(sections):

@@ -116,7 +116,7 @@ class ReportedRuntimeBugContracts(unittest.TestCase):
 
         app_services = APP_SERVICES.read_text()
         persist = re.search(
-            r"private func persistInboundFromPython\b.*?\n    }\n\n    private func handlePythonEvent",
+            r"\n    func persistInboundFromPython\b.*?\n    }\n\n    private func handlePythonEvent",
             app_services,
             re.DOTALL,
         )

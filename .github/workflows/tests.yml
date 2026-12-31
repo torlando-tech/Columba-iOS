@@ -2,9 +2,9 @@ name: Tests
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
+  workflow_dispatch: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,23 +12,50 @@ concurrency:
 
 # The single app artifact includes both process adapters. UI tests run separately.
 jobs:
-  startup-memory:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Install targeted lint tools
+        run: |
+          set -euo pipefail
+          python3 -m pip install "ruff==0.17.8"
+          brew install shellcheck actionlint swiftlint
+      - name: Run targeted lint checks
+        run: make lint PYTHON=python3
+
+  columba-lint:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run Columba correctness lint
+        run: make lint-columba PYTHON=python3
+
+  startup-memory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Python test registration
+        run: python3 support/python_test_discovery.py check
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - name: Exercise Python and native SQLite memory budgets
-        run: >-
-          python -m unittest -v
-          Tests.static.test_rns_bridge_persistence
-          Tests.static.test_rns_bridge_inbox
-          Tests.static.test_sqlite_memory_budget
+        run: |
+          set -euo pipefail
+          module_list="$(python support/python_test_discovery.py modules --lane startup-memory --runner unittest)"
+          read -r -a modules <<< "${module_list//$'\n'/ }"
+          python -m unittest -v "${modules[@]}"
 
   static:
-    # Fast lane: source-text contracts + native stamp regressions. No app
-    # build, so it gates in ~4 minutes while the build lanes churn.
+    # Host lane: source-text contracts + the complete SwiftPM suite. No app
+    # build, so this stays separate from the simulator build lanes.
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -53,12 +80,12 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
-      - name: Run native stamp job regressions
+      - name: Run complete SwiftPM test suite
         run: |
           set -euo pipefail
-          swift test --filter NativeStampJobTests
+          swift test
 
-      - name: Compare native stamps with Python RNS and receiving LXMF
+      - name: Run pinned Python RNS/LXMF reference tests
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/stamp-reference"
@@ -68,54 +95,30 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stamp-reference-packages"
           cp -R "$RUNNER_TEMP/stamp-reference-wheels/RNS" \
             "$RUNNER_TEMP/stamp-reference-wheels/LXMF" "$RUNNER_TEMP/stamp-reference-packages/"
+          module_list="$(python3 support/python_test_discovery.py modules --lane reference --runner unittest)"
+          read -r -a modules <<< "${module_list//$'\n'/ }"
           PYTHONPATH="$RUNNER_TEMP/stamp-reference-packages" \
-            "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest \
-            Tests.static.test_rns_startup_storage \
-            Tests.static.test_native_stamp_reference \
-            Tests.static.test_outbox_wire \
-            Tests.static.test_streaming_validation_pin \
-            Tests.static.test_low_memory_resource_receive -v
+            "$RUNNER_TEMP/stamp-reference/bin/python" -B -m unittest -v "${modules[@]}"
+
+      - name: Set up function-style Python contract runner
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/python-contracts"
+          "$RUNNER_TEMP/python-contracts/bin/python" -m pip install pytest
 
       - name: Run static host and entitlement contracts
         run: |
           set -euo pipefail
-          python3 -B -m unittest \
-            Tests.static.test_unified_hosting \
-            Tests.static.test_outbox_memory \
-            Tests.static.test_backend_factory_contract \
-            Tests.static.test_onboarding_interface_selection \
-            Tests.static.test_reported_runtime_bugs \
-            Tests.static.test_host_entitlements_contract \
-            Tests.static.test_ci_artifact_isolation \
-            Tests.static.test_ios_ble_bridge_contract \
-            Tests.static.test_ios_ble_driver_callbacks \
-            Tests.static.test_fetch_python_resilience \
-            Tests.static.test_fetch_wheels_pip_bootstrap \
-            Tests.static.test_wheel_cache_freshness \
-            Tests.static.test_migration_export_flow \
-            Tests.static.test_ios_stamp_runtime_hardening \
-            Tests.static.test_async_propagation_fallback \
-            Tests.static.test_propagation_sync_cancellation \
-            Tests.static.test_rns_bridge_hot_interface_ops \
-            Tests.static.test_privacy_settings_contract \
-            Tests.static.test_no_message_content_in_logs \
-            Tests.static.test_theme_selection_navigation_contract \
-            Tests.static.test_image_quality_sheet_dynamic_size \
-            Tests.static.test_nomadnet_text_selection \
-            Tests.static.test_ui_screenshotter_readiness \
-            Tests.static.test_collect_maestro_screenshots \
-            Tests.static.test_voice_messages \
-            Tests.static.test_discovered_interfaces_contract \
-            Tests.static.test_ios_rnode_driver \
-            Tests.static.test_rns_bridge_announce_rates \
-            Tests.static.test_rns_memory_limits \
-            Tests.static.test_memory_attribution \
-            Tests.static.test_ne_sampler_retention \
-            Tests.static.test_ios_rnode_stale_bond_contract \
-            Tests.static.test_network_card_interface_list \
-            Tests.static.test_contacts_network_performance \
-            Tests.static.test_tag_version_stamp \
-            Tests.static.test_announce_filter_rns_contract
+          module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"
+          read -r -a modules <<< "${module_list//$'\n'/ }"
+          python3 -B -m unittest -v "${modules[@]}"
+
+      - name: Run function-style Python contracts
+        run: |
+          set -euo pipefail
+          path_list="$(python3 support/python_test_discovery.py paths --lane static --runner pytest)"
+          read -r -a paths <<< "${path_list//$'\n'/ }"
+          "$RUNNER_TEMP/python-contracts/bin/python" -m pytest -q "${paths[@]}"
 
   python:
     # macos-26 carries Xcode 26.x, which the embedded-Python shipping scheme
@@ -161,18 +164,28 @@ jobs:
           echo "Using simulator: $DEVICE_ID"
 
       # Verify a standalone production-layout app before xcodebuild test embeds
-      # ColumbaAppTests.xctest under PlugIns in its hosted test copy.
-      - name: Build shipping artifact (embedded Python)
+      # ColumbaAppTests.xctest under PlugIns in its hosted test copy. The same
+      # build also enforces the checked-in Swift concurrency warning baseline.
+      - name: Build shipping artifact and check Swift concurrency warnings
         run: |
           set -euo pipefail
-          xcodebuild build \
-            -project Columba.xcodeproj \
-            -scheme Columba \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination "id=${{ steps.sim.outputs.device_id }}" \
-            -derivedDataPath "$PWD/DerivedData-Python" \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
+          rm -rf DerivedData-Python
+          make swift-concurrency \
+            PYTHON=python3 \
+            IOS_DESTINATION="id=${{ steps.sim.outputs.device_id }}" \
+            SWIFT_CONCURRENCY_LOG="$RUNNER_TEMP/swift-concurrency-warnings.log" \
+            SWIFT_CONCURRENCY_DERIVED_DATA="$PWD/DerivedData-Python" \
+            SWIFT_CONCURRENCY_CLEAN=1 \
+            SWIFT_CONCURRENCY_XCODE_ARGS='CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""'
+
+      - name: Upload Swift concurrency warning log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: swift-concurrency-warnings
+          path: ${{ runner.temp }}/swift-concurrency-warnings.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify unified host capabilities
         run: |
@@ -241,6 +254,152 @@ jobs:
           files: coverage/coverage.lcov
           fail_ci_if_error: false
 
+  swift-analyze:
+    # Analyzer rules need SourceKit and a clean compiler log. Keep this
+    # independent of the hosted XCTest job so a slow or failing analyzer cannot
+    # prevent simulator tests from running.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
+      - name: Clone sibling packages
+        run: |
+          set -euo pipefail
+          git clone https://github.com/torlando-tech/LXST-swift.git ../LXST-swift
+
+      - name: Fetch Python framework + wheels
+        run: |
+          set -euo pipefail
+          support/fetch-python.sh
+          support/fetch-wheels.sh
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          echo "Available Xcodes:"; ls -d /Applications/Xcode_*.app 2>/dev/null || true
+          XCODE=$(find /Applications -maxdepth 1 -type d -name 'Xcode_*.app' | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Resolve shipping Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Columba.xcodeproj \
+            -scheme Columba
+
+      - name: Find simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          DEVICE_ID=$(xcrun simctl list devices available -j \
+            | python3 -c "import sys,json; devs=json.load(sys.stdin)['devices']; print(next(d['udid'] for rt in devs for d in devs[rt] if 'iPhone' in d['name']))")
+          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $DEVICE_ID"
+
+      - name: Capture clean app and hosted test compiler log
+        run: |
+          set -euo pipefail
+          rm -rf DerivedData-SwiftAnalyze
+          xcodebuild build-for-testing \
+            -project Columba.xcodeproj \
+            -scheme Columba \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.device_id }}" \
+            -derivedDataPath "$PWD/DerivedData-SwiftAnalyze" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+            > "$RUNNER_TEMP/swift-analyze-xcodebuild.log" 2>&1
+
+      # SourceKit still reports cross-target false positives. Only validated
+      # unused-symbol findings are advisory. Build and tool errors still fail.
+      - name: Run SwiftLint analyzer rules (advisory)
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/swift-analyze-findings.json"
+          if ! make -s lint-swift-analyze PYTHON=python3 \
+            SWIFTLINT_COMPILER_LOG="$RUNNER_TEMP/swift-analyze-xcodebuild.log" \
+            SWIFTLINT_COMPILE_COMMANDS="$RUNNER_TEMP/swift-analyze-compile-commands.json" > "$report"; then
+            python3 support/swiftlint_analyzer_report.py "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::SwiftLint analyzer findings are advisory. See the job summary and swift-analyze-logs artifact."
+          fi
+
+      - name: Upload analyzer diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: swift-analyze-logs
+          path: |
+            ${{ runner.temp }}/swift-analyze-xcodebuild.log
+            ${{ runner.temp }}/swift-analyze-compile-commands.json
+            ${{ runner.temp }}/swift-analyze-findings.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  interop:
+    # External-peer tests need a configured self-hosted macOS runner. Manual
+    # dispatch and the nightly workflow use this suite without pretending hosted
+    # runners have Sideband, lxmd, Maestro, ffmpeg, or an installed Debug app.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, macOS, interop]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Sideband interoperability prerequisites
+        run: |
+          set -euo pipefail
+          SIDEBAND_SRC="${SIDEBAND_SRC:-$HOME/repos/Sideband}"
+          PYTHON="${PYTHON:-python3}"
+          test -d "$SIDEBAND_SRC"
+          if ! command -v lxmd >/dev/null 2>&1; then
+            LXMD_BIN="${LXMD_BIN:-$HOME/.reticulum-host/venv/bin/lxmd}"
+            if [ -x "$LXMD_BIN" ]; then
+              PATH="$(dirname "$LXMD_BIN"):$PATH"
+              export PATH
+            fi
+          fi
+          command -v lxmd
+          command -v maestro
+          command -v ffmpeg
+          "$PYTHON" -c 'import pytest, RNS, LXMF'
+      - name: Fetch Python framework and wheels for interop
+        run: |
+          set -euo pipefail
+          support/fetch-python.sh
+          support/fetch-wheels.sh
+      - name: Resolve interop Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project Columba.xcodeproj \
+            -scheme Columba
+      - name: Build and install the checked-out Debug app
+        run: |
+          set -euo pipefail
+          BUILD_ROOT="$RUNNER_TEMP/columba-interop-build"
+          xcodebuild build \
+            -project Columba.xcodeproj \
+            -scheme Columba \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$BUILD_ROOT" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""
+          APP="$BUILD_ROOT/Build/Products/Debug-iphonesimulator/ColumbaApp.app"
+          test -d "$APP"
+          xcrun simctl install booted "$APP"
+          INSTALLED_APP="$(xcrun simctl get_app_container booted network.columba.Columba bundle)"
+          cmp "$APP/ColumbaApp" "$INSTALLED_APP/ColumbaApp"
+      - name: Run Sideband interoperability suite
+        run: |
+          set -euo pipefail
+          PYTHON="${PYTHON:-python3}"
+          path_list="$(python3 support/python_test_discovery.py paths --lane interop --runner pytest)"
+          read -r -a paths <<< "${path_list//$'\n'/ }"
+          "$PYTHON" -m pytest -v -c Tests/interop/pytest.ini "${paths[@]}"
+
   release-abi:
     # Release post-processing + embedded-Python C ABI export check. Fully
     # independent of the Debug test lane, so it runs in parallel instead of
@@ -308,7 +467,7 @@ jobs:
           python3 support/verify-flavor-artifact.py unified "$RELEASE_APP" --allow-empty-simulator-entitlements
 
   ui:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4

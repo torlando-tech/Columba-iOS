@@ -5,6 +5,7 @@ immutable until Swift commits the replay. Temporary files are anonymous and
 owned by the message, including while LXMF waits for a path or deferred stamp.
 """
 import base64
+import codecs
 import hashlib
 import hmac
 import json
@@ -19,6 +20,9 @@ import RNS
 from RNS.vendor import umsgpack as mp
 
 _CHUNK = 64 * 1024
+# Small live messages retain LXMF's ordinary packet representation. Larger
+# field maps use FileMessage and its disk-backed resource representation.
+LIVE_INLINE_FIELDS_MAX_BYTES = 64 * 1024
 _BODY = re.compile(rb'[,{]\s*"(content|fieldsData)"\s*:\s*"')
 
 
@@ -123,7 +127,7 @@ def read_frame(fd, offset, length, body=None):
     for key in ("destHashHex", "method"):
         if not isinstance(header.get(key), str):
             raise ValueError("missing routing metadata")
-    for key in ("sendId", "failureFallbackMethod"):
+    for key in ("sendId", "failureFallbackMethod", "sourceIdentityHashHex"):
         if header.get(key) is not None and not isinstance(header[key], str):
             raise ValueError("invalid routing metadata")
     if body:
@@ -150,10 +154,140 @@ def _binary(length):
     return b"\xc6" + length.to_bytes(4, "big")
 
 
+class _MsgpackFileReader:
+    """Validate one MessagePack value without materializing its payloads."""
+
+    def __init__(self, fd: int, offset: int, length: int):
+        self.fd = fd
+        self.offset = offset
+        self.remaining = length
+
+    def chunk(self, size: int) -> bytes:
+        if size > self.remaining:
+            raise ValueError("truncated MessagePack value")
+        data = os.pread(self.fd, size, self.offset)
+        if not data:
+            raise ValueError("truncated MessagePack value")
+        self.offset += len(data)
+        self.remaining -= len(data)
+        return data
+
+    def read(self, size: int) -> bytes:
+        parts = []
+        remaining = size
+        while remaining:
+            part = self.chunk(remaining)
+            parts.append(part)
+            remaining -= len(part)
+        return b"".join(parts)
+
+    def uint(self, size: int) -> int:
+        return int.from_bytes(self.read(size), "big")
+
+    def skip(self, size: int) -> None:
+        while size:
+            part = self.chunk(min(_CHUNK, size))
+            size -= len(part)
+
+    def string(self, size: int) -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        while size:
+            part = self.chunk(min(_CHUNK, size))
+            decoder.decode(part)
+            size -= len(part)
+        decoder.decode(b"", final=True)
+
+    def parse(self, depth: int = 0) -> None:
+        if depth > 128:
+            raise ValueError("MessagePack nesting too deep")
+        code = self.read(1)[0]
+        if code <= 0x7f or code >= 0xe0 or code in (0xc0, 0xc2, 0xc3):
+            return
+        if code == 0xc1:
+            raise ValueError("reserved MessagePack code")
+        if 0x80 <= code <= 0x8f or code in (0xde, 0xdf):
+            count = code & 0x0f if code <= 0x8f else self.uint(2 if code == 0xde else 4)
+            if count > self.remaining // 2:
+                raise ValueError("truncated MessagePack map")
+            for _ in range(count * 2):
+                self.parse(depth + 1)
+            return
+        if 0x90 <= code <= 0x9f or code in (0xdc, 0xdd):
+            count = code & 0x0f if code <= 0x9f else self.uint(2 if code == 0xdc else 4)
+            if count > self.remaining:
+                raise ValueError("truncated MessagePack array")
+            for _ in range(count):
+                self.parse(depth + 1)
+            return
+        if 0xa0 <= code <= 0xbf:
+            self.string(code & 0x1f)
+            return
+        if code in (0xd9, 0xda, 0xdb):
+            self.string(self.uint({0xd9: 1, 0xda: 2, 0xdb: 4}[code]))
+            return
+        if code in (0xc4, 0xc5, 0xc6):
+            self.skip(self.uint({0xc4: 1, 0xc5: 2, 0xc6: 4}[code]))
+            return
+        if code in (0xc7, 0xc8, 0xc9):
+            size = self.uint({0xc7: 1, 0xc8: 2, 0xc9: 4}[code])
+            ext_type = self.read(1)[0]
+            if ext_type == 0xff and size not in (4, 8, 12):
+                raise ValueError("invalid MessagePack timestamp")
+            self.skip(size)
+            return
+        if 0xd4 <= code <= 0xd8:
+            self.read(1)
+            self.skip({0xd4: 1, 0xd5: 2, 0xd6: 4, 0xd7: 8, 0xd8: 16}[code])
+            return
+        if code in (0xca, 0xcb):
+            self.skip(4 if code == 0xca else 8)
+            return
+        sizes = {
+            0xcc: 1, 0xcd: 2, 0xce: 4, 0xcf: 8,
+            0xd0: 1, 0xd1: 2, 0xd2: 4, 0xd3: 8,
+        }
+        if code in sizes:
+            self.skip(sizes[code])
+            return
+        raise ValueError("unsupported MessagePack code")
+
+
+def validate_msgpack_file(fd: int, offset: int, length: int) -> None:
+    """Check the first MessagePack value using only bounded reads."""
+    if offset < 0 or length < 0 or os.fstat(fd).st_size < offset + length:
+        raise ValueError("invalid MessagePack file range")
+    reader = _MsgpackFileReader(fd, offset, length)
+    reader.parse()
+    if reader.remaining != 0:
+        raise ValueError("trailing bytes after MessagePack value")
+
+
 class Body:
     def __init__(self):
         self.content = tempfile.TemporaryFile()
         self.fields = tempfile.TemporaryFile()
+
+    def write_content(self, text):
+        """Write a live message body without a payload-sized UTF-8 copy."""
+        for start in range(0, len(text), _CHUNK):
+            self.content.write(text[start:start + _CHUNK].encode("utf-8"))
+        self.content.flush()
+
+    def copy_fields(self, fd, offset, length):
+        """Copy exactly `length` raw MessagePack bytes through bounded preads."""
+        if offset < 0 or length < 0:
+            raise ValueError("invalid fields file range")
+        if os.fstat(fd).st_size < offset + length:
+            raise ValueError("truncated fields file")
+        remaining = length
+        while remaining:
+            chunk = os.pread(fd, min(_CHUNK, remaining), offset)
+            if not chunk:
+                raise ValueError("truncated fields file")
+            self.fields.write(chunk)
+            offset += len(chunk)
+            remaining -= len(chunk)
+        self.fields.flush()
 
     def payload(self, timestamp, stamp=None):
         yield (b"\x94" if stamp is None else b"\x95") + mp.packb(timestamp) + mp.packb(b"")

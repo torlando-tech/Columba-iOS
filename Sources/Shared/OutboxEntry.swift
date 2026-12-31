@@ -1,5 +1,64 @@
 import Foundation
 
+// MARK: - Staged files
+
+/// A bounded byte range in the App-Group staged-fields directory. The reference
+/// contains no payload bytes; both hosts resolve it through `AppGroupPaths`.
+/// Kept here so the Foundation-only outbox can carry it without depending on
+/// the request codec or either host target.
+public struct StagedFileReference: Codable, Sendable, Equatable {
+    public let fileName: String
+    public let offset: UInt64
+    public let length: UInt64
+
+    public enum Error: Swift.Error {
+        case invalidFileName
+        case invalidRange
+    }
+
+    public init(fileName: String, offset: UInt64 = 0, length: UInt64) throws {
+        guard Self.isValidFileName(fileName) else { throw Error.invalidFileName }
+        guard Self.isValidRange(offset: offset, length: length) else { throw Error.invalidRange }
+        self.fileName = fileName
+        self.offset = offset
+        self.length = length
+    }
+
+    private static func isValidFileName(_ fileName: String) -> Bool {
+        !fileName.isEmpty && fileName != "." && fileName != ".." &&
+        !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("\0") &&
+        URL(fileURLWithPath: fileName).lastPathComponent == fileName
+    }
+
+    private static func isValidRange(offset: UInt64, length: UInt64) -> Bool {
+        offset <= UInt64.max - length
+    }
+
+    static func isValid(fileName: String, offset: UInt64, length: UInt64) -> Bool {
+        isValidFileName(fileName) && isValidRange(offset: offset, length: length)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fileName, offset, length
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fileName = try c.decode(String.self, forKey: .fileName)
+        let offset = try c.decode(UInt64.self, forKey: .offset)
+        let length = try c.decode(UInt64.self, forKey: .length)
+        guard Self.isValid(fileName: fileName, offset: offset, length: length) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .fileName, in: c,
+                debugDescription: "Invalid staged file name or byte range"
+            )
+        }
+        self.fileName = fileName
+        self.offset = offset
+        self.length = length
+    }
+}
+
 /// Durable command data, shared unchanged by both node hosts.
 public struct OutboxEntry: Codable, Sendable, Equatable {
 
@@ -17,13 +76,15 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// NE maps it back via its `deliveryMethod(_:)` helper.
     public let method: String
 
-    /// MessagePack-packed canonical LXMF field map (image / attachments / icon /
-    /// reply / extras), pre-assembled APP-SIDE by `LxmfFieldCodec` — identical to
-    /// `ProxyRequest.lxmfSend.fieldsData`. `nil` (or empty) means no fields. Stored
-    /// optional here (rather than the wire type's non-optional empty-`Data`) so a
-    /// no-fields entry serializes compactly; the drain site treats nil as empty.
+    /// Legacy inline MessagePack field map. New large live sends use
+    /// `stagedFile` instead, so this compatibility field never needs a
+    /// payload-sized base64 representation in the durable queue.
     public let failureFallbackMethod: String?
     public let fieldsData: Data?
+
+    /// App-Group staged canonical field map for a file-backed durable send.
+    /// Exactly one of `fieldsData` and `stagedFile` is normally present.
+    public let stagedFile: StagedFileReference?
 
     /// App-computed message hash hex for dedup / reconciliation, when one is
     /// available - otherwise `nil`.
@@ -63,6 +124,14 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// NE-side at drain).
     public let createdAt: Double
 
+    /// Raw identity hash hex of the identity that originated this send
+    /// (`identity.hexHash`, the same key `AppGroupPaths.perIdentityDirectoryURL`
+    /// uses), captured app-side at admission. Replay is scoped to this identity:
+    /// an entry owned by another identity is held (retained, not sent) while a
+    /// different identity is active. `nil` on pre-migration entries; the first
+    /// replay attempt stamps the then-current identity before sending.
+    public let sourceIdentityHashHex: String?
+
     public init(
         destHashHex: String,
         content: String,
@@ -71,7 +140,9 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         messageHashHex: String?,
         sendId: String?,
         createdAt: Double,
-        failureFallbackMethod: String? = nil
+        failureFallbackMethod: String? = nil,
+        stagedFile: StagedFileReference? = nil,
+        sourceIdentityHashHex: String? = nil
     ) {
         self.destHashHex = destHashHex
         self.content = content
@@ -81,6 +152,8 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         self.sendId = sendId
         self.createdAt = createdAt
         self.failureFallbackMethod = failureFallbackMethod
+        self.stagedFile = stagedFile
+        self.sourceIdentityHashHex = sourceIdentityHashHex
     }
 
     /// One allocation for the bridge string, including multi-MiB attachments.
@@ -107,8 +180,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
     /// distinct: pruning a confirmed-sent entry does not remove its identical
     /// sibling that failed, which would lose the failed message forever.
     public var legacyKey: String {
-        let fieldsHex = fieldsData.map(Self.hex) ?? ""
-        return [destHashHex, content, method, fieldsHex, createdAt.description].joined(separator: "\u{1F}")
+        let fieldsIdentity = fieldsData.map(Self.hex) ?? stagedFile.map {
+            "\($0.fileName):\($0.offset):\($0.length)"
+        } ?? ""
+        return [destHashHex, content, method, fieldsIdentity, createdAt.description, sourceIdentityHashHex ?? ""].joined(separator: "\u{1F}")
     }
 
     /// Tolerant decode: an on-disk entry written before `sendId` existed (no key)
@@ -121,8 +196,10 @@ public struct OutboxEntry: Codable, Sendable, Equatable {
         method = try c.decode(String.self, forKey: .method)
         failureFallbackMethod = try c.decodeIfPresent(String.self, forKey: .failureFallbackMethod)
         fieldsData = try c.decodeIfPresent(Data.self, forKey: .fieldsData)
+        stagedFile = try c.decodeIfPresent(StagedFileReference.self, forKey: .stagedFile)
         messageHashHex = try c.decodeIfPresent(String.self, forKey: .messageHashHex)
         sendId = try c.decodeIfPresent(String.self, forKey: .sendId)
+        sourceIdentityHashHex = try c.decodeIfPresent(String.self, forKey: .sourceIdentityHashHex)
         createdAt = try c.decode(Double.self, forKey: .createdAt)
     }
 }

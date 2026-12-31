@@ -76,6 +76,25 @@ CONTENT_TOKENS = {
 }
 
 
+def _raw_string_end(text: str, index: int) -> int | None:
+    """Return the end of a raw Swift string beginning at ``index``."""
+    if index >= len(text) or text[index] != "#":
+        return None
+    cursor = index
+    hashes = 0
+    while cursor < len(text) and text[cursor] == "#":
+        hashes += 1
+        cursor += 1
+    if cursor >= len(text) or text[cursor] != '"':
+        return None
+    triple = text.startswith('"""', cursor)
+    quote_length = 3 if triple else 1
+    delimiter = text[cursor:cursor + quote_length] + "#" * hashes
+    content_start = cursor + quote_length
+    end = text.find(delimiter, content_start)
+    return len(text) if end < 0 else end + len(delimiter)
+
+
 def _first_token(inner: str) -> str | None:
     """The leading identifier of a Swift expression, if any.
 
@@ -129,6 +148,11 @@ def _iter_log_calls(text: str) -> list[tuple[int, int, str]]:
             in_block_comment = 1
             i += 2
             continue
+        if ch == "#":
+            raw_end = _raw_string_end(text, i)
+            if raw_end is not None:
+                i = raw_end
+                continue
         if ch == '"':
             if text.startswith('"""', i):
                 end = text.find('"""', i + 3)
@@ -191,6 +215,11 @@ def _extract_balanced_args(text: str, open_paren: int):
             in_block_comment = 1
             i += 2
             continue
+        if ch == "#":
+            raw_end = _raw_string_end(text, i)
+            if raw_end is not None:
+                i = raw_end
+                continue
         if ch == '"':
             if text.startswith('"""', i):
                 end = text.find('"""', i + 3)
@@ -401,6 +430,109 @@ def _content_bearing_interpolations(
     return flagged
 
 
+def _top_level_arguments(arg: str) -> list[str]:
+    """Split a call argument list without splitting nested calls or literals."""
+    arguments: list[str] = []
+    start = 0
+    depth = 0
+    index = 0
+    in_line_comment = False
+    in_block_comment = 0
+    in_string = False
+    while index < len(arg):
+        char = arg[index]
+        next_char = arg[index + 1] if index + 1 < len(arg) else ""
+        if in_line_comment:
+            if char == "\n":
+                in_line_comment = False
+            index += 1
+            continue
+        if in_block_comment:
+            if char == "/" and next_char == "*":
+                in_block_comment += 1
+                index += 2
+            elif char == "*" and next_char == "/":
+                in_block_comment -= 1
+                index += 2
+            else:
+                index += 1
+            continue
+        if in_string:
+            if char == "\\":
+                index += 2
+            elif char == '"':
+                in_string = False
+                index += 1
+            else:
+                index += 1
+            continue
+        if char == "/" and next_char == "/":
+            in_line_comment = True
+            index += 2
+            continue
+        if char == "/" and next_char == "*":
+            in_block_comment = 1
+            index += 2
+            continue
+        if char == "#":
+            raw_end = _raw_string_end(arg, index)
+            if raw_end is not None:
+                index = raw_end
+                continue
+        if char == '"':
+            in_string = True
+            index += 1
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            arguments.append(arg[start:index])
+            start = index + 1
+        index += 1
+    arguments.append(arg[start:])
+    return arguments
+
+
+def _direct_content_arguments(
+    arg: str,
+    file_text: str | None = None,
+    call_index: int = 0,
+) -> list[str]:
+    """Find content variables passed directly, not only in interpolation."""
+    flagged: list[str] = []
+    content_tokens = CONTENT_TOKENS | {"fields", "fieldsData", "rawField", "data", "frame"}
+    for candidate in _top_level_arguments(arg):
+        candidate = candidate.strip()
+        if not candidate or candidate[0] == '"':
+            continue
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)", candidate)
+        if not match:
+            continue
+        token = match.group(1)
+        rest = candidate[match.end():].lstrip()
+        if token == "String":
+            described = re.search(r"String\(describing:\s*([A-Za-z_][A-Za-z0-9_.]*)\)", candidate)
+            if described and described.group(1).split(".")[-1] in content_tokens | {"message"}:
+                flagged.append(candidate)
+            continue
+        if token == "message":
+            if rest.startswith(".diagnosticLabel"):
+                continue
+            if file_text is not None and _enclosing_scope_declares_string(
+                file_text, call_index, token
+            ):
+                continue
+            flagged.append(candidate)
+            continue
+        if token in content_tokens:
+            if rest.startswith((".count", ".utf8.count", ".length", ".size", ".isEmpty")):
+                continue
+            flagged.append(candidate)
+    return flagged
+
+
 class NoMessageContentInLogsTests(unittest.TestCase):
     # ── 1. The production inbound line: metadata only ──────────────────
 
@@ -476,9 +608,10 @@ class NoMessageContentInLogsTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             for start, _end, arg in _iter_log_calls(text):
                 lineno = text.count("\n", 0, start) + 1
-                for bad in _content_bearing_interpolations(
+                bad_values = _content_bearing_interpolations(
                     arg, file_text=text, call_index=start
-                ):
+                ) + _direct_content_arguments(arg, file_text=text, call_index=start)
+                for bad in bad_values:
                     offenders.append(f"{rel}:{lineno}: {bad.strip()}")
         self.assertEqual(
             offenders,
@@ -617,6 +750,19 @@ class NoMessageContentInLogsTests(unittest.TestCase):
             ["\\(payload)"],
             "NSLog content interpolation not flagged",
         )
+
+    def test_direct_content_arguments_are_caught(self) -> None:
+        source = (
+            'DiagLog.log(content)\n'
+            'logger.info("value", payload)\n'
+            'logger.info("length=\\(content.count)")\n'
+        )
+        calls = _iter_log_calls(source)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(_iter_log_calls('let hint = #"DiagLog.log(content)"#\\n'), [])
+        self.assertEqual(_direct_content_arguments(calls[0][2]), ["content"])
+        self.assertEqual(_direct_content_arguments(calls[1][2]), ["payload"])
+        self.assertEqual(_direct_content_arguments(calls[2][2]), [])
 
 
 if __name__ == "__main__":

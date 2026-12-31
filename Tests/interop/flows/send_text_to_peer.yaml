@@ -9,12 +9,12 @@
 #   TEXT          — message body to send.
 #
 # Output:
-#   tests/interop/screenshots/01-chats.png            — landed Chats tab
-#   tests/interop/screenshots/02-network.png          — Contacts → Network filter
-#   tests/interop/screenshots/03-node-details.png     — Sideband node details
-#   tests/interop/screenshots/04-chat-empty.png       — empty conversation
-#   tests/interop/screenshots/05-typed.png            — input populated
-#   tests/interop/screenshots/06-sent.png             — post-send (delivery
+#   screenshots/01-chats.png            — landed Chats tab
+#   screenshots/02-network.png          — Contacts → Network filter
+#   screenshots/03-node-details.png     — Sideband node details
+#   screenshots/04-chat-empty.png       — empty conversation
+#   screenshots/05-typed.png            — input populated
+#   screenshots/06-sent.png             — post-send (delivery
 #                                                       indicator visible)
 appId: network.columba.Columba
 env:

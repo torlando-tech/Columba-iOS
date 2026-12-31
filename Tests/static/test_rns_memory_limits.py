@@ -1,12 +1,10 @@
 """Exercise the RNS memory caps and the `[MEM]` table census without loading RNS.
 
-The functions are extracted from `app/rns_bridge.py` by AST and run against a
-stub `RNS.Transport`, so the assertions cover the real code paths that run in
-the Network Extension. Run:
+The real import-safe bridge runs against a stub `RNS.Transport`, so the
+assertions cover the code paths that run in the Network Extension. Run:
 
     python3 -m unittest Tests.static.test_rns_memory_limits
 """
-import ast
 import os
 import tempfile
 import types
@@ -14,29 +12,9 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+
+from Tests.static.bridge_test_support import load_bridge
 from unittest import mock
-
-SOURCE = Path(__file__).resolve().parents[2] / 'app/rns_bridge.py'
-FUNCTIONS = {
-    '_apply_memory_limits',
-    '_start_census_thread',
-    '_table_census',
-    '_census_line',
-    '_ne_diag_path',
-    '_diag_append',
-    '_peak_rss_bytes',
-    '_heap_top_types',
-    '_trace_top_sites',
-    '_step_line',
-    '_arm_alloc_trace',
-    '_step_poll',
-    '_start_step_watchdog',
-}
-ASSIGNMENTS = {'_MEMORY_LIMITS', '_DIAG_PATH', '_MEMORY_LIMITS_DISABLED_ENV',
-               '_CENSUS_EVERY_SECONDS', '_CENSUS_STARTED',
-               '_STEP_WATCHDOG_INTERVAL', '_STEP_THRESHOLD_BYTES',
-               '_STEP_TOP_TYPES', '_TRACE_ALLOC_ENV', '_STEP_WATCHDOG_STARTED'}
-
 
 class FakeTransport16:
     """RNS >= 1.6.0 shape: PATH_TIMEOUT + the unused-pool target."""
@@ -59,13 +37,6 @@ class FakeTransport14:
 
 
 def build_namespace(transport_cls=FakeTransport16):
-    tree = ast.parse(SOURCE.read_text())
-    nodes = [
-        n for n in tree.body
-        if (isinstance(n, ast.FunctionDef) and n.name in FUNCTIONS)
-        or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ASSIGNMENTS for t in n.targets))
-        or (isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id in ASSIGNMENTS)
-    ]
     # Fresh subclass per namespace: the caps test mutates class attributes and
     # must not leak into the tests that assert the untouched RNS defaults.
     transport = type('FakeTransport', (), dict(vars(transport_cls)))
@@ -87,8 +58,7 @@ def build_namespace(transport_cls=FakeTransport16):
         '_state': {},
         '_DIAG_PATH': [],
     }
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), 'rns_bridge.py', 'exec'), ns)
-    return ns
+    return load_bridge(ns)
 
 
 class MemoryLimitTests(unittest.TestCase):

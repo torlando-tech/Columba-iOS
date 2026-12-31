@@ -363,17 +363,9 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
             .appendingPathComponent("columba-truthful-propagation-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        try? fm.removeItem(atPath: url.path + "-wal")
-        try? fm.removeItem(atPath: url.path + "-shm")
-    }
-
     func testQueuedSendRemainsPendingUntilLifecycleCallback() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let viewModel = MessagingViewModel(
@@ -396,6 +388,487 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         XCTAssertEqual(stored.state, LXMessageState.sending.rawValue)
     }
 
+    @MainActor
+    func testCanonicalLiveSendUpdatesOpenChatAfterReloadOnDelivery() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in
+                .queued(messageHash: canonicalID, sendId: "live-send-1")
+            }
+        )
+        let accepted = await viewModel.sendMessage(text: "live canonical")
+        XCTAssertTrue(accepted)
+        await viewModel.loadMessages()
+        let reloaded = try XCTUnwrap(viewModel.messages.last)
+        XCTAssertEqual(reloaded.id, canonicalID)
+        XCTAssertEqual(reloaded.deliveryStatus, .sending)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "live-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.last?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.last?.deliveryStatus, .delivered)
+        XCTAssertEqual(viewModel.messages.last?.id, canonicalID)
+    }
+
+    @MainActor
+    func testEmptyHashAdmissionResolvesOptimisticBubbleBySendId() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "empty-hash-send-1") }
+        )
+        let accepted = await viewModel.sendMessage(text: "empty hash admission")
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(viewModel.messages.last?.deliveryStatus, .sending)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "empty-hash-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.last?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.last?.deliveryStatus, .delivered)
+        // The handler updates the bubble without persisting; the reload
+        // retry must rekey the optimistic row via `applyDeliveryProof`.
+        await viewModel.loadMessages()
+        let storedRecord = try await repository.getMessageRecord(id: canonicalHash)
+        XCTAssertEqual(try XCTUnwrap(storedRecord).state, LXMessageState.delivered.rawValue)
+    }
+
+    @MainActor
+    func testBufferedProofRetriesViaApplyDeliveryProofWithSendId() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "retry-send-1") }
+        )
+        let accepted = await viewModel.sendMessage(text: "retry proof")
+        XCTAssertTrue(accepted)
+        // Neither notification persists (persisted: false), so both proofs
+        // stay buffered while the durable row remains `.sending`; the
+        // reload retry must resolve it via `applyDeliveryProof` + `sendId`.
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "failed", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "retry-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.hasPendingDeliveryProof(for: canonicalHash) { break }
+            await Task.yield()
+        }
+        XCTAssertTrue(viewModel.hasPendingDeliveryProof(for: canonicalHash))
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "retry-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.last?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.last?.deliveryStatus, .delivered)
+        XCTAssertTrue(viewModel.hasPendingDeliveryProof(for: canonicalHash))
+        await viewModel.loadMessages()
+        XCTAssertFalse(viewModel.hasPendingDeliveryProof(for: canonicalHash))
+        let storedRecord = try await repository.getMessageRecord(id: canonicalHash)
+        XCTAssertEqual(try XCTUnwrap(storedRecord).state, LXMessageState.delivered.rawValue)
+    }
+    @MainActor
+    func testReopenedConversationResolvesPendingSendIdOnDelivery() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reopen-send-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reopen delivery")
+        XCTAssertTrue(accepted)
+        let optimistic = try XCTUnwrap(firstViewModel!.messages.last)
+        XCTAssertEqual(optimistic.deliveryStatus, .sending)
+        XCTAssertNotEqual(optimistic.id, canonicalID)
+        firstViewModel = nil
+
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.id, optimistic.id)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "reopen-send-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "reopen-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.id == canonicalID { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+        let optimisticIDData = try XCTUnwrap(Data(hexString: optimistic.id))
+        let optimisticRecord = try await repository.getMessage(id: optimisticIDData)
+        XCTAssertNil(optimisticRecord)
+        let canonicalRecord = try await repository.getMessage(id: canonicalHash)
+        XCTAssertNotNil(canonicalRecord)
+        XCTAssertEqual(viewModel.currentMessage(for: optimistic).id, canonicalID)
+    }
+
+    @MainActor
+    func testReopenedConversationResolvesPendingSendIdOnFailure() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reopen-fail-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reopen failure")
+        XCTAssertTrue(accepted)
+        firstViewModel = nil
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .failed, method: .propagated, sendId: "reopen-fail-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "failed", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "reopen-fail-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .failed { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .failed)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+    }
+
+    @MainActor
+    func testReopenedPendingProofsResolveOutOfOrder() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let conversation = Data(repeating: 0x72, count: 16)
+        let firstOptimistic = Data(repeating: 0x91, count: 32)
+        let secondOptimistic = Data(repeating: 0x92, count: 32)
+        let firstCanonical = Data(repeating: 0x93, count: 32)
+        let secondCanonical = Data(repeating: 0x94, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: firstOptimistic, sendId: "order-a")
+        try await saveOptimisticOutbound(repository, optimisticHash: secondOptimistic, sendId: "order-b")
+        let viewModel = MessagingViewModel(
+            conversationHash: conversation,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 2)
+        let secondApplied = try await repository.applyDeliveryProof(
+            canonicalHash: secondCanonical, state: .delivered, method: .propagated, sendId: "order-b"
+        )
+        XCTAssertTrue(secondApplied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": secondCanonical, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "order-b",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first(where: { $0.id == secondCanonical.map { String(format: "%02x", $0) }.joined() }) != nil { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 2)
+        XCTAssertEqual(viewModel.messages.first(where: { $0.id == firstOptimistic.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .sending)
+        let firstApplied = try await repository.applyDeliveryProof(
+            canonicalHash: firstCanonical, state: .failed, method: .propagated, sendId: "order-a"
+        )
+        XCTAssertTrue(firstApplied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": firstCanonical, "state": "failed", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "order-a",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first(where: { $0.id == firstCanonical.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus == .failed { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 2)
+        XCTAssertEqual(viewModel.messages.first(where: { $0.id == firstCanonical.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .failed)
+        XCTAssertEqual(viewModel.messages.first(where: { $0.id == secondCanonical.map { String(format: "%02x", $0) }.joined() })?.deliveryStatus, .delivered)
+    }
+
+    @MainActor
+    func testReopenedCanonicalLiveSendUpdatesByHash() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: canonicalID, sendId: "reopen-live-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reopen canonical")
+        XCTAssertTrue(accepted)
+        firstViewModel = nil
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "reopen-live-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalID)
+    }
+
+    @MainActor
+    func testLegacyOptimisticRowWithoutSendIdGetsNoGuessedAlias() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let conversation = Data(repeating: 0x72, count: 16)
+        let optimisticHash = Data(repeating: 0x95, count: 32)
+        let canonicalHash = Data(repeating: 0x96, count: 32)
+        let message = LXMessage(
+            destinationHash: conversation, sourceIdentity: nil,
+            content: Data("legacy".utf8), desiredMethod: .opportunistic
+        )
+        message.hash = optimisticHash
+        message.state = .sending
+        message.receivingInterface = MessageRepository.optimisticOutboundMarker
+        try await repository.saveMessage(message)
+        let viewModel = MessagingViewModel(
+            conversationHash: conversation,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        let optimisticID = try XCTUnwrap(viewModel.messages.first?.id)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "someone-else"
+        )
+        XCTAssertFalse(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": false,
+                "deliveryMethod": "propagated", "sendId": "someone-else",
+            ]
+        )
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(viewModel.messages.first?.id, optimisticID)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+    }
+
+    @MainActor
+    func testRepeatedReloadsKeepSinglePendingBubble() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x41, count: 16)
+        let canonicalHash = Data(repeating: 0x42, count: 32)
+        var firstViewModel: MessagingViewModel? = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "reload-send-1") }
+        )
+        let accepted = await firstViewModel!.sendMessage(text: "reload twice")
+        XCTAssertTrue(accepted)
+        firstViewModel = nil
+        let viewModel = MessagingViewModel(
+            conversationHash: destination,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "reload-send-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "reload-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.count, 1)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+    }
+
+    @MainActor
+    func testPendingProofResolvesBubbleLoadedByPagination() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let conversation = Data(repeating: 0x72, count: 16)
+        let optimisticHash = Data(repeating: 0x97, count: 32)
+        let canonicalHash = Data(repeating: 0x98, count: 32)
+        let optimistic = LXMessage(
+            destinationHash: conversation, sourceIdentity: nil,
+            content: Data("paged".utf8), desiredMethod: .opportunistic
+        )
+        optimistic.hash = optimisticHash
+        optimistic.state = .sending
+        optimistic.timestamp = 1_000
+        optimistic.receivingInterface = MessageRepository.optimisticOutboundMarker
+        optimistic.sendId = "paged-send-1"
+        try await repository.saveMessage(optimistic)
+        for index in 0..<50 {
+            var byte = UInt8(0xa0 + index)
+            let inbound = LXMessage(
+                destinationHash: conversation, sourceIdentity: nil,
+                content: Data("newer \(index)".utf8), desiredMethod: .opportunistic
+            )
+            inbound.hash = Data(repeating: byte, count: 32)
+            inbound.sourceHash = conversation
+            inbound.incoming = true
+            inbound.state = .delivered
+            inbound.timestamp = 2_000 + Double(index)
+            try await repository.saveMessage(inbound)
+        }
+        let viewModel = MessagingViewModel(
+            conversationHash: conversation,
+            repository: repository,
+            appServices: AppServices(),
+            identity: Identity(),
+            outboundSendOperation: { _ in .queued(messageHash: "", sendId: "unused") }
+        )
+        await viewModel.loadMessages()
+        XCTAssertEqual(viewModel.messages.count, 50)
+        let loadedMore = await viewModel.loadMoreMessages()
+        XCTAssertTrue(loadedMore)
+        XCTAssertEqual(viewModel.messages.count, 51)
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .sending)
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: canonicalHash, state: .delivered, method: .propagated, sendId: "paged-send-1"
+        )
+        XCTAssertTrue(applied)
+        NotificationCenter.default.post(
+            name: Notification.Name("ColumbaPythonDelivery"),
+            object: nil,
+            userInfo: [
+                "messageHash": canonicalHash, "state": "delivered", "persisted": true,
+                "deliveryMethod": "propagated", "sendId": "paged-send-1",
+            ]
+        )
+        for _ in 0..<1_000 {
+            if viewModel.messages.first?.deliveryStatus == .delivered { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(viewModel.messages.first?.deliveryStatus, .delivered)
+        XCTAssertEqual(viewModel.messages.first?.id, canonicalHash.map { String(format: "%02x", $0) }.joined())
+    }
     func testExplicitRelayClearFailsClosedWhenBackendIsUnavailable() async {
         let manager = PropagationNodeManager(appServices: AppServices())
         manager.autoSelectEnabled = true
@@ -500,8 +973,7 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
 
     func testPersistedSnapshotReportsReducedStateAndMethod() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let hash = Data(repeating: 0x71, count: 32)
         let message = LXMessage(
             destinationHash: Data(repeating: 0x72, count: 16),
@@ -524,6 +996,207 @@ final class TruthfulPropagationLifecycleTests: XCTestCase {
         let snapshot = try XCTUnwrap(persistedSnapshot)
         XCTAssertEqual(snapshot.state, .delivered)
         XCTAssertEqual(snapshot.method, .propagated)
+    }
+
+    private func saveOptimisticOutbound(
+        _ repository: MessageRepository,
+        optimisticHash: Data,
+        sendId: String
+    ) async throws {
+        let message = LXMessage(
+            destinationHash: Data(repeating: 0x72, count: 16),
+            sourceIdentity: nil,
+            content: Data("optimistic".utf8),
+            desiredMethod: .opportunistic
+        )
+        message.hash = optimisticHash
+        message.state = .sending
+        message.receivingInterface = MessageRepository.optimisticOutboundMarker
+        message.sendId = sendId
+        try await repository.saveMessage(message)
+    }
+
+    func testEmptyHashAdmissionDeliveryProofResolvesOptimisticRow() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let optimisticHash = Data(repeating: 0x81, count: 32)
+        let realHash = Data(repeating: 0x82, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-1")
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-1"
+        )
+        XCTAssertTrue(applied)
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
+        XCTAssertNil(resolved?.sendId)
+    }
+
+    func testEmptyHashAdmissionFailureProofResolvesOptimisticRow() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let optimisticHash = Data(repeating: 0x83, count: 32)
+        let realHash = Data(repeating: 0x84, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-2")
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .failed, method: .opportunistic, sendId: "send-2"
+        )
+        XCTAssertTrue(applied)
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .failed)
+    }
+
+    func testDeliveryProofMatchesOptimisticRowBySendIdNotAge() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let firstOptimisticHash = Data(repeating: 0x87, count: 32)
+        let secondOptimisticHash = Data(repeating: 0x88, count: 32)
+        let realHash = Data(repeating: 0x89, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: firstOptimisticHash, sendId: "send-first")
+        try await saveOptimisticOutbound(repository, optimisticHash: secondOptimisticHash, sendId: "send-second")
+
+        // The second send completes first: its proof must rekey only its row.
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-second"
+        )
+        XCTAssertTrue(applied)
+        let firstAfterProof = try await repository.getMessage(id: firstOptimisticHash)
+        let secondAfterProof = try await repository.getMessage(id: secondOptimisticHash)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(firstAfterProof)
+        XCTAssertNil(secondAfterProof)
+        XCTAssertEqual(resolved?.state, .delivered)
+    }
+
+    func testDeliveryProofWithoutSendIdDoesNotGuessAmongPendingRows() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let firstOptimisticHash = Data(repeating: 0x8a, count: 32)
+        let secondOptimisticHash = Data(repeating: 0x8b, count: 32)
+        let realHash = Data(repeating: 0x8c, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: firstOptimisticHash, sendId: "send-a")
+        try await saveOptimisticOutbound(repository, optimisticHash: secondOptimisticHash, sendId: "send-b")
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic
+        )
+        XCTAssertFalse(applied)
+        let firstAfterProof = try await repository.getMessage(id: firstOptimisticHash)
+        let secondAfterProof = try await repository.getMessage(id: secondOptimisticHash)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(firstAfterProof)
+        XCTAssertNotNil(secondAfterProof)
+        XCTAssertNil(resolved)
+    }
+
+    func testDeliveryProofWithoutSendIdDoesNotRekeySinglePendingRow() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let optimisticHash = Data(repeating: 0x8d, count: 32)
+        let realHash = Data(repeating: 0x8e, count: 32)
+        try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-only")
+
+        // A legacy proof without sendId must not rekey even the only pending
+        // row: it may belong to a different send.
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic
+        )
+        XCTAssertFalse(applied)
+        let pendingAfterProof = try await repository.getMessage(id: optimisticHash)
+        let resolvedAfterProof = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(pendingAfterProof)
+        XCTAssertNil(resolvedAfterProof)
+    }
+
+    func testRetriedMessageKeepsNewSendIdAndResolvesOnDeliveryProof() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let repository = try temporaryMessageRepository(at: databaseURL)
+        let destination = Data(repeating: 0x72, count: 16)
+        let failedHash = Data(repeating: 0x91, count: 32)
+        let optimisticHash = Data(repeating: 0x92, count: 32)
+        let realHash = Data(repeating: 0x93, count: 32)
+
+        let failed = LXMessage(
+            destinationHash: destination,
+            sourceIdentity: nil,
+            content: Data("retry me".utf8),
+            desiredMethod: .opportunistic
+        )
+        failed.hash = failedHash
+        failed.state = .failed
+        failed.method = .opportunistic
+        failed.sendId = "original-send"
+        try await repository.saveMessage(failed)
+
+        // Stage the retry, then replace it with the optimistic queued row
+        // carrying the new send's durable sendId.
+        let staged = LXMessage(
+            destinationHash: destination,
+            sourceIdentity: nil,
+            content: Data("retry me".utf8),
+            desiredMethod: .opportunistic
+        )
+        // A retry reuses the failed row's ID while staging.
+        staged.hash = failedHash
+        staged.state = .sending
+        try await repository.stageRetry(staged, replacing: failedHash)
+
+        let queued = LXMessage(
+            destinationHash: destination,
+            sourceIdentity: nil,
+            content: Data("retry me".utf8),
+            desiredMethod: .opportunistic
+        )
+        queued.hash = optimisticHash
+        queued.state = .sending
+        queued.receivingInterface = MessageRepository.optimisticOutboundMarker
+        queued.sendId = "retry-send"
+        try await repository.replaceMessage(queued, replacing: failedHash)
+
+        let replaced = try await repository.getMessage(id: optimisticHash)
+        XCTAssertEqual(replaced?.sendId, "retry-send")
+        XCTAssertEqual(replaced?.state, .sending)
+
+        let applied = try await repository.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "retry-send"
+        )
+        XCTAssertTrue(applied)
+        let optimisticAfterProof = try await repository.getMessage(id: optimisticHash)
+        XCTAssertNil(optimisticAfterProof)
+        let resolved = try await repository.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
+    }
+    func testReloadAfterProcessDeathReconcilesPendingSendIdLinkage() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        let optimisticHash = Data(repeating: 0x85, count: 32)
+        let realHash = Data(repeating: 0x86, count: 32)
+        do {
+            let repository = try MessageRepository(grdbPath: databaseURL.path)
+            try await saveOptimisticOutbound(repository, optimisticHash: optimisticHash, sendId: "send-3")
+            try await repository.closeForTesting()
+        }
+        // Simulate process death: a fresh repository over the same store.
+        let reloaded = try temporaryMessageRepository(at: databaseURL)
+        let pending = try await reloaded.getMessage(id: optimisticHash)
+        XCTAssertNotNil(pending)
+        XCTAssertEqual(pending?.state, .sending)
+        XCTAssertEqual(pending?.sendId, "send-3")
+
+        let applied = try await reloaded.applyDeliveryProof(
+            canonicalHash: realHash, state: .delivered, method: .opportunistic, sendId: "send-3"
+        )
+        XCTAssertTrue(applied)
+        let resolved = try await reloaded.getMessage(id: realHash)
+        XCTAssertNotNil(resolved)
+        XCTAssertEqual(resolved?.state, .delivered)
     }
 
     func testDefaultDeliveryMethodControlsInitialWireMethodAndRelayRetry() {
@@ -626,17 +1299,10 @@ final class MessageDetailAliasTests: XCTestCase {
             .appendingPathComponent("columba-detail-alias-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(atPath: url.path + "-shm")
-        try? FileManager.default.removeItem(atPath: url.path + "-wal")
-    }
-
     @MainActor
     func testPublicSendBuffersProofBeforeAliasAndRefreshesOpenDetail() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x41, count: 16)
         let canonicalHash = Data(repeating: 0x42, count: 32)
         let canonicalID = canonicalHash.map { String(format: "%02x", $0) }.joined()
@@ -658,6 +1324,7 @@ final class MessageDetailAliasTests: XCTestCase {
                         "state": "delivered",
                         "persisted": false,
                         "deliveryMethod": "propagated",
+                        "sendId": "early-send-1",
                     ]
                 )
                 for _ in 0..<1_000 {
@@ -671,7 +1338,7 @@ final class MessageDetailAliasTests: XCTestCase {
                 guard viewModel.hasPendingDeliveryProof(for: canonicalHash) else {
                     throw NSError(domain: "MessageDetailAliasTests", code: 2)
                 }
-                return .queued(messageHash: canonicalID)
+                return .queued(messageHash: "", sendId: "early-send-1")
             }
         )
 
@@ -701,12 +1368,6 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
             .appendingPathComponent("columba-atomic-retry-\(UUID().uuidString).sqlite")
     }
 
-    private func removeDatabase(at url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(atPath: url.path + "-shm")
-        try? FileManager.default.removeItem(atPath: url.path + "-wal")
-    }
-
     private func rawMessageSnapshot(_ queue: DatabaseQueue, id: Data) throws -> [String: String] {
         try queue.read { db in
             let row = try XCTUnwrap(
@@ -721,8 +1382,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testInboundPropagatedMethodPersistsForMessageDetails() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let source = Data(repeating: 0x31, count: 16)
         let messageHash = Data(repeating: 0x32, count: 32)
         let message = RNSAPI.LXMessage(
@@ -747,8 +1407,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testUnknownInboundMethodDoesNotRenderAsOpportunistic() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let source = Data(repeating: 0x33, count: 16)
         let messageHash = Data(repeating: 0x34, count: 32)
         let message = RNSAPI.LXMessage(
@@ -773,9 +1432,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testUnknownInboundMethodDoesNotUseCorrectiveUpdate() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let inspectionQueue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try inspectionQueue.close() }
         try await inspectionQueue.write { db in
             try db.execute(sql: """
                 CREATE TRIGGER reject_unknown_method_correction
@@ -811,9 +1470,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testUnknownInboundInsertFailureRollsBackConversation() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let inspectionQueue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try inspectionQueue.close() }
         try await inspectionQueue.write { db in
             try db.execute(sql: """
                 CREATE TRIGGER reject_unknown_method_insert
@@ -853,8 +1512,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testPaperInboundMethodPersistsForMessageDetails() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let source = Data(repeating: 0x35, count: 16)
         let messageHash = Data(repeating: 0x36, count: 32)
         let message = RNSAPI.LXMessage(
@@ -879,8 +1537,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testAnnouncedNameAtomicallyReplacesGeneratedFallback() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data([0x05, 0xc5, 0x7e, 0x42] + Array(repeating: 0xaa, count: 12))
 
         try await repository.ensureConversation(destination, displayName: "Peer 05c57e42")
@@ -897,8 +1554,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testCachedAnnouncedNameAtomicallyFillsNewContactConversation() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data([0x42, 0x42, 0x42, 0x42] + Array(repeating: 0xbb, count: 12))
 
         try await repository.ensureConversation(destination, displayName: nil)
@@ -917,8 +1573,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testAnnouncedNameCompareAndSetPreservesCurrentCustomName() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data([0x05, 0xc5, 0x7e, 0x42] + Array(repeating: 0xaa, count: 12))
 
         try await repository.ensureConversation(destination, displayName: "Peer 05c57e42")
@@ -936,9 +1591,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testRetryReplacementRekeysExactlyOneDurableRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let queue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try queue.close() }
         let destination = Data(repeating: 0x11, count: 16)
         let oldHash = Data(repeating: 0x22, count: 32)
         let canonicalHash = Data(repeating: 0x33, count: 32)
@@ -995,8 +1650,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testMissingRetrySourceDoesNotCreateCanonicalRow() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let canonicalHash = Data(repeating: 0x44, count: 32)
         let message = RNSAPI.LXMessage(
             destinationHash: Data(repeating: 0x55, count: 16),
@@ -1020,9 +1674,9 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testReplacementRollsBackAfterPostUpdateFailure() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let queue = try DatabaseQueue(path: databaseURL.path)
+        addTeardownBlock { try queue.close() }
         let destination = Data(repeating: 0x81, count: 16)
         let oldHash = Data(repeating: 0x82, count: 32)
         let canonicalHash = Data(repeating: 0x83, count: 32)
@@ -1075,8 +1729,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testInterruptedRetryIsRecoveredAsUserVisibleFailure() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x61, count: 16)
         let retryHash = Data(repeating: 0x62, count: 32)
         let retry = RNSAPI.LXMessage(
@@ -1113,8 +1766,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testRecoveredCanonicalRetryKeepsStorageIdentityForRetryAndDelete() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x73, count: 16)
         let storageHash = Data(repeating: 0x74, count: 32)
         let canonicalHash = Data(repeating: 0x75, count: 32)
@@ -1154,8 +1806,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testDeliveryProofRekeysCanonicalUncertainRetryWithoutOpenViewModel() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x76, count: 16)
         let storageHash = Data(repeating: 0x77, count: 32)
         let canonicalHash = Data(repeating: 0x78, count: 32)
@@ -1204,8 +1855,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testDeliveryProofRemovesCanonicalCollisionAliasAndWarning() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x7c, count: 16)
         let storageHash = Data(repeating: 0x7d, count: 32)
         let canonicalHash = Data(repeating: 0x7e, count: 32)
@@ -1247,8 +1897,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testReloadedOptimisticFailureIsNotTargetSafeAndCanBeStaged() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x79, count: 16)
         let oldHash = Data(repeating: 0x7a, count: 32)
         let optimisticHash = Data(repeating: 0x7b, count: 32)
@@ -1279,8 +1928,7 @@ final class MessageRepositoryAtomicReplacementTests: XCTestCase {
 
     func testNonAppSendingRowIsNotRecovered() async throws {
         let databaseURL = temporaryDatabaseURL()
-        defer { removeDatabase(at: databaseURL) }
-        let repository = try MessageRepository(grdbPath: databaseURL.path)
+        let repository = try temporaryMessageRepository(at: databaseURL)
         let destination = Data(repeating: 0x71, count: 16)
         let retryHash = Data(repeating: 0x72, count: 32)
         let retry = RNSAPI.LXMessage(

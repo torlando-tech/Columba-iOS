@@ -31,10 +31,6 @@
 
 import Foundation
 
-/// App Group identifier shared between the main app and the Network Extension.
-/// Defined here because `Sources/Shared` is compiled into both targets.
-public let appGroupIdentifier = "group.network.columba.Columba"
-
 /// Identifiers shared between the Columba app target and the
 /// `ColumbaNetworkExtension` so both refer to the same notification
 /// names / UserDefaults keys without duplicating string literals.

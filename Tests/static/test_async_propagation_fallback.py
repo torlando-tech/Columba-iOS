@@ -1,7 +1,7 @@
-import ast
 import copy
 import inspect
 import json
+import subprocess
 import threading
 import time
 import types
@@ -9,9 +9,30 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from Tests.static.bridge_test_support import load_bridge
+from support.python_test_discovery import REGISTRY
+
 
 ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
+
+
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
 
 
 class FakeHash:
@@ -170,12 +191,6 @@ class FakeDestination:
 
 class AsyncPropagationFallbackTests(unittest.TestCase):
     def load_send(self, router, events):
-        tree = ast.parse(BRIDGE.read_text())
-        function = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "send_opportunistic"
-        )
         bridge_lock = threading.Lock()
         runtime_state = {"started": True, "router": router, "destination": object()}
         namespace = {
@@ -193,10 +208,7 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
             "_state": runtime_state,
             "_put": lambda kind, **payload: events.append((kind, payload)),
         }
-        exec(
-            compile(ast.Module(body=[function], type_ignores=[]), str(BRIDGE), "exec"),
-            namespace,
-        )
+        namespace = load_bridge(namespace)
         self.loaded_bridge_lock = bridge_lock
         self.loaded_runtime_state = runtime_state
         return namespace["send_opportunistic"]
@@ -559,7 +571,6 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
         message_repository = (
             ROOT / "Sources/ColumbaApp/Services/MessageRepository.swift"
         ).read_text()
-        ci_workflow = (ROOT / ".github/workflows/tests.yml").read_text()
         for source in (python_bridge, rns_backend, python_backend):
             self.assertIn("method:", source)
         self.assertIn("method: acceptedMethod", app_services)
@@ -577,7 +588,17 @@ class AsyncPropagationFallbackTests(unittest.TestCase):
         self.assertIn(") async throws -> Bool", message_repository)
         self.assertIn("let rowUpdated = try await repository.updateMessageState", messaging_view_model)
         self.assertIn("if rowUpdated, pendingDeliveryProofs[hashHex] == proof", messaging_view_model)
-        self.assertIn("Tests.static.test_async_propagation_fallback", ci_workflow)
+        self.assertEqual(
+            ("static", "unittest"),
+            REGISTRY["Tests/static/test_async_propagation_fallback.py"],
+        )
+        self.assertIn("Tests.static.test_async_propagation_fallback", static_unittest_modules())
+        ci_workflow = (ROOT / ".github/workflows/tests.yml").read_text()
+        self.assertIn(
+            'module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"',
+            ci_workflow,
+        )
+        self.assertIn('python3 -B -m unittest -v "${modules[@]}"', ci_workflow)
 
     def test_default_delivery_method_controls_wire_request(self):
         view_model = (

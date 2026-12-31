@@ -5,15 +5,15 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import importlib.util
 from pathlib import Path
-import sys
 import types
 import unittest
 from unittest import mock
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+from Tests.static.bridge_test_support import load_bridge_module
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,17 +46,7 @@ def load_bridge():
     )
     rns.Reticulum = type("Reticulum", (), {})
     lxmf = types.ModuleType("LXMF")
-    name = f"rns_bridge_stamp_test_{id(rns)}"
-    spec = importlib.util.spec_from_file_location(name, BRIDGE)
-    module = importlib.util.module_from_spec(spec)
-    old_stdout = sys.stdout
-    try:
-        with mock.patch.dict(sys.modules, {"RNS": rns, "LXMF": lxmf}):
-            assert spec.loader is not None
-            spec.loader.exec_module(module)
-    finally:
-        sys.stdout = old_stdout
-    return module
+    return load_bridge_module({"RNS": rns, "LXMF": lxmf})
 
 
 class NativeJobFixture:
@@ -411,7 +401,8 @@ class NativeKeyStampBridgeTests(unittest.TestCase):
         self.search = self.bridge.RNS.Stamps.native_key_search
 
     def test_registered_key_search_returns_real_derivable_keypair(self):
-        keypair, rounds = self.search(b"material", 1 << 248, lambda: False)
+        with mock.patch.object(X25519PrivateKey, "generate", wraps=X25519PrivateKey.generate) as generate:
+            keypair, rounds = self.search(b"material", 1 << 248, lambda: False)
         private, public = keypair
         self.assertEqual(32, len(private))
         self.assertEqual(32, len(public))
@@ -421,7 +412,15 @@ class NativeKeyStampBridgeTests(unittest.TestCase):
             ),
             public,
         )
-        self.assertGreater(rounds, 0)
+        # StampGenerator counts rejected candidates, excluding the successful one.
+        self.assertEqual(generate.call_count - 1, rounds)
+        self.assertEqual([1], self.jobs.released)
+        self.assertEqual({}, self.jobs.jobs)
+
+    def test_first_key_candidate_success_reports_zero_rounds(self):
+        keypair, rounds = self.search(b"material", 1 << 256, lambda: False)
+        self.assertIsNotNone(keypair)
+        self.assertEqual(0, rounds)
         self.assertEqual([1], self.jobs.released)
         self.assertEqual({}, self.jobs.jobs)
 

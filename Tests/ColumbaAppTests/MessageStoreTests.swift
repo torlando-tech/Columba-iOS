@@ -26,6 +26,29 @@ import UIKit
 #endif
 @testable import ColumbaApp
 
+extension XCTestCase {
+    /// SQLite readers can outlive the test method through notification tasks.
+    /// Close the pools explicitly, even when the test throws, before unlinking.
+    func temporaryMessageRepository(at url: URL) throws -> MessageRepository {
+        let repository = try MessageRepository(grdbPath: url.path)
+        addTeardownBlock {
+            try await repository.closeForTesting()
+            try Self.removeSQLiteFixture(at: url)
+        }
+        return repository
+    }
+
+    static func removeSQLiteFixture(at url: URL) throws {
+        for suffix in ["", "-wal", "-shm"] {
+            do {
+                try FileManager.default.removeItem(atPath: url.path + suffix)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                // Closing the final connection normally removes WAL and SHM.
+            }
+        }
+    }
+}
+
 final class MessageStoreTests: XCTestCase {
     private func temporaryDatabaseURL() -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -58,6 +81,9 @@ final class MessageStoreTests: XCTestCase {
             // The NE writer never touches it (inbound rows keep it NULL), so
             // it is absent from the NE INSERT column list by design.
             "sent_interface",
+            // App-owned extension: durable sendId linkage for optimistic
+            // empty-hash outbound rows. The NE writer never touches it.
+            "send_id",
         ]
         XCTAssertEqual(Set(columns), expected,
                        "messages schema drifted from the NE writer contract")
@@ -77,8 +103,8 @@ final class MessageStoreTests: XCTestCase {
             "method": "INTEGER", "delivery_attempts": "INTEGER", "progress": "DOUBLE",
             "incoming": "INTEGER", "rssi": "DOUBLE", "snr": "DOUBLE", "q": "DOUBLE",
             "ratchet_id": "BLOB", "packed_lxmf": "BLOB", "created_at": "DOUBLE",
-            "updated_at": "DOUBLE", "receiving_interface": "TEXT", "reply_to_id": "TEXT",
-            "reactions_json": "TEXT", "sent_interface": "TEXT",
+            "updated_at": "DOUBLE",             "receiving_interface": "TEXT", "reply_to_id": "TEXT",
+            "reactions_json": "TEXT", "sent_interface": "TEXT", "send_id": "TEXT",
         ]
         XCTAssertEqual(types, expectedTypes, "messages column types drifted")
 
@@ -691,6 +717,54 @@ final class MessageRepositorySuspensionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(afterForeground).displayName, "Announced Peer")
     }
     #endif
+}
+
+// MARK: - Python inbound persistence
+
+@MainActor
+final class PythonInboundPersistenceTests: XCTestCase {
+    func testUnknownPeerMessagePersistsConversationFields() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("columba-python-inbound-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let repository = try MessageRepository(
+            grdbPath: directory.appendingPathComponent("lxmf-swift.db").path
+        )
+        let services = AppServices(messageRepository: repository)
+        let source = Data(repeating: 0xAB, count: 32)
+        let messageID = Data(repeating: 0xCD, count: 32)
+        let messageHash = messageID.map { String(format: "%02x", $0) }.joined()
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let content = "hello from an unknown peer"
+        let previousPrivacySetting = UserDefaults.standard.object(forKey: "block_unknown_senders")
+        UserDefaults.standard.set(false, forKey: "block_unknown_senders")
+        defer {
+            if let previousPrivacySetting {
+                UserDefaults.standard.set(previousPrivacySetting, forKey: "block_unknown_senders")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "block_unknown_senders")
+            }
+        }
+
+        let message = await services.persistInboundFromPython(
+            sourceHash: source,
+            messageHashHex: messageHash,
+            content: content,
+            title: "",
+            fields: nil,
+            method: .opportunistic,
+            timestamp: timestamp
+        )
+
+        XCTAssertNotNil(message)
+        let conversation = try await repository.fetchConversation(source)
+        XCTAssertEqual(conversation?.lastMessagePreview, content)
+        let expectedDisplayName = "Peer " + source.prefix(4).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(conversation?.displayName, expectedDisplayName)
+        let lastMessageAt = try XCTUnwrap(conversation?.lastMessageAt)
+        XCTAssertEqual(lastMessageAt.timeIntervalSince1970, timestamp.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(conversation?.unreadCount, 1)
+    }
 }
 
 // MARK: - Schema introspection helpers (test-only)

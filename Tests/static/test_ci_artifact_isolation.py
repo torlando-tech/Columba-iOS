@@ -25,6 +25,25 @@ def load_checker():
     return module
 
 
+def static_unittest_modules():
+    result = subprocess.run(
+        [
+            "python3",
+            "support/python_test_discovery.py",
+            "modules",
+            "--lane",
+            "static",
+            "--runner",
+            "unittest",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.splitlines()
+
+
 class Completed:
     def __init__(self, stdout=b"", stderr=b"", returncode=0):
         self.stdout = stdout
@@ -828,10 +847,36 @@ class WorkflowContractTests(unittest.TestCase):
             'CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="" '
             'PROVISIONING_PROFILE_SPECIFIER=""'
         )
-        self.assertEqual(workflow.count(signing), 4)
-        self.assertIn("test_host_entitlements_contract", workflow)
-        self.assertIn("test_ci_artifact_isolation", workflow)
-        self.assertIn("test_ios_ble_bridge_contract", workflow)
+        build_commands = ("xcodebuild build", "xcodebuild test", "make swift-concurrency")
+        build_steps = [
+            step
+            for step in workflow.split("      - name:")
+            if any(
+                line.strip().startswith(command)
+                for line in step.splitlines()
+                for command in build_commands
+            )
+        ]
+        self.assertTrue(build_steps)
+        for step in build_steps:
+            self.assertIn(signing, step)
+        self.assertEqual(workflow.count(signing), len(build_steps))
+        selected = static_unittest_modules()
+        for module in (
+            "Tests.static.test_host_entitlements_contract",
+            "Tests.static.test_ci_artifact_isolation",
+            "Tests.static.test_ios_ble_bridge_contract",
+        ):
+            self.assertIn(module, selected)
+        self.assertIn(
+            'module_list="$(python3 support/python_test_discovery.py modules --lane static --runner unittest)"',
+            workflow,
+        )
+        self.assertIn('python3 -B -m unittest -v "${modules[@]}"', workflow)
+        self.assertIn(
+            "$(python3 support/python_test_discovery.py modules --lane static --runner unittest)",
+            workflow,
+        )
         self.assertIn("--allow-empty-simulator-entitlements", workflow)
         self.assertNotIn("CODE_SIGNING_ALLOWED=NO", workflow)
 

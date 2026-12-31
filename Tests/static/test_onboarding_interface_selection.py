@@ -1,5 +1,4 @@
 from pathlib import Path
-import re
 import unittest
 import json
 
@@ -172,7 +171,8 @@ class OnboardingInterfaceSelectionContracts(unittest.TestCase):
         self.assertEqual(catalog["sourceLanguage"], "en")
 
         project = source(ROOT / "Columba.xcodeproj/project.pbxproj")
-        self.assertEqual(project.count("Localizable.xcstrings in Resources"), 2)
+        # The app and startup-memory debug app each have a build file and phase entry.
+        self.assertEqual(project.count("Localizable.xcstrings in Resources"), 4)
         self.assertIn("Localizable.xcstrings */ = {isa = PBXFileReference", project)
 
         welcome = source(ROOT / "Sources/ColumbaApp/Views/Onboarding/WelcomePage.swift")

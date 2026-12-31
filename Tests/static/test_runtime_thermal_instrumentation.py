@@ -5,21 +5,23 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP_SERVICES = ROOT / "Sources/ColumbaApp/Services/AppServices.swift"
+MONITOR = ROOT / "Sources/ColumbaApp/Services/RuntimeActivityMonitor.swift"
 COMPAT = ROOT / "Sources/RNSAPI/Compat.swift"
 
 
 class RuntimeThermalInstrumentationContractTests(unittest.TestCase):
     def setUp(self):
         self.app = APP_SERVICES.read_text(encoding="utf-8")
+        self.monitor = MONITOR.read_text(encoding="utf-8")
         self.compat = COMPAT.read_text(encoding="utf-8")
 
     def test_monitor_samples_cpu_and_thermal_state_at_low_frequency(self):
-        self.assertIn("final class RuntimeActivityMonitor", self.app)
-        self.assertIn("ProcessInfo.thermalStateDidChangeNotification", self.app)
-        self.assertIn("getrusage(RUSAGE_SELF", self.app)
-        self.assertIn("timer.schedule(deadline: .now() + 15, repeating: 15)", self.app)
+        self.assertIn("final class RuntimeActivityMonitor", self.monitor)
+        self.assertIn("ProcessInfo.thermalStateDidChangeNotification", self.monitor)
+        self.assertIn("getrusage(RUSAGE_SELF", self.monitor)
+        self.assertIn("timer.schedule(deadline: .now() + 15, repeating: 15)", self.monitor)
         self.assertRegex(
-            self.app,
+            self.monitor,
             r'\[PERF\].*thermal=.*cpu_pct=.*announce_total=.*path_writes=',
         )
 
@@ -27,8 +29,8 @@ class RuntimeThermalInstrumentationContractTests(unittest.TestCase):
         # Every initialization/reconnect operation gets an independent lease.
         # Failure releases only the operation lease; success retains at most one
         # instance lease, shutdown releases it, and reconnect reacquires.
-        self.assertIn("func acquire() -> Lease", self.app)
-        self.assertIn("func release(_ lease: Lease)", self.app)
+        self.assertIn("func acquire() -> Lease", self.monitor)
+        self.assertIn("func release(_ lease: Lease)", self.monitor)
         self.assertIn("private let runtimeActivityMonitorLeaseHolder = RuntimeActivityMonitorLeaseHolder()", self.app)
         self.assertIn("private func retainRuntimeActivityMonitorLease", self.app)
         self.assertEqual(
@@ -47,9 +49,9 @@ class RuntimeThermalInstrumentationContractTests(unittest.TestCase):
         self.assertIn("reinitializationSucceeded = true", self.app)
         self.assertIn("deinit {", self.app)
         self.assertIn("RuntimeActivityMonitor.shared.release(lease)", self.app)
-        self.assertIn("private var activeGeneration: UInt64?", self.app)
-        self.assertIn('emitSample(reason: "periodic", generation: generation)', self.app)
-        self.assertIn('emitSample(reason: "thermal_change", generation: generation)', self.app)
+        self.assertIn("private var activeGeneration: UInt64?", self.monitor)
+        self.assertIn('emitSample(reason: "periodic", generation: generation)', self.monitor)
+        self.assertIn('emitSample(reason: "thermal_change", generation: generation)', self.monitor)
         shutdown = self.app.index("public func shutdown() async")
         shutdown_body = self.app[shutdown:]
         self.assertIn("releaseRuntimeActivityMonitorLease()", shutdown_body)
@@ -134,9 +136,9 @@ class RuntimeThermalInstrumentationContractTests(unittest.TestCase):
         self.assertIn("private func connectTCPInterfaceUnlocked", self.app)
 
     def test_last_lease_release_invalidates_callbacks_before_final_sample(self):
-        stop_start = self.app.index("func release(_ lease: Lease)")
-        stop_end = self.app.index("func recordAnnounce", stop_start)
-        stop = self.app[stop_start:stop_end]
+        stop_start = self.monitor.index("func release(_ lease: Lease)")
+        stop_end = self.monitor.index("func recordAnnounce", stop_start)
+        stop = self.monitor[stop_start:stop_end]
         self.assertIn("activeLeases.remove(lease)", stop)
         self.assertIn("guard activeLeases.isEmpty", stop)
         self.assertIn("activeGeneration = nil", stop)
@@ -149,9 +151,9 @@ class RuntimeThermalInstrumentationContractTests(unittest.TestCase):
             stop.index("NotificationCenter.default.removeObserver(observer)"),
             stop.index("DiagLog.log(finalLine)"),
         )
-        emit_start = self.app.index("private func emitSample(")
-        emit_end = self.app.index("private func makeSampleLineLocked", emit_start)
-        emit = self.app[emit_start:emit_end]
+        emit_start = self.monitor.index("private func emitSample(")
+        emit_end = self.monitor.index("private func makeSampleLineLocked", emit_start)
+        emit = self.monitor[emit_start:emit_end]
         self.assertLess(emit.index("DiagLog.log(line)"), emit.rindex("lock.unlock()"))
 
     def test_announce_sources_are_aggregated_without_raw_interface_logging(self):
@@ -161,9 +163,7 @@ class RuntimeThermalInstrumentationContractTests(unittest.TestCase):
             r"configuredType: configuredType\s*\)",
         )
         self.assertIn("expectedSectionName(for: $0) == interfaceName", self.app)
-        monitor_start = self.app.index("final class RuntimeActivityMonitor")
-        monitor_end = self.app.index("// MARK: -", monitor_start)
-        monitor = self.app[monitor_start:monitor_end]
+        monitor = self.monitor
         for category in ("announce_tcp", "announce_ble", "announce_auto", "announce_other"):
             self.assertIn(category, monitor)
         perf_line = re.search(r'(?:let line = |return )"\[PERF\].*?\n', monitor)

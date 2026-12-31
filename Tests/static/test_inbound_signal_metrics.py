@@ -1,20 +1,8 @@
-import ast
 import types
 import unittest
-from pathlib import Path
 from typing import Any
 
-
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
-
-_REQUIRED_HELPERS = {
-    "_canonical_inbound_hash",
-    "_inbound_delivery_method_name",
-    "_receiving_interface",
-    "_signal_metrics",
-    "_delivery_callback",
-}
+from Tests.static.bridge_test_support import load_bridge
 
 
 class FakeMessage:
@@ -90,16 +78,8 @@ class RaisingRssiInterface:
 
 class InboundSignalMetricsTests(unittest.TestCase):
     def _load(self, events, path_table=None, receiving_via_annotation=True):
-        tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-        functions = {
-            node.name: node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name in _REQUIRED_HELPERS
-        }
-        self.assertEqual(_REQUIRED_HELPERS, set(functions))
         path_table = dict(path_table or {})
         namespace = {
-            "Any": Any,
             "LXMF": types.SimpleNamespace(LXMessage=FakeMessage),
             "RNS": types.SimpleNamespace(
                 LOG_ERROR=1,
@@ -110,18 +90,7 @@ class InboundSignalMetricsTests(unittest.TestCase):
             "_put": lambda kind, **payload: events.append((kind, payload)),
             "_durable_mode": False,
         }
-        module = ast.Module(
-            body=[
-                functions["_canonical_inbound_hash"],
-                functions["_inbound_delivery_method_name"],
-                functions["_receiving_interface"],
-                functions["_signal_metrics"],
-                functions["_delivery_callback"],
-            ],
-            type_ignores=[],
-        )
-        exec(compile(module, str(BRIDGE), "exec"), namespace)
-        return namespace["_delivery_callback"]
+        return load_bridge(namespace)["_delivery_callback"]
 
     def test_rnode_inbound_carries_rssi_and_snr(self):
         events = []
@@ -206,14 +175,7 @@ class InboundSignalMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(3.5, payload["snr"])
 
     def test_signal_metrics_none_interface_returns_none_pair(self):
-        # Direct unit check of the helper for the None-interface fast path.
-        tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-        fn = next(
-            node for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "_signal_metrics"
-        )
-        namespace = {"Any": Any, "RNS": types.SimpleNamespace(log=lambda *_a: None)}
-        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(BRIDGE), "exec"), namespace)
+        namespace = load_bridge({})
         self.assertEqual((None, None), namespace["_signal_metrics"](None))
 
 

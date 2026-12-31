@@ -16,12 +16,9 @@ sole signal for typing peers vs relays vs audio vs sites.
 from __future__ import annotations
 
 import copy
-from array import array
-from collections import deque
+from contextlib import contextmanager
 import gc
-import hashlib
 import json
-import math
 import mmap
 import os
 import queue
@@ -34,7 +31,59 @@ import tracemalloc
 import types
 from typing import Any
 
+if __package__:
+    from .inbound_persistence import EVENTS_NOTIFICATION, InboxStore
+    from .ingress_retry import (
+        IngressRetryStore,
+        RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
+        RetryOwnershipChanged,
+        RetryRecordStale,
+        retry_line as _retry_line,
+        retry_lines as _retry_lines,
+    )
+else:
+    from inbound_persistence import EVENTS_NOTIFICATION, InboxStore
+    from ingress_retry import (
+        IngressRetryStore,
+        RETRY_LINE_LIMIT as _RETRY_LINE_LIMIT,
+        RetryOwnershipChanged,
+        RetryRecordStale,
+        retry_line as _retry_line,
+        retry_lines as _retry_lines,
+    )
+
+import importlib.util
+import platform as _platform
 import sys
+
+
+def _load_heap_sampler():
+    if __package__:
+        try:
+            from . import heap_sampler
+            return heap_sampler
+        except ModuleNotFoundError as exc:
+            if exc.name not in {__package__, f"{__package__}.heap_sampler"}:
+                raise
+    else:
+        try:
+            import heap_sampler
+            return heap_sampler
+        except ModuleNotFoundError as exc:
+            if exc.name != "heap_sampler":
+                raise
+
+    spec = importlib.util.spec_from_file_location(
+        "heap_sampler", os.path.join(os.path.dirname(__file__), "heap_sampler.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load heap_sampler")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+heap_sampler = _load_heap_sampler()
 
 # Redirect Python stdout/stderr to NSLog via os.write to the simulator's stderr fd,
 # which Xcode captures and `simctl spawn log stream` surfaces. Without this, RNS.log()
@@ -57,35 +106,52 @@ class _SysLogStream:
             sys.__stderr__.flush()
             self.buf = ""
 
-sys.stdout = _SysLogStream("py-stdout")
-# stderr is left raw so Python tracebacks remain unfiltered.
+# Importing this module must be safe for host-side Python tests and tools.  The
+# iOS stdout and platform patches, and the RNS/LXMF imports, belong to runtime
+# startup rather than module import.  In particular, importing RNS on iOS can
+# call platform.system(), which is not safe before the Darwin compatibility
+# patch has been installed.
+RNS = None
+LXMF = None
 
-# Patch platform.system() to return "Darwin" on iOS before RNS imports.
-#
-# RNS.Interfaces.util.netinfo branches on `platform.system() == "Darwin" or
-# "BSD" in platform.system()` to pick the right sockaddr ctypes struct
-# layout. iOS' Python returns `platform.system() == "iOS"`, so netinfo
-# falls through to the Linux layout (sa_family at offset 0, 2 bytes wide)
-# and misreads every address. iOS is Darwin under the hood (sa_len at
-# byte 0, sa_family at byte 1, confirmed via raw getifaddrs probe), so the
-# Darwin path is the correct one — we just have to make netinfo take it.
-# No upstream RNS code branches on "iOS" specifically, so nothing else
-# cares about this rename.
-#
-# The replacement is UNCONDITIONAL and must never call the real
-# platform.system(): on a real device (unlike the simulator) the bundled
-# CPython's `platform.uname()` -> `ios_ver()` -> `_ios_support.get_platform_ios()`
-# raises `AttributeError: 'NoneType' object has no attribute 'decode'`
-# inside the C helper, so delegating to the original would crash the
-# import chain on every device start. It also makes the patch idempotent:
-# a failed `import rns_bridge` leaves this lambda installed, and the NE's
-# start-retry loop re-executes the module - a delegating wrapper would
-# wrap itself once per retry (observed: 118-deep lambda recursion).
-import platform as _platform
-_platform.system = lambda *a, **kw: "Darwin"
 
-import RNS
-import LXMF
+def initialize_ios_runtime() -> None:
+    """Install iOS process compatibility and load the network runtime.
+
+    Swift's bridge dispatcher calls this explicitly after importing the module;
+    direct Python users of ``start()`` get the same initialization there.  Keep
+    this separate from import so business logic and persistence helpers can be
+    exercised on Linux without UIKit or an RNS installation.
+    """
+    global RNS, LXMF
+    if RNS is not None and LXMF is not None:
+        return
+
+    sys.stdout = _SysLogStream("py-stdout")
+    # stderr is left raw so Python tracebacks remain unfiltered.
+
+    # RNS.Interfaces.util.netinfo branches on `platform.system() == "Darwin" or
+    # "BSD" in platform.system()` to pick the right sockaddr ctypes struct
+    # layout. iOS' Python returns `platform.system() == "iOS"`, so netinfo
+    # falls through to the Linux layout (sa_family at offset 0, 2 bytes wide)
+    # and misreads every address. iOS is Darwin under the hood (sa_len at
+    # byte 0, sa_family at byte 1, confirmed via raw getifaddrs probe), so the
+    # Darwin path is the correct one — we just have to make netinfo take it.
+    # No upstream RNS code branches on "iOS" specifically, so nothing else
+    # cares about this rename.
+    #
+    # The replacement is UNCONDITIONAL and must never call the real
+    # platform.system(): on a real device (unlike the simulator) the bundled
+    # CPython's `platform.uname()` -> `ios_ver()` -> `_ios_support.get_platform_ios()`
+    # raises `AttributeError: 'NoneType' object has no attribute 'decode'`
+    # inside the C helper, so delegating to the original would crash the
+    # import chain on every device start. It also makes the patch idempotent:
+    # a failed runtime initialization leaves this lambda installed, and the NE's
+    # start-retry loop re-executes the initialization - a delegating wrapper
+    # would wrap itself once per retry (observed: 118-deep lambda recursion).
+    _platform.system = lambda *a, **kw: "Darwin"
+    RNS = importlib.import_module("RNS")
+    LXMF = importlib.import_module("LXMF")
 
 
 # Native hash search only. RNS owns workblock derivation, targets, validation,
@@ -499,7 +565,7 @@ def _put(kind: str, **payload: Any) -> None:
             # budget before the extension's own storage writes are counted. On
             # device the NE wrote 2136 MB in 12 h. Buffer instead: only the
             # newest announce per destination is kept, and the buffer is flushed
-            # in ONE transaction per _ANNOUNCE_FLUSH_INTERVAL.
+            # in ONE transaction per InboxStore announce flush interval.
             _queue_announce(payload)
         elif kind != "inbound":
             _publish_durable(kind, payload)
@@ -512,98 +578,17 @@ def _put(kind: str, **payload: Any) -> None:
 
 # ── Shared durable inbox (NE → app event bus, cross-process) ──
 #
-# The NE owns RNS in-process in background hosting; the app can't observe delivery directly.
-# Instead of the app polling the NE over IPC, the NE durably appends each event
-# to this shared App-Group SQLite store and posts a Darwin notification. The app
-# drains the store in response to the ping (or on launch / foreground) and feeds
-# the same `backend.events` stream the in-process path uses, so the app consumer
-# (persistInboundFromPython / applyDeliveryProof) is unchanged. The store is the
-# durable event log: rows persist while the app is suspended and are caught up on
-# the next drain, so nothing is lost to a missed ping.
-_inbox_path: str | None = None
-_inbox_conn: "sqlite3.Connection | None" = None
-# The path the live inbox connection is bound to. When an in-NE identity switch
-# re-points `_inbox_path`, `_open_inbox` compares this to detect a stale (old
-# identity's) connection and re-binds, instead of keeping the old conn and
-# writing the new identity's events into the old identity's store.
-_inbox_bound_path: str | None = None
-_inbox_lock = threading.Lock()
-# The Darwin notification name the app's ProxyRnsBackend / NotificationObserver
-# observe (must match `network.columba.newMessage` in NotificationObserver.swift).
-_DARWIN_NEW_MESSAGE = "network.columba.newMessage"
-# Durable mode is used only for the NE in background hosting: events go to the shared inbox and
-# the Darwin ping is posted. The in-process backend (Python runtime) leaves this
-# off and keeps the in-memory `_events` queue.
+# The implementation lives in inbound_persistence.py.  These wrappers are the
+# bridge's compatibility surface: Swift and existing Python callers keep the
+# same entry points while the store owns SQLite, replay, and announce batching.
 _durable_mode = False
-# Distinct ping for the non-inbound IPC drain (announce → path table → Network
-# screen, delivery proofs, state, link). Kept SEPARATE from `newMessage` because
-# `newMessage` is observed by ChatsViewModel to reload the Chats list - announces
-# must NOT reload the Chats list (they belong to the Contacts → Network screen,
-# which reads the path table via pathUpdates and never uses `newMessage`). The
-# delivery callback posts `newMessage` directly only for a real inbound message.
-_DARWIN_EVENTS = "network.columba.events"
-# Cached CoreFoundation handle (loaded once; the NE's sandbox permits it - the
-# app already uses the same mechanism).
+_DARWIN_NEW_MESSAGE = "network.columba.newMessage"
+_DARWIN_EVENTS = EVENTS_NOTIFICATION
 _cf_handle: Any = None
 
 
-def _set_inbox_path(path: str) -> None:
-    """Point the durable inbox at `path` (the shared per-identity dir) and switch
-    to durable mode. Called from start() once the config dir is known. Idempotent."""
-    global _inbox_path, _inbox_conn, _durable_mode
-    with _inbox_lock:
-        _inbox_path = path
-        _durable_mode = True
-        _open_inbox()
-
-
-def _open_inbox() -> None:
-    """Open + migrate the inbox store (WAL for cross-process app/NE access).
-
-    Re-binds (closes the old connection and opens the new file) when `_inbox_path`
-    was re-pointed since the last open, so an in-NE identity switch (A -> B, same
-    process) stops writing into the old identity's store. Called from
-    `_set_inbox_path` (which re-points the path first), and from `_publish_durable`
-    / `drain_inbox` (which re-open if the path was set in a prior incarnation)."""
-    global _inbox_conn, _inbox_bound_path
-    if _inbox_path is None:
-        return
-    if _inbox_conn is not None:
-        if _inbox_bound_path != _inbox_path:
-            # Path changed under a live connection: rebind.
-            try:
-                _inbox_conn.close()
-            except Exception:  # noqa: BLE001
-                pass
-            _inbox_conn = None
-            _inbox_bound_path = None
-        else:
-            return
-    try:
-        conn = sqlite3.connect(_inbox_path, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS ne_inbox (
-                   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                   kind TEXT NOT NULL,
-                   payload TEXT NOT NULL,
-                   created_at REAL NOT NULL
-               )"""
-        )
-        conn.commit()
-        _inbox_conn = conn
-        _inbox_bound_path = _inbox_path
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: inbox open failed: {e}", RNS.LOG_ERROR)
-
-
 def _post_darwin(name: str) -> None:
-    """Post a system-wide Darwin notification of `name`. Used for both the
-    `newMessage` ping (app drains the store / inbox) and the `inboundBanner` ping
-    (NE Swift posts the user banner). No-op when CoreFoundation can't be loaded.
-    Never raises."""
+    """Post a Darwin notification without raising into an RNS callback."""
     global _cf_handle
     try:
         if _cf_handle is None:
@@ -632,388 +617,38 @@ def _post_darwin(name: str) -> None:
         RNS.log(f"rns_bridge: darwin post failed (best-effort): {e}", RNS.LOG_DEBUG)
 
 
-# ── Ping coalescing (anti-flood) ─────────────────────────────────────────────
-# The NE posts a `newMessage` ping on every non-inbound event (announce,
-# delivery, state, link). A hub mesh floods ~1+ announce/sec, so an unthrottled
-# ping means the app drains + refreshes its lists every second - a visible
-# flicker (worse than the 2.5s poller this replaced). Coalesce the
-# non-inbound pings to at most one per _PING_COALESCE_S using a trailing-edge
-# throttle: a quiet event posts immediately; a burst settles to exactly one
-# trailing post. Inbound messages are unaffected - the delivery callback posts
-# its own ping directly (immediately), so a real message never waits for the
-# throttle. (Announce/delivery/state events arriving ≤1.2s late is strictly
-# better than the old 2.5s poller.)
-_PING_COALESCE_S = 1.2
-_ping_lock = threading.Lock()
-_last_ping_ts = 0.0
-_ping_trailing_scheduled = False
+def _inbox_log(text: str, level: str) -> None:
+    if RNS is not None:
+        RNS.log(text, getattr(RNS, level, 0))
 
 
-def _coalesced_events_ping() -> None:
-    """Trailing-edge throttle around the `events` drain ping. At most one ping per
-    _PING_COALESCE_S, and the last event in a burst is always posted (the
-    trailing post). Called from `_publish_durable` for every non-inbound event
-    (announce / delivery / state / link). Never raises. This posts
-    `_DARWIN_EVENTS`, NOT `newMessage` - so it wakes the IPC drain (path table →
-    Network screen) without reloading the Chats list."""
-    global _last_ping_ts, _ping_trailing_scheduled
-    try:
-        now = time.time()
-        with _ping_lock:
-            elapsed = now - _last_ping_ts
-            if elapsed >= _PING_COALESCE_S:
-                # Quiet enough: post immediately.
-                _last_ping_ts = now
-                _ping_trailing_scheduled = False
-                _post_darwin(_DARWIN_EVENTS)
-                return
-            if not _ping_trailing_scheduled:
-                _ping_trailing_scheduled = True
-                delay = _PING_COALESCE_S - elapsed
-                threading.Thread(target=_trailing_events_ping, args=(delay,), daemon=True).start()
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: ping coalesce failed (best-effort): {e}", RNS.LOG_DEBUG)
+_inbox_store = InboxStore(post=lambda name: _post_darwin(name), log=_inbox_log)
 
 
-def _trailing_events_ping(delay: float) -> None:
-    """Fire the coalesced `events` drain ping at the trailing edge of the throttle
-    window. If more events arrive after this fires, they start a new window."""
-    global _last_ping_ts, _ping_trailing_scheduled
-    try:
-        time.sleep(max(0.0, delay))
-        with _ping_lock:
-            _last_ping_ts = time.time()
-            _ping_trailing_scheduled = False
-        _post_darwin(_DARWIN_EVENTS)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _post_link_events_ping() -> None:
-    """Immediate drain ping for voice link events (link_state / link_packet /
-    link_identified). Bypasses the trailing-edge coalesce so inbound audio frames
-    are delivered with minimal latency - the 1.2s coalesce window would batch a
-    whole second of voice into one drain, producing an unusable echo. Posts
-    `_DARWIN_EVENTS` (NOT `newMessage`), so it wakes the IPC drain without
-    reloading the Chats list. Updates `_last_ping_ts` so a coalesced announce that
-    follows restarts its own window instead of firing an immediate extra ping.
-    Never raises. The APP side already burst-coalesces its drains, so a stream of
-    per-frame pings collapses into one in-flight drain + trailing re-drain."""
-    global _last_ping_ts, _ping_trailing_scheduled
-    try:
-        with _ping_lock:
-            _last_ping_ts = time.time()
-            _ping_trailing_scheduled = False
-        _post_darwin(_DARWIN_EVENTS)
-    except Exception:  # noqa: BLE001
-        pass
+def _set_inbox_path(path: str) -> None:
+    global _durable_mode
+    _durable_mode = True
+    _inbox_store.set_path(path)
 
 
 def _publish_durable(kind: str, payload: dict) -> None:
-    """Append `payload` (kind + t included) to the durable inbox + post the ping.
-    Best-effort; never raises (the caller is an RNS/LXMF callback thread)."""
-    if _inbox_path is None:
-        return
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return
-        try:
-            _inbox_conn.execute(
-                "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
-                (kind, json.dumps(payload), float(payload.get("t") or time.time())),
-            )
-            _inbox_conn.commit()
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: inbox append failed: {e}", RNS.LOG_ERROR)
-            return
-    # Coalesce the drain ping: a hub mesh floods ~1 announce/sec. Posting one
-    # ping per event made the app drain every second. Posts `_DARWIN_EVENTS` (not
-    # `newMessage`), so it wakes the IPC drain (path table → Network screen)
-    # WITHOUT reloading the Chats list. Inbound messages post their own
-    # `newMessage` ping directly (immediate), so a real message never waits.
-    #
-    # Voice link events (link_state / link_packet / link_identified) bypass the
-    # coalesce and post an IMMEDIATE ping: the 1.2s trailing-edge window would
-    # batch a full second of inbound audio into one drain, producing an
-    # unusable echo. The app's drain is itself burst-coalesced, so the per-frame
-    # pings collapse into one in-flight drain + a trailing re-drain.
-    if kind in ("link_state", "link_packet", "link_identified"):
-        _post_link_events_ping()
-    else:
-        _coalesced_events_ping()
-
-
-# ── Announce event coalescing (NE write budget) ──────────────────────────────
-#
-# A hub-connected leaf receives ~1 announce/s. `_publish_durable` appends one row
-# with its own WAL commit per event; a suspended app then lets those rows pile up
-# (20k+ over a night) and every checkpoint rewrites the grown b-tree. Measured
-# against the real functions: 12.5 kB written per announce, versus ~0.4 kB for a
-# batched row. The NE's disk counter (its own rusage) read 2136 MB over 12 h,
-# about 4x iOS' ~1 GB/day disk-writes budget.
-#
-# So announces are coalesced, batched and bounded:
-#   * one entry per destination (the Network tab only ever shows the newest
-#     announce for a destination, and the app dedups by destination+time anyway),
-#   * ONE transaction per _ANNOUNCE_FLUSH_INTERVAL instead of one per announce,
-#   * at most _ANNOUNCE_ROWS_MAX rows retained, so a suspended app cannot grow
-#     the store without bound (the RNS path table remains the source of truth).
-_ANNOUNCE_FLUSH_INTERVAL = 10.0   # seconds between batched announce commits
-_ANNOUNCE_FLUSH_MAX = 512         # buffered destinations that force an early flush
-_ANNOUNCE_ROWS_MAX = 1024         # announce rows retained in `ne_inbox`
-# Backstop for every OTHER kind (delivery / state / link_*): those are drained by
-# the app, but a long suspension must not grow the store without bound. Sized well
-# above the announce cap so ordinary announce volume never evicts an unread event.
-_INBOX_ROWS_MAX = 8192
-_announce_buf: "dict[str, dict]" = {}
-_announce_buf_lock = threading.Lock()
-_announce_last_flush = 0.0
-_announce_flusher_started = False
+    _inbox_store.publish(kind, payload)
 
 
 def _queue_announce(payload: dict) -> None:
-    """Buffer one announce event, flushing coalesced rows when due.
-
-    Called from RNS' announce-handler threads (one per announce), so it must stay
-    cheap: the JSON encoding and the SQLite work happen in `_append_announces`,
-    outside this lock. Never raises."""
-    global _announce_last_flush
-    try:
-        key = payload.get("dest_hash") or ""
-        batch = None
-        with _announce_buf_lock:
-            _announce_buf[key] = payload
-            due = (
-                len(_announce_buf) >= _ANNOUNCE_FLUSH_MAX
-                or time.time() - _announce_last_flush >= _ANNOUNCE_FLUSH_INTERVAL
-            )
-            if due:
-                _announce_last_flush = time.time()
-                batch = list(_announce_buf.values())
-                _announce_buf.clear()
-        # Arm the trailing flush OUTSIDE the buffer lock: it takes the same
-        # lock, and a plain Lock is not reentrant - arming while holding it
-        # wedged the announce-handler thread and stalled every announce.
-        if batch is None:
-            _ensure_announce_flusher()
-            return
-        _append_announces(batch)
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: announce queue failed: {e}", RNS.LOG_ERROR)
-
-
-def _ensure_announce_flusher() -> None:
-    """Start the single trailing-flush timer thread (once). Without it, the tail
-    announce of a burst would sit in the buffer until the NEXT announce arrives."""
-    global _announce_flusher_started
-    with _announce_buf_lock:
-        if _announce_flusher_started:
-            return
-        _announce_flusher_started = True
-    threading.Thread(
-        target=_announce_flusher_loop, name="announce-flush", daemon=True
-    ).start()
-
-
-def _announce_flusher_loop() -> None:
-    """Flush the buffered announce batch once its window has elapsed.
-
-    1 s tick only; the batch itself is at most _ANNOUNCE_FLUSH_MAX destinations,
-    so this never competes with delivery work."""
-    while True:
-        try:
-            time.sleep(1.0)
-            if _announce_buf and (
-                time.time() - _announce_last_flush >= _ANNOUNCE_FLUSH_INTERVAL
-            ):
-                _flush_announces()
-        except Exception:  # noqa: BLE001
-            pass
+    _inbox_store.queue_announce(payload)
 
 
 def _flush_announces() -> None:
-    """Flush any buffered announces. Called on stop() so a clean teardown does not
-    drop the newest announce batch."""
-    global _announce_last_flush
-    with _announce_buf_lock:
-        if not _announce_buf:
-            return
-        _announce_last_flush = time.time()
-        batch = list(_announce_buf.values())
-        _announce_buf.clear()
-    _append_announces(batch)
-
-
-def _append_announces(batch: "list[dict]") -> None:
-    """Append a batch of announce events in one transaction, then bound retention."""
-    if _inbox_path is None or not batch:
-        return
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return
-        try:
-            _inbox_conn.executemany(
-                "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
-                [
-                    ("announce", json.dumps(p), float(p.get("t") or time.time()))
-                    for p in batch
-                ],
-            )
-            # Bound retention in the SAME transaction: no extra commit, no extra
-            # WAL frame. A NULL subquery (fewer rows than the cap) deletes nothing,
-            # because `seq <= NULL` is NULL.
-            #
-            # The announce cap is kind-scoped on BOTH sides. With the outer
-            # predicate left as `seq <= <announce cutoff>` over every row, a busy
-            # mesh (1024 announces ~ 18 min at hub rates) deleted unread
-            # delivery / state / link events the app had not drained yet, so a
-            # delivery update that arrived during a suspend could vanish before
-            # the app ever saw it.
-            _inbox_conn.execute(
-                "DELETE FROM ne_inbox WHERE kind = 'announce' AND seq <= ("
-                " SELECT seq FROM ne_inbox WHERE kind = 'announce'"
-                " ORDER BY seq DESC LIMIT 1 OFFSET ?)",
-                (_ANNOUNCE_ROWS_MAX,),
-            )
-            # Disk backstop across all kinds, oldest first.
-            _inbox_conn.execute(
-                "DELETE FROM ne_inbox WHERE seq <= ("
-                " SELECT seq FROM ne_inbox ORDER BY seq DESC LIMIT 1 OFFSET ?)",
-                (_INBOX_ROWS_MAX,),
-            )
-            _inbox_conn.commit()
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: inbox append failed: {e}", RNS.LOG_ERROR)
-            return
-    # One ping per batch (still trailing-edge coalesced inside).
-    _coalesced_events_ping()
-
-
-# Bound both Python objects and the JSON copied/decoded across the NE/app seam.
-_INBOX_BATCH_ROWS = 128
-_INBOX_BATCH_BYTES = 256 * 1024
-
-
-def _quarantine_inbox_event(seq: int, reason: str) -> dict:
-    """Preserve an unreadable/oversized row on disk, without loading its payload.
-
-    Return a small cursor-bearing marker. Normal ack removes the inbox copy;
-    the original remains in ne_inbox_quarantine for recovery/inspection.
-    """
-    _inbox_conn.execute(
-        "CREATE TABLE IF NOT EXISTS ne_inbox_quarantine ("
-        "seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, "
-        "reason TEXT NOT NULL)"
-    )
-    # Even INSERT ... SELECT payload (and some zeroblob layouts) can
-    # allocate the whole row. Keep small records in the existing schema.
-    # Oversized rows have an empty payload and ordered, lossless byte chunks.
-    with _inbox_conn:
-        if not _inbox_conn.execute(
-            "SELECT 1 FROM ne_inbox_quarantine WHERE seq=?", (seq,)
-        ).fetchone():
-            with _inbox_conn.blobopen("ne_inbox", "payload", seq, readonly=True) as src:
-                oversized = len(src) > _INBOX_BATCH_BYTES
-                _inbox_conn.execute(
-                    "INSERT INTO ne_inbox_quarantine(seq,kind,payload,reason) "
-                    "SELECT seq,kind,?,? FROM ne_inbox WHERE seq=?",
-                    ("" if oversized else src.read().decode("utf-8", "replace"), reason, seq),
-                )
-                if oversized:
-                    _inbox_conn.execute(
-                        "CREATE TABLE IF NOT EXISTS ne_inbox_quarantine_chunks ("
-                        "seq INTEGER, offset INTEGER, bytes BLOB NOT NULL, "
-                        "PRIMARY KEY(seq, offset)) WITHOUT ROWID"
-                    )
-                    while chunk := src.read(64 * 1024):
-                        _inbox_conn.execute(
-                            "INSERT INTO ne_inbox_quarantine_chunks VALUES(?,?,?)",
-                            (seq, src.tell() - len(chunk), chunk),
-                        )
-    RNS.log(f"rns_bridge: inbox row {seq} quarantined: {reason}", RNS.LOG_WARNING)
-    return {"kind": "inbox_error", "t": 0, "seq": seq, "reason": reason}
+    _inbox_store.flush()
 
 
 def drain_inbox() -> list:
-    """Read an ordered, bounded page WITHOUT advancing the durable cursor.
-
-    The app acknowledges the highest seq after yielding the page, then requests
-    another page until empty. Lost replies and app death leave rows replayable.
-    Count default json.dumps wire bytes, including ASCII escaping, array brackets
-    and separators. Inspect sizes in SQLite before fetching payloads so a single
-    oversized row cannot recreate the startup memory spike. Poison rows are
-    preserved in quarantine and represented by small ackable error markers.
-    """
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return []
-        try:
-            rows = _inbox_conn.execute(
-                "SELECT seq FROM ne_inbox "
-                "ORDER BY seq ASC LIMIT ?", (_INBOX_BATCH_ROWS,)
-            ).fetchall()
-            out = []
-            wire_bytes = 2  # JSON array brackets
-            for (seq,) in rows:
-                # blobopen works on TEXT, measures bytes without a CAST and
-                # does not require a particular iOS SQLite octet_length build.
-                with _inbox_conn.blobopen("ne_inbox", "payload", seq, readonly=True) as blob:
-                    payload = blob.read() if len(blob) <= _INBOX_BATCH_BYTES else None
-                if payload is None:
-                    event = _quarantine_inbox_event(seq, "payload exceeds replay byte limit")
-                else:
-                    try:
-                        event = json.loads(payload)
-                        if not isinstance(event, dict):
-                            raise ValueError("event must be an object")
-                        event["seq"] = seq
-                    except (ValueError, TypeError, RecursionError):
-                        event = _quarantine_inbox_event(seq, "invalid event JSON")
-                try:
-                    event_bytes = len(json.dumps(event, allow_nan=False).encode("utf-8"))
-                except (ValueError, TypeError, RecursionError):
-                    event = _quarantine_inbox_event(seq, "event cannot be encoded")
-                    event_bytes = len(json.dumps(event, allow_nan=False).encode("utf-8"))
-                if event_bytes + 2 > _INBOX_BATCH_BYTES:
-                    event = _quarantine_inbox_event(seq, "encoded event exceeds replay byte limit")
-                    event_bytes = len(json.dumps(event, allow_nan=False).encode("utf-8"))
-                added_bytes = event_bytes + (2 if out else 0)
-                if wire_bytes + added_bytes > _INBOX_BATCH_BYTES:
-                    break
-                out.append(event)
-                wire_bytes += added_bytes
-            return out
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: inbox drain failed: {e}", RNS.LOG_ERROR)
-            return []
+    return _inbox_store.drain()
 
 
 def ack_inbox(max_seq: int) -> bool:
-    """Advance the inbox cursor; return True only after a successful commit.
-
-    Called by the app over IPC AFTER it has processed a drained batch (the
-    highest `_seq` in that batch is the cursor). Rows above the cursor - i.e.
-    events appended after the drain or a later batch not yet acked - are left
-    intact. Idempotent and safe below the floor (re-acking an already-deleted
-    cursor deletes nothing). Contract §5: durable changes advance by explicit
-    ack/cursor, not by a destructive read."""
-    with _inbox_lock:
-        _open_inbox()
-        if _inbox_conn is None:
-            return False
-        try:
-            _inbox_conn.execute(
-                "DELETE FROM ne_inbox WHERE seq <= ?", (int(max_seq),)
-            )
-            _inbox_conn.commit()
-            return True
-        except Exception as e:  # noqa: BLE001
-            _inbox_conn.rollback()
-            RNS.log(f"rns_bridge: inbox ack failed: {e}", RNS.LOG_ERROR)
-            return False
+    return _inbox_store.ack(max_seq)
 
 
 # ── Shared GRDB message store (NE → app, background hosting) ──
@@ -1034,7 +669,7 @@ def ack_inbox(max_seq: int) -> bool:
 # GRDB pool reads it fine.
 _grdb_path: str | None = None
 _grdb_conn: "sqlite3.Connection | None" = None
-# The path the live GRDB connection is bound to. Mirrors `_inbox_bound_path`:
+# The path the live GRDB connection is bound to. Mirrors the inbox store's bound path:
 # an in-NE identity switch re-points `_grdb_path`, and `_open_grdb` re-binds the
 # connection so the new identity's inbound is not written into the old
 # identity's message store.
@@ -1141,26 +776,114 @@ def _open_grdb() -> None:
 # `drain_inbox` never touches it), and the projection is idempotent (the message
 # row is INSERT OR REPLACE by message_id), so a retried message is not
 # double-inserted.
-_ingress_retry_lock = threading.Lock()
-# True while `_retry_pending_ingress` is projecting retained artifacts, so the
-# per-artifact `_write_inbound_to_grdb` call does not re-enter the retry (or
-# re-store a just-failed artifact as a new one).
-_retrying_ingress = False
 # Bumped on start()/stop() so a running ingress-retry loop (P1 #9) detects a
 # (re)start / teardown and stops itself. Mirrors `_announce_generation`.
 _ingress_retry_generation = 0
 
 
+def _ingress_retry_log(text: str, level: str) -> None:
+    if RNS is not None:
+        RNS.log(text, getattr(RNS, level, 0))
+
+
+def _current_identity_hash() -> str | None:
+    """Hex hash of the currently active local identity, if known."""
+    try:
+        identity = _state.get("identity") if isinstance(_state, dict) else None
+        h = getattr(identity, "hash", None)
+        return bytes(h).hex() if h else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _capture_ingress_ownership(message: Any = None) -> tuple[str | None, str | None, int]:
+    """Capture (identity hash, database path, generation) before any write.
+
+    The identity hash falls back to the message's destination hash when no
+    local identity is registered, so provenance survives an identity switch
+    that happens after capture.
+    """
+    identity_hash = _current_identity_hash()
+    if identity_hash is None and message is not None:
+        try:
+            dst = bytes(getattr(message, "destination_hash", None) or b"")
+            identity_hash = dst.hex() if dst else None
+        except Exception:  # noqa: BLE001
+            pass
+    return (identity_hash, _grdb_path, _ingress_retry_generation)
+
+
+def _ownership_matches(fields: dict, ownership: tuple) -> bool:
+    """True when an artifact's embedded ownership matches ``ownership``.
+
+    Durable ownership is the stable identity hash only.  The absolute
+    database path is a location, not provenance: relocating an identity's
+    store must not invalidate its retained records, so a stale
+    ``database_path`` in an artifact is ignored.  Legacy artifacts without
+    embedded ownership match (no provenance to contradict).  Generation is
+    a session counter, not durable provenance: a record retained before a
+    same-process stop/start keeps its original generation, so durable
+    records must not be rejected when the counter has moved.  In-flight
+    work is still guarded by the live generation/path checks in
+    ``_project_ingress_retry`` and ``_write_inbound_to_grdb_impl``.
+    """
+    identity_hash, _database_path, _generation = ownership
+    if identity_hash is not None and fields.get("identity_hash") not in (None, identity_hash):
+        return False
+    return True
+
+
+def _project_ingress_retry(
+    fields: dict,
+    database_path: str | None = None,
+    generation: int | None = None,
+    identity_hash: str | None = None,
+) -> bool:
+    if database_path is not None:
+        with _grdb_lock:
+            # Live transition: the store/generation moved while this pass
+            # was running.  Abort the whole pass.
+            if _grdb_path != database_path or _ingress_retry_generation != generation:
+                raise RetryOwnershipChanged
+            # Per-record staleness: the artifact belongs to a different
+            # identity.  Quarantine only this record; the pass continues.
+            if not _ownership_matches(fields, (identity_hash, database_path, generation)):
+                raise RetryRecordStale
+    if fields.get("packed_file"):
+        _reconcile_ingress_cleanup_record(
+            fields, db_ready=False, conn=None, database_path=database_path
+        )
+    return _write_inbound_to_grdb_impl(
+        _reconstruct_ingress_message(fields, database_path=database_path),
+        database_path=database_path,
+        generation=generation,
+    )
+
+
+def _ingress_retry_projected(fields: dict) -> None:
+    _delete_ingress_retry_sidecar(fields)
+
+
+def _ingress_retry_append_failed(fields: dict) -> None:
+    _delete_retained_wire(fields)
+
+
+_ingress_retry_store = IngressRetryStore(
+    project=_project_ingress_retry,
+    on_projected=_ingress_retry_projected,
+    on_append_error=_ingress_retry_append_failed,
+    log=_ingress_retry_log,
+)
+
+
+def _sync_ingress_retry_store() -> IngressRetryStore:
+    _ingress_retry_store.set_path(_grdb_path)
+    return _ingress_retry_store
+
+
 def _has_pending_ingress() -> bool:
     """True when the NE-owned ingress-retry file exists and is non-empty."""
-    path = _ingress_retry_path()
-    if path is None:
-        return False
-    try:
-        with _ingress_retry_lock:
-            return os.path.isfile(path) and os.path.getsize(path) > 0
-    except Exception:  # noqa: BLE001
-        return False
+    return _sync_ingress_retry_store().has_pending()
 
 
 def _ingress_retry_loop(generation: int) -> None:
@@ -1202,15 +925,7 @@ def _ingress_retry_loop(generation: int) -> None:
 def _ingress_retry_path() -> str | None:
     """The durable NE-owned artifact file, next to the GRDB store. None when the
     store path is unset (in-process backend, where inbound uses the legacy path)."""
-    if _grdb_path is None:
-        return None
-    try:
-        directory = os.path.dirname(_grdb_path)
-        if not directory:
-            return None
-        return os.path.join(directory, "ingress-retry.jsonl")
-    except Exception:  # noqa: BLE001
-        return None
+    return _sync_ingress_retry_store().path
 
 
 # Retained wires at or below this size stay inline as hex in the JSONL
@@ -1273,18 +988,12 @@ def _close_packed_blob_view(view: Any, owned_mmap: Any, owned_file: Any) -> None
             pass
 
 
-def _ne_wire_directory() -> str | None:
-    """Directory holding durable inbound wire sidecars both app and NE can read.
-
-    Production GRDB path is `<App-Group container>/Columba/python-<id>/lxmf-swift.db`;
-    sidecars live at `<App-Group container>/Library/ne-wire/`, matching
-    `AppGroupPaths.inboundWireDirectoryURL` / `MessageWireStore` on the Swift side.
-    Tests/legacy layouts without the Columba wrapper keep the sidecars beside
-    the DB directory.
-    """
-    if not _grdb_path:
+def _ne_wire_directory_for(database_path: str | None = None) -> str | None:
+    """Directory holding durable inbound wire sidecars for ``database_path``."""
+    path = _grdb_path if database_path is None else database_path
+    if not path:
         return None
-    db_dir = os.path.dirname(_grdb_path)
+    db_dir = os.path.dirname(path)
     columba_dir = os.path.dirname(db_dir)
     if os.path.basename(columba_dir) == "Columba":
         container = os.path.dirname(columba_dir)
@@ -1296,6 +1005,10 @@ def _ne_wire_directory() -> str | None:
     except Exception:  # noqa: BLE001
         return None
     return directory
+
+
+def _ne_wire_directory() -> str | None:
+    return _ne_wire_directory_for()
 
 
 def _ne_wire_filename(message_id: bytes) -> str:
@@ -1325,7 +1038,7 @@ def _identity_store_dirs_for_ne_wire() -> list[str] | None:
     """Per-identity GRDB directories sharing the App-Group ne-wire directory.
 
     Production stores live under `<container>/Columba/python-<hash>/`. When the
-    path is not wrapped in an App-Group `Columba/` directory (tests/legacy), the
+    path is not wrapped in an App-Group `Columba/` directory (legacy tests), the
     current store directory is the only identity. Returns None when the shared
     identity root cannot be listed, meaning durable wire GC must be skipped.
     """
@@ -1427,14 +1140,18 @@ def _collect_sibling_wire_references(current_db_dir: str) -> set[str] | None:
     return refs
 
 
-def _ne_wire_path(filename: str) -> str | None:
-    directory = _ne_wire_directory()
+def _ne_wire_path_for(filename: str, database_path: str | None = None) -> str | None:
+    directory = _ne_wire_directory_for(database_path)
     if directory is None:
         return None
     filename = os.path.basename(str(filename))
     if not filename or filename in (".", ".."):
         return None
     return os.path.join(directory, filename)
+
+
+def _ne_wire_path(filename: str) -> str | None:
+    return _ne_wire_path_for(filename)
 
 
 def _ne_wire_marker(filename: str) -> bytes:
@@ -1475,7 +1192,9 @@ def _write_view_to_file(view: Any, path: str) -> None:
         raise
 
 
-def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
+def _persist_ne_wire(
+    message: Any, view: Any, message_id: bytes, database_path: str | None = None
+) -> str | None:
     """Materialise the durable wire sidecar for a large inbound message.
 
     The concluded LXMF delivery resource is already an App-Group file mapped by
@@ -1485,7 +1204,7 @@ def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
     into a temp file and atomically replace the destination.
     """
     filename = _ne_wire_filename(message_id)
-    destination = _ne_wire_path(filename)
+    destination = _ne_wire_path_for(filename, database_path)
     if destination is None:
         return None
     source = getattr(message, "packed_file_path", None)
@@ -1522,20 +1241,25 @@ def _persist_ne_wire(message: Any, view: Any, message_id: bytes) -> str | None:
     return filename
 
 
-def _ingress_retry_sidecar_dir() -> str | None:
+def _ingress_retry_sidecar_dir(database_path: str | None = None) -> str | None:
     """Directory holding file sidecars for large retained packed wires."""
+    if database_path is not None:
+        directory = os.path.dirname(database_path)
+        return os.path.join(directory, "ingress-retry-packed") if directory else None
     path = _ingress_retry_path()
     if path is None:
         return None
     return os.path.join(os.path.dirname(path), "ingress-retry-packed")
 
 
-def _ingress_retry_sidecar_path(fields: dict) -> str | None:
+def _ingress_retry_sidecar_path(fields: dict, database_path: str | None = None) -> str | None:
     """Resolve a retained artifact's `packed_file` against the sidecar directory."""
     packed_file = fields.get("packed_file")
     if not packed_file:
         return None
-    directory = _ingress_retry_sidecar_dir()
+    directory = _ingress_retry_sidecar_dir(
+        database_path if database_path is not None else fields.get("database_path")
+    )
     if directory is None:
         return None
     return os.path.join(directory, os.path.basename(str(packed_file)))
@@ -1580,7 +1304,7 @@ def _delete_retained_wire(fields: dict) -> None:
     filename = os.path.basename(str(filename))
     # Durable wire files share `<message_id>.lxmf` across duplicate retries;
     # never delete one that an earlier retained artifact still references.
-    with _ingress_retry_lock:
+    with _ingress_retry_store.lock:
         if _wire_file_is_referenced(filename):
             return
         path = _ne_wire_path(filename)
@@ -1616,23 +1340,6 @@ def _cleanup_resource_staging(config_dir: str) -> None:
             RNS.log(f"rns_bridge: removed {removed} orphaned resource staging file(s)", RNS.LOG_DEBUG)
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: resource staging cleanup failed: {e}", RNS.LOG_WARNING)
-
-
-# Above the normal 128 KiB inline hex maximum, with room for metadata.
-# A failed conversion must never fall back to an unbounded read on retry.
-_RETRY_LINE_LIMIT = 512 * 1024
-
-
-def _retry_line(src):
-    line = src.readline(_RETRY_LINE_LIMIT + 1)
-    if len(line) > _RETRY_LINE_LIMIT:
-        raise ValueError("oversized ingress retry record needs migration")
-    return line
-
-
-def _retry_lines(src):
-    while line := _retry_line(src):
-        yield line
 
 
 def _extract_legacy_wire(src, first: bytes, directory: str, staged: list) -> bytes:
@@ -1707,13 +1414,17 @@ def _migrate_legacy_wires(path: str) -> None:
             raise
 
 
-def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -> bool:
+def _reconcile_ingress_cleanup_record(
+    record: dict, db_ready: bool, conn: Any, database_path: str | None = None, ownership: tuple | None = None
+) -> bool:
     """Return False when the record's message is already committed; otherwise
     mutate legacy `packed_file` records to `wire_file` when their sidecar was
     moved into `ne-wire/` before a prior queue rewrite completed.
 
     Best-effort; never raises. Does not touch the queue.
     """
+    if ownership is not None and not _ownership_matches(record, ownership):
+        return True
     if db_ready:
         try:
             mid = bytes.fromhex(record.get("message_id_hex") or "")
@@ -1727,12 +1438,12 @@ def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -
             return False
     packed_file = record.get("packed_file")
     if packed_file:
-        legacy_path = _ingress_retry_sidecar_path(record)
+        legacy_path = _ingress_retry_sidecar_path(record, database_path)
         legacy_exists = bool(legacy_path and os.path.isfile(legacy_path))
         try:
             mid = bytes.fromhex(record.get("message_id_hex") or "")
             candidate = _ne_wire_filename(mid)
-            candidate_path = _ne_wire_path(candidate)
+            candidate_path = _ne_wire_path_for(candidate, database_path)
             if candidate_path and os.path.isfile(candidate_path) and not legacy_exists:
                 expected = int(record.get("packed_size") or 0)
                 actual = os.path.getsize(candidate_path)
@@ -1746,6 +1457,7 @@ def _reconcile_ingress_cleanup_record(record: dict, db_ready: bool, conn: Any) -
 
 
 def _cleanup_ingress_retry_store() -> None:
+    ownership = _capture_ingress_ownership()
     """Reconcile the retained ingress queue and its sidecar files on startup.
 
     Runs from `start()` in NE mode before delivery callbacks are armed. It drops
@@ -1759,14 +1471,13 @@ def _cleanup_ingress_retry_store() -> None:
     oversized retained queue cannot blow the NE's memory limit during startup.
     Best-effort; never raises.
     """
-    global _retrying_ingress
-    if _grdb_path is None or _retrying_ingress:
+    if _grdb_path is None or _ingress_retry_store.retrying:
         return
     path = _ingress_retry_path()
     if path is None:
         return
     try:
-        with _ingress_retry_lock:
+        with _ingress_retry_store.lock:
             # On upgrade there may be years of inline messages and no
             # sidecars at all. Queue reconciliation still runs in that case.
             wire_dir = _ne_wire_directory()
@@ -1829,7 +1540,9 @@ def _cleanup_ingress_retry_store() -> None:
                                 changed = True
                                 continue
                             had_packed = bool(record.get("packed_file"))
-                            if not _reconcile_ingress_cleanup_record(record, db_ready, conn):
+                            if not _reconcile_ingress_cleanup_record(
+                                record, db_ready, conn, database_path=_grdb_path, ownership=ownership
+                            ):
                                 changed = True
                                 continue
                             if had_packed and not record.get("packed_file"):
@@ -1844,7 +1557,7 @@ def _cleanup_ingress_retry_store() -> None:
                                 try:
                                     mid = bytes.fromhex(record.get("message_id_hex") or "")
                                     candidate = _ne_wire_filename(mid)
-                                    candidate_path = _ne_wire_path(candidate)
+                                    candidate_path = _ne_wire_path_for(candidate, _grdb_path)
                                     if candidate_path and os.path.isfile(candidate_path):
                                         pending_wires.add(candidate)
                                 except Exception:  # noqa: BLE001
@@ -1863,7 +1576,9 @@ def _cleanup_ingress_retry_store() -> None:
                                     continue
                                 if not isinstance(record, dict):
                                     continue
-                                if not _reconcile_ingress_cleanup_record(record, db_ready, conn):
+                                if not _reconcile_ingress_cleanup_record(
+                                    record, db_ready, conn, database_path=_grdb_path, ownership=ownership
+                                ):
                                     continue
                                 dst.write(json.dumps(record) + "\n")
                             dst.flush()
@@ -1922,7 +1637,7 @@ def _cleanup_ingress_retry_store() -> None:
         RNS.log(f"rns_bridge: ingress-retry startup cleanup failed: {e}", RNS.LOG_ERROR)
 
 
-def _ingress_retry_fields(message: Any) -> dict | None:
+def _ingress_retry_fields(message: Any, ownership: tuple | None = None) -> dict | None:
     """Extract the fields `_write_inbound_to_grdb` needs, in JSONL-serializable
     form. Returns None when the store/retry path is not configured, or when the
     message has no persistable row (no packed wire or no hashes) - nothing to
@@ -1930,9 +1645,12 @@ def _ingress_retry_fields(message: Any) -> dict | None:
 
     Large packed wires are moved to the durable `Library/ne-wire/` sidecar (no
     bytes/hex copy); smaller wires stay inline as `packed_hex`."""
-    if _grdb_path is None:
+    if ownership is None:
+        ownership = _capture_ingress_ownership(message)
+    identity_hash, database_path, generation = ownership
+    if database_path is None:
         return None
-    retry_path = _ingress_retry_path()
+    retry_path = _ingress_retry_store._queue_path(database_path)
     if retry_path is None:
         return None
     view = None
@@ -1953,6 +1671,9 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         stamp = getattr(message, "stamp", None)
         stamp_b = bytes(stamp) if stamp is not None else None
         fields = {
+            "identity_hash": identity_hash,
+            "database_path": database_path,
+            "generation": generation,
             "message_id_hex": message_id.hex(),
             "source_hash_hex": source_hash.hex(),
             "destination_hash_hex": destination_hash.hex(),
@@ -1970,7 +1691,7 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         if packed_size <= _INGRESS_RETRY_PACKED_HEX_LIMIT:
             fields["packed_hex"] = bytes(view).hex()
         else:
-            filename = _persist_ne_wire(message, view, message_id)
+            filename = _persist_ne_wire(message, view, message_id, database_path=database_path)
             if filename is None:
                 return None
             fields["wire_file"] = filename
@@ -1983,25 +1704,15 @@ def _ingress_retry_fields(message: Any) -> dict | None:
         _close_packed_blob_view(view, owned_mmap, owned_file)
 
 
-def _store_ingress_retry_artifact(fields: dict) -> None:
-    """Append one retained inbound artifact to the durable JSONL file. Best-effort;
-    never raises (called from the LXMF delivery callback). Deletes the retained
-    wire if the JSONL append fails so an orphaned sidecar is not left behind."""
-    path = _ingress_retry_path()
-    if path is None:
-        _delete_retained_wire(fields)
-        return
-    try:
-        with _ingress_retry_lock:
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(fields) + "\n")
-        RNS.log(f"rns_bridge: inbound retained for ingress retry id={fields['message_id_hex'][:8]}", RNS.LOG_ERROR)
-    except Exception as e:  # noqa: BLE001
-        _delete_retained_wire(fields)
-        RNS.log(f"rns_bridge: ingress-retry store failed: {e}", RNS.LOG_ERROR)
+def _store_ingress_retry_artifact(fields: dict, ownership: tuple | None = None) -> None:
+    """Append one retained inbound artifact to the durable JSONL file."""
+    if ownership is not None:
+        _ingress_retry_store.append(fields, database_path=ownership[1])
+    else:
+        _sync_ingress_retry_store().append(fields)
 
 
-def _reconstruct_ingress_message(fields: dict) -> Any:
+def _reconstruct_ingress_message(fields: dict, database_path: str | None = None) -> Any:
     """Rebuild a message-like object from a retained artifact so
     `_write_inbound_to_grdb` can re-project it. A minimal holder exposing the
     attributes `_write_inbound_to_grdb` reads via `getattr`. Supports either an
@@ -2010,9 +1721,12 @@ def _reconstruct_ingress_message(fields: dict) -> Any:
     packed_file_path = None
     packed = None
     if wire_file:
-        packed_file_path = _ne_wire_path(os.path.basename(str(wire_file)))
+        packed_file_path = _ne_wire_path_for(
+            os.path.basename(str(wire_file)),
+            database_path if database_path is not None else fields.get("database_path"),
+        )
     elif fields.get("packed_file"):
-        packed_file_path = _ingress_retry_sidecar_path(fields)
+        packed_file_path = _ingress_retry_sidecar_path(fields, database_path)
     else:
         packed = bytes.fromhex(fields.get("packed_hex") or "")
     return types.SimpleNamespace(
@@ -2041,152 +1755,30 @@ def _reconstruct_ingress_message(fields: dict) -> Any:
     )
 
 
-def _retry_pending_ingress() -> int:
-    """Project retained inbound artifacts into the GRDB store now that it is
-    reachable. Idempotent (INSERT OR REPLACE by message_id). Returns the number
-    successfully projected. Best-effort; never raises.
+@contextmanager
+def _ingress_retry_rewrite_guard(database_path: str, generation: int):
+    """Hold the database lock while retaining or removing this pass's records."""
+    with _grdb_lock:
+        if _grdb_path != database_path or _ingress_retry_generation != generation:
+            raise RetryOwnershipChanged
+        yield
 
-    P1 #8: the rewrite is MERGE-AWARE. We snapshot the file size (under the lock)
-    and stream it line-by-line, projecting each record and hashing canonical
-    line keys instead of retaining payloads. When any snapshot record projected
-    or invalid line was dropped, we re-read the snapshot and append any line
-    added after `snapshot_end` (a delivery that FAILED during our pass and
-    appended while we held the flag). A naive "write only remaining" would drop
-    that just-appended failure and could also erase an artifact appended between
-    our read and rewrite. The union keeps new failures saved until they reach
-    the store, and drops only the ones that successfully projected. If nothing
-    projected or was dropped, the on-disk queue is left untouched."""
-    global _retrying_ingress
-    if _retrying_ingress:
+
+def _retry_pending_ingress() -> int:
+    """Project retained artifacts through the extracted retry store."""
+    with _grdb_lock:
+        database_path = _grdb_path
+        generation = _ingress_retry_generation
+        identity_hash = _current_identity_hash()
+    if database_path is None:
         return 0
-    path = _ingress_retry_path()
-    if path is None or not os.path.isfile(path):
-        return 0
-    try:
-        with _ingress_retry_lock:
-            if not os.path.isfile(path):
-                return 0
-            snapshot_end = os.path.getsize(path)
-    except Exception as e:  # noqa: BLE001
-        RNS.log(f"rns_bridge: ingress-retry read failed: {e}", RNS.LOG_ERROR)
-        return 0
-    if snapshot_end <= 0:
-        return 0
-    # Canonical digest per line (json round-trip, sorted keys) so a line appended
-    # with the same content as one we read is deduped without retaining payload
-    # strings. Hashing bounds the dedupe sets' memory independently of wire size.
-    def _key(line: str) -> bytes:
-        try:
-            canonical = json.dumps(json.loads(line), sort_keys=True, separators=(",", ":"))
-        except Exception:  # noqa: BLE001
-            canonical = line
-        return hashlib.sha256(canonical.encode("utf-8")).digest()
-    _retrying_ingress = True
-    try:
-        projected = 0
-        snapshot_keys: set[bytes] = set()
-        drop_keys: set[bytes] = set()
-        dropped_invalid = False
-        completed: list[dict] = []
-        try:
-            with open(path, "rb") as src:
-                while src.tell() < snapshot_end:
-                    raw = _retry_line(src)
-                    if not raw:
-                        break
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        dropped_invalid = True
-                        continue
-                    key = _key(line)
-                    snapshot_keys.add(key)
-                    try:
-                        fields = json.loads(line)
-                    except Exception:  # noqa: BLE001
-                        dropped_invalid = True
-                        drop_keys.add(key)
-                        continue
-                    try:
-                        # A prior attempt may have moved the legacy wire before
-                        # its database write failed. Resolve the same validated
-                        # destination as startup cleanup, without rewriting the
-                        # durable record until the projection commits.
-                        if fields.get("packed_file"):
-                            _reconcile_ingress_cleanup_record(fields, db_ready=False, conn=None)
-                        projected_ok = _write_inbound_to_grdb_impl(_reconstruct_ingress_message(fields))
-                    except Exception:  # noqa: BLE001
-                        projected_ok = False
-                    if projected_ok:
-                        projected += 1
-                        drop_keys.add(key)
-                        # Keep only the sidecar descriptor; a full fields dict can
-                        # carry a payload-sized packed_hex string.
-                        if fields.get("packed_file"):
-                            completed.append({"packed_file": fields.get("packed_file")})
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: ingress-retry read failed: {e}", RNS.LOG_ERROR)
-            return 0
-        if projected == 0 and not dropped_invalid:
-            # Every snapshot record is still pending and no line was dropped;
-            # the queue on disk (including concurrent appends) is unchanged.
-            # Skipping the rewrite avoids repeated 32 MB temp-file churn every
-            # 5s for a queue whose store rejects all records.
-            return 0
-        failure_path = path + ".tmp-" + os.urandom(8).hex()
-        rewrite_ok = False
-        try:
-            with _ingress_retry_lock:
-                with open(path, "rb") as src, open(failure_path, "w", encoding="utf-8") as out_fh:
-                    # Stream the snapshot again to copy only retained failures.
-                    while src.tell() < snapshot_end:
-                        raw = _retry_line(src)
-                        if not raw:
-                            break
-                        line = raw.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        if _key(line) in drop_keys:
-                            continue
-                        out_fh.write(line + "\n")
-                    # Append any NEW line appended since the snapshot (a concurrent
-                    # delivery that failed while we were projecting). Duplicates of
-                    # snapshot lines are already accounted for and skipped.
-                    try:
-                        with open(path, "rb") as disk_fh:
-                            disk_fh.seek(snapshot_end)
-                            while True:
-                                raw = _retry_line(disk_fh)
-                                if not raw:
-                                    break
-                                line = raw.decode("utf-8", errors="replace").strip()
-                                if not line:
-                                    continue
-                                if _key(line) in snapshot_keys:
-                                    continue  # already accounted for in the snapshot
-                                out_fh.write(line + "\n")
-                    except Exception as e:  # noqa: BLE001
-                        raise RuntimeError("ingress retry tail unreadable") from e
-                    out_fh.flush()
-                    os.fsync(out_fh.fileno())
-                # Rewrite the queue atomically before deleting obsolete legacy
-                # sidecars: a crash mid-rewrite must not leave a queue record whose
-                # sidecar has already been removed, and a failed rewrite keeps the
-                # old queue (and sidecars) intact for the next retry pass.
-                os.replace(failure_path, path)
-            rewrite_ok = True
-        except Exception as e:  # noqa: BLE001
-            RNS.log(f"rns_bridge: ingress-retry rewrite failed: {e}", RNS.LOG_ERROR)
-            try:
-                os.unlink(failure_path)
-            except Exception:  # noqa: BLE001
-                pass
-        if not rewrite_ok:
-            return projected
-        for fields in completed:
-            _delete_ingress_retry_sidecar(fields)
-        return projected
-    finally:
-        _retrying_ingress = False
+    return _ingress_retry_store.retry(
+        database_path=database_path,
+        generation=generation,
+        identity_hash=identity_hash,
+        project_at=_project_ingress_retry,
+        rewrite_guard=_ingress_retry_rewrite_guard,
+    )
 
 
 def _grdb_is_known_sender(source_hash: bytes) -> bool:
@@ -2213,7 +1805,9 @@ def _grdb_is_known_sender(source_hash: bytes) -> bool:
         return True
 
 
-def _write_inbound_to_grdb_impl(message: Any) -> bool:
+def _write_inbound_to_grdb_impl(
+    message: Any, *, database_path: str | None = None, generation: int | None = None
+) -> bool:
     """Persist one inbound message to the shared GRDB store, mirroring
     `MessageRecord(from:)` + `updateConversationForMessage`. Returns True on
     success. Best-effort; never raises (called from the LXMF delivery callback).
@@ -2229,9 +1823,15 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
     owned_file = None
     try:
         with _grdb_lock:
+            if database_path is not None and (
+                _grdb_path != database_path or _ingress_retry_generation != generation
+            ):
+                raise RetryOwnershipChanged
             _open_grdb()
             conn = _grdb_conn
-            if conn is None:
+            if conn is None or (
+                database_path is not None and _grdb_bound_path != database_path
+            ):
                 return False
             message_id = bytes(getattr(message, "hash", None) or b"")
             source_hash = bytes(getattr(message, "source_hash", None) or b"")
@@ -2241,7 +1841,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
             wire_file = getattr(message, "wire_file", None)
             if wire_file:
                 filename = os.path.basename(str(wire_file))
-                wire_path = _ne_wire_path(filename)
+                wire_path = _ne_wire_path_for(filename, database_path)
                 if wire_path is None or not os.path.isfile(wire_path):
                     return False
                 expected_size = int(getattr(message, "packed_size", 0) or 0)
@@ -2257,7 +1857,7 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 if view is None or len(view) == 0:
                     return False  # the app requires a non-empty packed_lxmf
                 if len(view) > _GRDB_LARGE_WIRE_THRESHOLD:
-                    filename = _persist_ne_wire(message, view, message_id)
+                    filename = _persist_ne_wire(message, view, message_id, database_path=database_path)
                     if filename is None:
                         return False
                     stored_packed = _ne_wire_marker(filename)
@@ -2404,6 +2004,8 @@ def _write_inbound_to_grdb_impl(message: Any) -> bool:
                 raise
         RNS.log(f"rns_bridge: inbound persisted to grdb id={message_id.hex()[:8]}", RNS.LOG_DEBUG)
         return True
+    except RetryOwnershipChanged:
+        raise
     except Exception as e:  # noqa: BLE001
         RNS.log(f"rns_bridge: grdb write failed: {e}", RNS.LOG_ERROR)
         return False
@@ -2418,17 +2020,22 @@ def _write_inbound_to_grdb(message: Any) -> bool:
     projects it into the store once the store is reachable again (P1 #4).
 
     P1 #8: a failing delivery is ALWAYS retained, including one that fails while
-    an ingress-retry pass is running (previously `and not _retrying_ingress`
-    suppressed the save, so a message that failed during the retry window was
-    dropped entirely). The retry pass's merge-aware rewrite (`_retry_pending_
-    ingress`) is safe against this: it re-reads the file after projecting and
-    keeps any line appended since its snapshot, so a just-appended failure is
-    picked up on the next pass rather than lost."""
-    ok = _write_inbound_to_grdb_impl(message)
+    an ingress-retry pass is running. A message that failed during the retry window
+    was previously dropped; retention is now unconditional. The retry pass's
+    merge-aware rewrite (`_retry_pending_ingress`) is safe against this: it re-reads
+    the file after projecting and keeps any line appended since its snapshot, so a
+    just-appended failure is picked up on the next pass rather than lost."""
+    ownership = _capture_ingress_ownership(message)
+    try:
+        ok = _write_inbound_to_grdb_impl(
+            message, database_path=ownership[1], generation=ownership[2]
+        )
+    except RetryOwnershipChanged:
+        ok = False
     if not ok:
-        fields = _ingress_retry_fields(message)
+        fields = _ingress_retry_fields(message, ownership=ownership)
         if fields is not None:
-            _store_ingress_retry_artifact(fields)
+            _store_ingress_retry_artifact(fields, ownership=ownership)
     return ok
 
 
@@ -2873,103 +2480,8 @@ _CENSUS_EVERY_SECONDS = 60.0
 _CENSUS_STARTED = [False]
 _MEMORY_ATTRIBUTION_ENV = "COLUMBA_MEMORY_ATTRIBUTION"
 _MEMORY_ATTRIBUTION_SECONDS = 300.0
-_MEMORY_GRAPH_NODES = 2048
-_MEMORY_GRAPH_REFS = 16384
-_MEMORY_GRAPH_DEPTH = 16
-_MEMORY_GRAPH_SECONDS = 0.010
 _MEMORY_SAMPLE_SECONDS = 0.100
 _PYMALLOC_BUFFER_BYTES = 8192
-
-
-def _memory_children(obj):
-    """Only exact built-ins: never dispatch user iteration or inspect __dict__."""
-    kind = type(obj)
-    if kind is dict:
-        for key, value in obj.items():
-            yield key
-            yield value
-    elif kind in (list, tuple, set, frozenset, deque):
-        yield from obj
-    elif kind is memoryview:
-        # Count the backing object once, not nbytes again for each sliced view.
-        yield obj.obj
-
-
-def _bounded_graph_size(root, *, max_nodes=_MEMORY_GRAPH_NODES,
-                        max_refs=_MEMORY_GRAPH_REFS, max_depth=_MEMORY_GRAPH_DEPTH,
-                        seconds=_MEMORY_GRAPH_SECONDS, deadline=None) -> dict:
-    """Sample reachable built-in bytes, not ownership or a process footprint.
-
-    Per-root dedup means categories overlap. Mutable roots are not snapshots.
-    The seen set is node-capped; DFS keeps only depth-capped iterators, never a
-    list of the contents. Unknown objects (including subclasses) stay opaque.
-    """
-    end = time.monotonic() + max(0.0, seconds)
-    if deadline is not None:
-        end = min(end, deadline)
-    result = dict(root_bytes=-1, root_len=-1, reachable_bytes=0, visited=0,
-                  examined=0, duplicates=0, opaque=0, capped_nodes=0,
-                  capped_refs=0, capped_depth=0, deadline=0, mutated=0)
-    containers = (dict, list, tuple, set, frozenset, deque, memoryview)
-    sized = containers + (bytes, str, bytearray, array, int, bool, float, complex, type(None))
-    root_kind = type(root)
-    if root_kind in sized:
-        result["root_bytes"] = sys.getsizeof(root)
-        if root_kind in containers + (bytes, str, bytearray, array):
-            try:
-                result["root_len"] = len(root)
-            except ValueError:  # Released memoryview.
-                result["mutated"] = 1
-    seen = set()
-    stack = [(iter((root,)), 0)]
-    while stack:
-        if time.monotonic() >= end:
-            result["deadline"] = 1
-            break
-        if result["examined"] >= max_refs:
-            result["capped_refs"] = 1
-            break
-        children, depth = stack[-1]
-        try:
-            obj = next(children)
-        except StopIteration:
-            stack.pop()
-            continue
-        except (RuntimeError, ValueError):
-            result["mutated"] = 1
-            stack.pop()
-            continue
-        result["examined"] += 1
-        identity = id(obj)
-        if identity in seen:
-            result["duplicates"] += 1
-            continue
-        if result["visited"] >= max_nodes:
-            result["capped_nodes"] = 1
-            break
-        seen.add(identity)
-        result["visited"] += 1
-        kind = type(obj)
-        if kind not in sized:
-            result["opaque"] += 1
-            continue
-        result["reachable_bytes"] += sys.getsizeof(obj)
-        if kind in containers:
-            try:
-                nonempty = kind is memoryview or len(obj) > 0
-            except ValueError:
-                result["mutated"] = 1
-                continue
-            if nonempty:
-                if depth >= max_depth:
-                    result["capped_depth"] = 1
-                else:
-                    stack.append((iter(_memory_children(obj)), depth + 1))
-    partial = any(result[key] for key in (
-        "capped_nodes", "capped_refs", "capped_depth", "deadline", "mutated"))
-    result["status"] = ("partial_opaque" if partial else "opaque") if result["opaque"] else (
-        "partial" if partial else "complete")
-    return result
 
 
 def _parse_pymalloc_stats(raw: bytes, *, truncated=False) -> dict:
@@ -3111,7 +2623,7 @@ def _memory_attribution_lines() -> list[str]:
     deadline = graph_start + _MEMORY_SAMPLE_SECONDS
     for category, root in roots:
         metrics = ({"status": "unavailable"} if root is None else
-                   _bounded_graph_size(root, deadline=deadline))
+                   heap_sampler.sample(root, deadline=deadline))
         lines.append(f"{prefix} category={category} " +
                      " ".join(f"{key}={value}" for key, value in metrics.items()))
     lines.append(f"{prefix} category=sample "
@@ -3439,6 +2951,8 @@ def start(
       3. Neither — generate a fresh identity and persist to `identity_path` (PoC
          and CLI use; iOS production should never hit this branch since the
          Keychain entry is created on first launch by Swift)."""
+    initialize_ios_runtime()
+
     # Clear stale native work outside the bridge lock before a new startup.
     with _lock:
         if _state["started"]:
@@ -4665,30 +4179,250 @@ def outbox_header(fd: int, offset: int, length: int) -> dict:
     from outbox_wire import read_frame
     try:
         header = read_frame(fd, offset, length)
-        return {"send_id": header.get("sendId")}
+        result = {"send_id": header.get("sendId")}
+        if header.get("stagedFile") is not None:
+            result["staged_file"] = header["stagedFile"]
+        if header.get("sourceIdentityHashHex") is not None:
+            result["source_identity_hash_hex"] = header["sourceIdentityHashHex"]
+        return result
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
 
 
-def send_outbox_frame(fd: int, offset: int, length: int) -> dict:
-    """Do not retain the borrowed fd past the synchronous bridge operation."""
-    from outbox_wire import read_frame
+def _current_identity_hash_hex() -> str | None:
+    """Identity hash of the currently running node, or None when unknown.
+
+    Callers must hold `_lock`: `start()` and `stop()` swap `_state` under
+    that lock, so reading the identity here is atomic with the send-lock
+    validation in `send_opportunistic`.
+    """
+    identity = _state.get("identity")
+    if identity is not None:
+        try:
+            return identity.hash.hex()
+        except Exception:
+            pass
+    destination = _state.get("destination")
+    identity = getattr(destination, "identity", None)
+    if identity is not None:
+        try:
+            return identity.hash.hex()
+        except Exception:
+            pass
+    return None
+
+
+def send_outbox_frame(fd: int, offset: int, length: int, staging_dir: str = "",
+                      expected_source_identity_hash_hex: str = "") -> dict:
+    """Replay inline legacy frames or borrow a staged canonical field map.
+
+    Fields are validated with the same bounded MessagePack validator as live
+    sends. Small field maps (<= LIVE_INLINE_FIELDS_MAX_BYTES) with content
+    <= 1 MiB go through the ordinary LXMessage path preserving the live
+    delivery method; larger maps or content use the file-backed
+    Body/FileMessage path. Transient filesystem errors are
+    retryable (no ``unreadable`` flag); only corrupt JSON/MessagePack is
+    ``unreadable``. The caller removes the staged file only after durable
+    send-id confirmation.
+    """
+    from outbox_wire import Body, LIVE_INLINE_FIELDS_MAX_BYTES, read_frame, validate_msgpack_file
+
+    def _read_temp_file(file):
+        """Read a bounded temporary file back into memory (small-message path)."""
+        size = os.fstat(file.fileno()).st_size
+        data = bytearray()
+        while len(data) < size:
+            chunk = os.pread(file.fileno(), min(64 * 1024, size - len(data)), len(data))
+            if not chunk:
+                raise ValueError("truncated temporary file")
+            data.extend(chunk)
+        return bytes(data)
+
     try:
         header = read_frame(fd, offset, length)
         bytes.fromhex(header["destHashHex"])
     except (ValueError, TypeError, RecursionError):
         return {"unreadable": True}
-    return send_opportunistic(
-        header["destHashHex"], "", method=header["method"],
-        failure_fallback_method=header.get("failureFallbackMethod") or "",
-        replay=True, frame=(fd, offset, length),
+    except OSError:
+        return {"ok": False, "reason": "outbox-unreadable"}
+
+    staged = header.get("stagedFile")
+    if staged is None:
+        body = Body()
+        try:
+            read_frame(fd, offset, length, body=body)
+            fields_size = os.fstat(body.fields.fileno()).st_size
+            if fields_size:
+                validate_msgpack_file(body.fields.fileno(), 0, fields_size)
+            content_size = os.fstat(body.content.fileno()).st_size
+            if fields_size <= LIVE_INLINE_FIELDS_MAX_BYTES and content_size <= 1024 * 1024:
+                fields_data = _read_temp_file(body.fields) if fields_size else None
+                content = _read_temp_file(body.content).decode("utf-8")
+                body.content.close()
+                body.fields.close()
+                return send_opportunistic(
+                    header["destHashHex"], content, method=header["method"],
+                    failure_fallback_method=header.get("failureFallbackMethod") or "",
+                    replay=True, fields_data=fields_data,
+                    expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                    send_id=header.get("sendId") or "",
+                )
+            return send_opportunistic(
+                header["destHashHex"], "", method=header["method"],
+                failure_fallback_method=header.get("failureFallbackMethod") or "",
+                replay=True, body=body,
+                expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                send_id=header.get("sendId") or "",
+            )
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            body.content.close()
+            body.fields.close()
+            return {"unreadable": True}
+        except OSError:
+            body.content.close()
+            body.fields.close()
+            return {"ok": False, "reason": "outbox-unreadable"}
+
+    try:
+        if not isinstance(staged, dict) or not isinstance(staging_dir, str) or not staging_dir:
+            raise ValueError("invalid staged outbox reference")
+        file_name = staged.get("fileName")
+        staged_offset = staged.get("offset")
+        staged_length = staged.get("length")
+        if (not isinstance(file_name, str) or not file_name
+                or file_name in ("", ".", "..") or "/" in file_name
+                or "\\" in file_name or "\0" in file_name
+                or not isinstance(staged_offset, int) or isinstance(staged_offset, bool)
+                or not isinstance(staged_length, int) or isinstance(staged_length, bool)
+                or staged_offset < 0 or staged_length < 0):
+            raise ValueError("invalid staged outbox range")
+        root = os.path.realpath(staging_dir)
+        path = os.path.realpath(os.path.join(root, file_name))
+        if os.path.dirname(path) != root:
+            raise ValueError("staged outbox path escaped App Group")
+        staged_fd = os.open(path, os.O_RDONLY)
+        try:
+            validate_msgpack_file(staged_fd, staged_offset, staged_length)
+            body = Body()
+            try:
+                read_frame(fd, offset, length, body=body)
+                content_size = os.fstat(body.content.fileno()).st_size
+                if staged_length <= LIVE_INLINE_FIELDS_MAX_BYTES and content_size <= 1024 * 1024:
+                    fields_data = bytearray()
+                    while len(fields_data) < staged_length:
+                        chunk = os.pread(staged_fd, min(64 * 1024, staged_length - len(fields_data)),
+                                         staged_offset + len(fields_data))
+                        if not chunk:
+                            raise ValueError("truncated staged fields file")
+                        fields_data.extend(chunk)
+                    content = _read_temp_file(body.content).decode("utf-8")
+                    body.content.close()
+                    body.fields.close()
+                    result = send_opportunistic(
+                        header["destHashHex"], content, method=header["method"],
+                        failure_fallback_method=header.get("failureFallbackMethod") or "",
+                        replay=True, fields_data=bytes(fields_data),
+                        expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                        send_id=header.get("sendId") or "",
+                    )
+                else:
+                    body.copy_fields(staged_fd, staged_offset, staged_length)
+                    result = send_opportunistic(
+                        header["destHashHex"], "", method=header["method"],
+                        failure_fallback_method=header.get("failureFallbackMethod") or "",
+                        replay=True, body=body,
+                        expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+                        send_id=header.get("sendId") or "",
+                    )
+                    if not result.get("ok"):
+                        body.content.close()
+                        body.fields.close()
+            except BaseException:
+                body.content.close()
+                body.fields.close()
+                raise
+        finally:
+            os.close(staged_fd)
+    except OSError:
+        return {"ok": False, "reason": "staged-unreadable"}
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return {"unreadable": True}
+    if result.get("ok"):
+        result["staged_file"] = staged
+    return result
+
+
+def send_fields_file(fd: int, offset: int, length: int,
+                     dest_hash_hex: str, content: str,
+                     method: str = "opportunistic",
+                     failure_fallback_method: str = "", replay: bool = False,
+                     expected_source_identity_hash_hex: str = "",
+                     send_id: str = "") -> dict[str, Any]:
+    """Send live fields borrowed from Swift without hex or base64 expansion.
+
+    Small field maps use the ordinary LXMF packet path. Large maps are copied
+    into a `Body`, whose temporary files FileMessage retains for packing and
+    propagation fallback. The descriptor is borrowed only for this synchronous
+    call; staging failures never fall back to an empty field map.
+    """
+    from outbox_wire import Body, LIVE_INLINE_FIELDS_MAX_BYTES, validate_msgpack_file
+    if (not isinstance(fd, int) or not isinstance(offset, int)
+            or not isinstance(length, int) or isinstance(length, bool)
+            or offset < 0 or length < 0 or not isinstance(content, str)):
+        return {"ok": False, "reason": "fields-unreadable"}
+    body = None
+    fields_data = None
+    try:
+        if os.fstat(fd).st_size < offset + length:
+            raise ValueError("truncated fields file")
+        try:
+            validate_msgpack_file(fd, offset, length)
+        except ValueError:
+            return {"ok": False, "reason": "invalid-fields"}
+        if length <= LIVE_INLINE_FIELDS_MAX_BYTES:
+            # This bounded read preserves the ordinary small-message wire and
+            # representation without creating a hexadecimal string.
+            data = bytearray()
+            while len(data) < length:
+                chunk = os.pread(fd, min(64 * 1024, length - len(data)), offset + len(data))
+                if not chunk:
+                    raise ValueError("truncated fields file")
+                data.extend(chunk)
+            fields_data = bytes(data)
+        else:
+            try:
+                validate_msgpack_file(fd, offset, length)
+            except ValueError:
+                return {"ok": False, "reason": "invalid-fields"}
+            body = Body()
+            body.copy_fields(fd, offset, length)
+            body.write_content(content)
+    except (OSError, ValueError, TypeError, OverflowError):
+        if body is not None:
+            body.content.close()
+            body.fields.close()
+        return {"ok": False, "reason": "fields-unreadable"}
+
+    result = send_opportunistic(
+        dest_hash_hex, content, method=method,
+        failure_fallback_method=failure_fallback_method,
+        replay=replay, fields_data=fields_data, body=body,
+        expected_source_identity_hash_hex=expected_source_identity_hash_hex,
+        send_id=send_id,
     )
+    if not result.get("ok") and body is not None:
+        body.content.close()
+        body.fields.close()
+    return result
 
 
 def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                        method: str = "opportunistic",
                        failure_fallback_method: str = "", replay: bool = False,
-                       frame: tuple | None = None) -> dict[str, Any]:
+                       frame: tuple | None = None, body: Any | None = None,
+                       fields_data: bytes | None = None,
+                       expected_source_identity_hash_hex: str = "",
+                       send_id: str = "") -> dict[str, Any]:
     """Send an LXMF message and optionally retry an async failure once.
 
     `method` selects the initial LXMF desired method. When
@@ -4701,21 +4435,43 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         if not _state["started"]:
             return {"ok": False, "reason": "not-started"}
         router = _state["router"]
-        if replay:
+        pending = getattr(router, "pending_outbound", ())
+        deferred = getattr(router, "pending_deferred_stamps", {})
+        if replay and len(pending) + len(deferred) >= 8:
             # Bound retained router work too. Leave excess records in the
             # durable queue until the router has drained its pending sends.
-            pending = router.pending_outbound
-            deferred = router.pending_deferred_stamps
-            if len(pending) + len(deferred) >= 8:
-                return {"ok": False, "reason": "router-busy"}
-            if frame and (any(hasattr(m, "body") for m in pending)
-                          or any(hasattr(m, "body") for m in deferred.values())):
-                return {"ok": False, "reason": "resource-busy"}
+            return {"ok": False, "reason": "router-busy"}
+        if (frame is not None or body is not None) and (
+                any(hasattr(m, "body") for m in pending)
+                or any(hasattr(m, "body") for m in deferred.values())):
+            # File-backed sends share one admission bound on live and replay
+            # paths: a pending file-backed message means the next one must
+            # stay durable until the router drains, not retain unbounded
+            # file-backed work.
+            return {"ok": False, "reason": "resource-busy"}
+        # Validate the expected source identity inside the send lock,
+        # immediately before selecting the local destination. `start()` and
+        # `stop()` swap the running identity under this same lock, so a
+        # stop/restart between admission and dispatch cannot transmit an
+        # entry admitted for identity A through identity B. An empty
+        # expectation (legacy/unowned callers) skips the check.
+        if expected_source_identity_hash_hex:
+            current = _current_identity_hash_hex()
+            if current is None or current != expected_source_identity_hash_hex:
+                return {"ok": False, "reason": "identity-mismatch"}
         local_dest = _state["destination"]
         try:
             dest_hash = bytes.fromhex(dest_hash_hex)
         except ValueError:
             return {"ok": False, "reason": "bad-hash"}
+
+        fields = None
+        if fields_data is not None:
+            try:
+                from RNS.vendor import umsgpack
+                fields = umsgpack.unpackb(fields_data)
+            except Exception:
+                return {"ok": False, "reason": "invalid-fields"}
 
         peer_identity = RNS.Identity.recall(dest_hash)
         if peer_identity is None:
@@ -4732,7 +4488,6 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
             "lxmf",
             "delivery",
         )
-        fields = None
         if fields_hex:
             try:
                 from RNS.vendor import umsgpack
@@ -4758,14 +4513,17 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
         ):
             return {"ok": False, "reason": "no-propagation-node"}
 
-        if frame:
+        if body is not None:
+            from outbox_wire import FileMessage
+            msg = FileMessage(peer_dest, local_dest, body, desired_method)
+        elif frame:
             from outbox_wire import Body, FileMessage, read_frame
-            body = Body()
+            frame_body = Body()
             try:
-                read_frame(*frame, body=body)
+                read_frame(*frame, body=frame_body)
             except (ValueError, TypeError, RecursionError):
                 return {"unreadable": True}
-            msg = FileMessage(peer_dest, local_dest, body, desired_method)
+            msg = FileMessage(peer_dest, local_dest, frame_body, desired_method)
         else:
             msg = LXMF.LXMessage(
                 peer_dest, local_dest, content, title="", fields=fields,
@@ -4821,6 +4579,7 @@ def send_opportunistic(dest_hash_hex: str, content: str, fields_hex: str = "",
                         state=state,
                         reason=reason,
                         method=_effective_method_name(m),
+                        send_id=send_id,
                     )
                 except Exception:
                     pass

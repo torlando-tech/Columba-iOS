@@ -57,7 +57,7 @@ project.files.each do |ref|
   ref.name = File.basename(path)
   ref.source_tree = 'SOURCE_ROOT'
 end
-shared_paths = Dir.glob('Sources/RNSHost/*.swift') + ['Sources/Shared/NodeHostingMode.swift', 'Sources/Shared/NodeStateMigration.swift', 'Sources/Shared/OutboxEntry.swift']
+shared_paths = Dir.glob('Sources/RNSHost/*.swift') + ['Sources/Shared/AppGroupConstants.swift', 'Sources/Shared/NodeHostingMode.swift', 'Sources/Shared/NodeStateMigration.swift', 'Sources/Shared/OutboxEntry.swift']
 shared_paths.each do |path|
   ref = project.files.find { |f| f.real_path.to_s == File.join(project.project_dir.to_s, path) } || project.main_group.new_file(path)
   add_source(app, ref)
@@ -117,3 +117,4 @@ project.targets.flat_map { |t| t.source_build_phase.files_references }.uniq.each
 obsolete_names = %w[ModelBBLEService.swift BackendPreference.swift PythonRuntime.swift PythonBridge.swift PythonBLECallbackBridge.swift PythonRNSBackend.swift ColumbaPython-Bridging-Header.h PyAnnounce.swift PyConversation.swift PyMessage.swift PyLocalIdentity.swift ColumbaModelBApp.app ColumbaModelBAppTests.xctest]
 project.files.to_a.each { |ref| ref.remove_from_project if obsolete_names.include?(File.basename(ref.path.to_s)) }
 project.save
+load File.expand_path('configure-startup-memory-test-targets.rb', __dir__)

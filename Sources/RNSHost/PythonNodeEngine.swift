@@ -21,8 +21,13 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// appends the outbox), so a send recorded here is visible across an NE restart.
     /// The NE is the sole runtime, so it owns both the read (`replayOutbox` at
     /// start) and the dedup (`lxmfSend` consults `sentIds` before sending).
-    private let outboxReplay = OutboxReplayCoordinator()
+    private let outboxReplay: Result<OutboxReplayCoordinator, Error>
     private let replayLock = NSLock()
+
+    /// Identity hash of the node started by `start()` (from `local_info`).
+    /// Replay is scoped to this identity: entries owned by another identity are
+    /// held until that identity is active again.
+    private var currentSourceIdentityHashHex: String?
 
     /// The in-flight outbox-retry task (P1 #4). Non-nil while the node is up and
     /// the retry loop is armed. Guarded by `stateLock`; the task is cancelled in
@@ -39,7 +44,9 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// so the keychain access-group probe isn't repeated on every start).
     private var cachedAccessGroup: String?
 
-    private init() {}
+    private init() {
+        outboxReplay = Result { try OutboxReplayCoordinator() }
+    }
 
     /// The engine instance owned by the running NE. Constructed lazily so the
     /// CPython interpreter is only touched from the tunnel provider's tasks.
@@ -56,7 +63,7 @@ final class PythonNodeEngine: @unchecked Sendable {
 
     private static let keychainService = "com.columba.identity"
     private static let keychainAccount = "reticulum-identity"
-    private static let keychainGroupSuffix = "network.columba.Columba.shared"
+    private static let keychainGroupSuffix = sharedKeychainGroupSuffix
 
     /// Read the app's shared identity blob (raw private-key bytes), or nil when
     /// the app hasn't created one yet (first launch) - the caller treats that
@@ -210,6 +217,9 @@ final class PythonNodeEngine: @unchecked Sendable {
         let restarting = !isRunning
         stateLock.unlock()
         if restarting {
+            // A new incarnation must re-establish its identity from
+            // `local_info`; never carry a previous incarnation's hash.
+            currentSourceIdentityHashHex = nil
             PythonNodeBridgeHook.shared.discardPendingEvents()
         }
         if PythonNodeRuntime.shared.state != .running {
@@ -262,6 +272,14 @@ final class PythonNodeEngine: @unchecked Sendable {
             return nil
         }
         stateLock.lock(); isRunning = true; stateLock.unlock()
+        // Clear before re-establishing: a failed identity lookup must leave
+        // the cache nil (fail-closed replay), not a stale previous value.
+        currentSourceIdentityHashHex = nil
+        if let info = localInfo(),
+           let obj = Self.dict(from: info),
+           let hash = obj["identity_hash"] as? String, !hash.isEmpty {
+            currentSourceIdentityHashHex = hash
+        }
         ExtensionDiagLog.log("[NE-PY-RNS] start OK: \(result ?? "")")
         // Python-side stage breakdown (reticulum/identity/router/register) for
         // the [STARTUP] markers - localizes the low-RAM stall (issue #229).
@@ -285,20 +303,19 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// Arm the bounded outbox-retry loop (P1 #4). One task, started only while the
     /// node is up; it re-runs `replayOutbox()` every `replayRetryInterval` while the
     /// outbox still has entries, and stops itself the moment the queue drains or the
-    /// node stops. Idempotent: a re-start cancels any prior task before arming a new
-    /// one, so retry loops never stack. Safe to run alongside live sends because the
+    /// node stops. Idempotent: a re-start or explicit durable-admission wake-up
+    /// cancels any prior task before arming a new one, so retry loops never stack.
+    /// Safe to run alongside live sends because the
     /// retry is a single sequential task (one pass at a time) and `lxmfSend` dedups
     /// on `sendId` under the file lock.
-    private func armReplayRetry() {
+    func armReplayRetry() {
         stateLock.lock()
         guard isRunning else { stateLock.unlock(); return }
         replayRetryTask?.cancel()
         replayRetryTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
-                self.stateLock.lock()
-                let running = self.isRunning
-                self.stateLock.unlock()
+                let running = self.stateLock.withLock { self.isRunning }
                 if !running { return }
                 guard self.replayOutbox() else { return }
                 try? await Task.sleep(nanoseconds: Self.replayRetryIntervalNs)
@@ -348,6 +365,10 @@ final class PythonNodeEngine: @unchecked Sendable {
     func stop() -> Bool {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
+        // Drop the cached identity on every stop path (including the
+        // not-running early return) so a restart can never resurrect a
+        // stale identity from a previous incarnation.
+        currentSourceIdentityHashHex = nil
         guard PythonNodeRuntime.shared.state == .running else { return !isRunning }
         guard let reply = PythonNodeRuntime.shared.callBridge("stop", payload: Self.payload(kwargs: [:]) ?? "{}"), Self.parse(reply)?.ok == true else {
             ExtensionDiagLog.log("[RNS-HOST] stop failed; retaining process ownership")
@@ -473,20 +494,112 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// `sentIds`, the send was already delivered (a lost live reply led the app to
     /// re-queue the same id) - skip it and return a "committed" dict so the caller
     /// treats it as sent. Otherwise send and, on a committed (`ok`) result, record
-    /// the id so a later drain/restart does not send it again.
-    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false) -> [String: Any]? {
-        if let sendId, outboxReplay.sentIds.contains(sendId) {
+    /// the id so a later drain/restart does not send it again. When a fields
+    /// descriptor is supplied, live bytes are borrowed from that file instead of
+    /// being hex-encoded; replay callers keep the existing inline/frame paths.
+    func lxmfSend(destHashHex: String, content: String, method: String, fieldsHex: String, sendId: String? = nil, failureFallbackMethod: String? = nil, replay: Bool = false, fieldsDescriptor: Int32? = nil, fieldsOffset: UInt64 = 0, fieldsLength: Int = 0, sourceIdentityHashHex: String? = nil) -> [String: Any]? {
+        guard let outboxReplay = try? self.outboxReplay.get() else {
+            ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend unavailable: durable outbox initialization failed")
+            return ["ok": false, "reason": "durable-outbox-unavailable"]
+        }
+        if let sendId, outboxReplay.sentIds.contains(sendId, sourceIdentityHashHex: sourceIdentityHashHex) {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: sendId already sent, dedup skip")
             return ["ok": true, "deduped": true, "message_hash": ""]
         }
-        var res = Self.dict(from: call("send_opportunistic", kwargs: [
-            "dest_hash_hex": destHashHex,
-            "content": content,
-            "method": method,
-            "fields_hex": fieldsHex,
-            "replay": replay,
-            "failure_fallback_method": failureFallbackMethod ?? "",
-        ]))
+        // Live identity validation: Python packs and signs with the RUNNING
+        // identity, so a send captured for identity A must never be transmitted
+        // as B. Dispatch only when the requested identity matches the running
+        // one; a mismatch (or an unestablished running identity) fails closed
+        // into the durable outbox, preserving the staged fields and sendId for
+        // replay when the owning identity returns. Replay entries are already
+        // durable, so they are refused without re-appending.
+        let runningIdentity = currentSourceIdentityHashHex
+        guard let requested = sourceIdentityHashHex, let running = runningIdentity, requested == running else {
+            if replay {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: replay refused, requested identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil")")
+                return ["ok": false, "reason": "identity-mismatch"]
+            }
+            if fieldsDescriptor != nil {
+                // File-backed live bytes cannot be durably admitted from
+                // fieldsHex; refuse rather than dropping the attachment.
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil") with file-backed fields, refusing dispatch (sendId=\(sendId ?? "nil"))")
+                return ["ok": false, "reason": "identity-mismatch"]
+            }
+            guard fieldsHex.isEmpty || Self.data(fromHex: fieldsHex) != nil else {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: malformed fieldsHex, refusing durable admission (sendId=\(sendId ?? "nil"))")
+                return ["ok": false, "reason": "identity-mismatch"]
+            }
+            let entry = OutboxEntry(
+                destHashHex: destHashHex, content: content, method: method,
+                fieldsData: fieldsHex.isEmpty ? nil : Self.data(fromHex: fieldsHex),
+                messageHashHex: nil, sendId: sendId,
+                createdAt: Date().timeIntervalSince1970,
+                failureFallbackMethod: failureFallbackMethod,
+                sourceIdentityHashHex: sourceIdentityHashHex)
+            guard outboxReplay.queue.append(entry) else {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil") and durable admission failed (sendId=\(sendId ?? "nil"))")
+                return ["ok": false, "reason": runningIdentity == nil ? "unknown-running-identity" : "identity-mismatch"]
+            }
+            ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: identity \(sourceIdentityHashHex ?? "nil") != running \(runningIdentity ?? "nil") - durably queued (sendId=\(sendId ?? "nil"))")
+            return ["ok": true, "queued": true, "message_hash": ""]
+        }
+        var res: [String: Any]?
+        if let fieldsDescriptor {
+            // Live attachment bytes stay in a borrowed file. Python copies the
+            // range into its file-backed Body before this synchronous call ends.
+            res = Self.dict(from: call("send_fields_file", kwargs: [
+                "fd": Int(fieldsDescriptor),
+                "offset": fieldsOffset,
+                "length": fieldsLength,
+                "dest_hash_hex": destHashHex,
+                "content": content,
+                "method": method,
+                "replay": replay,
+                "failure_fallback_method": failureFallbackMethod ?? "",
+                "expected_source_identity_hash_hex": sourceIdentityHashHex ?? "",
+                "send_id": sendId ?? "",
+            ]))
+        } else {
+            res = Self.dict(from: call("send_opportunistic", kwargs: [
+                "dest_hash_hex": destHashHex,
+                "content": content,
+                "method": method,
+                "fields_hex": fieldsHex,
+                "replay": replay,
+                "failure_fallback_method": failureFallbackMethod ?? "",
+                "expected_source_identity_hash_hex": sourceIdentityHashHex ?? "",
+                "send_id": sendId ?? "",
+            ]))
+        }
+        // Python validates the expected source identity inside its send lock,
+        // immediately before selecting the local destination, so a stop/restart
+        // identity switch between admission and dispatch refuses here instead
+        // of transmitting through the new identity. A live inline send refused
+        // this way is durably admitted by the engine and reported queued; the
+        // proxy sees a successful response and does not wake replay, so the
+        // engine re-arms the retry worker itself. Replay entries are already
+        // durable, so they are refused without re-appending (the replay
+        // closure retries and keeps the entry queued). File-backed live sends
+        // fall through to the dispatcher, which returns an error so the proxy
+        // durably enqueues the staged send and wakes replay.
+        if fieldsDescriptor == nil, !replay,
+           res?["ok"] as? Bool == false, res?["reason"] as? String == "identity-mismatch" {
+            let entry = OutboxEntry(
+                destHashHex: destHashHex, content: content, method: method,
+                fieldsData: fieldsHex.isEmpty ? nil : Self.data(fromHex: fieldsHex),
+                messageHashHex: nil, sendId: sendId,
+                createdAt: Date().timeIntervalSince1970,
+                failureFallbackMethod: failureFallbackMethod,
+                sourceIdentityHashHex: sourceIdentityHashHex)
+            guard fieldsHex.isEmpty || Self.data(fromHex: fieldsHex) != nil,
+                  outboxReplay.queue.append(entry) else {
+                ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: identity mismatch and durable admission failed (sendId=\(sendId ?? "nil"))")
+                return res
+            }
+            ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend: identity mismatch - durably queued (sendId=\(sendId ?? "nil"))")
+            armReplayRetry()
+            return ["ok": true, "queued": true, "message_hash": ""]
+        }
         // Log every send outcome (success AND the failure reason) so the send
         // path is observable in ext-diag.log. Previously only dedup-skip and a
         // persist-warning were logged, so a plain send or a "requesting-path" /
@@ -499,7 +612,7 @@ final class PythonNodeEngine: @unchecked Sendable {
         } else {
             ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend dest=\(String(destHashHex.prefix(8))) method=\(method) sendId=\(sendId ?? "nil") ok=false reason=python-returned-nil")
         }
-        if let sendId, res?["ok"] as? Bool == true {
+        if let sendId, let result = res, result["ok"] as? Bool == true {
             // P1 #5: a send that committed but whose id could NOT be persisted
             // degrades the lost-reply double-send guard - the next drain/restart
             // would find no saved id and re-send this message. We do NOT flip the
@@ -507,51 +620,197 @@ final class PythonNodeEngine: @unchecked Sendable {
             // failure would make the app re-enqueue it and double-send, which is
             // strictly worse). Instead we surface it: mark the result so the send
             // path / operators can see the guard is degraded, and log loudly.
-            let persisted = outboxReplay.markSent(sendId)
+            let persisted = outboxReplay.markSent(sendId, sourceIdentityHashHex: sourceIdentityHashHex)
             if !persisted {
                 ExtensionDiagLog.log("[NE-PY-RNS] lxmfSend WARNING: sendId committed but NOT persisted to the sent-id store - lost-reply double-send guard is degraded for this send (id=\(sendId))")
-                res?["id_persisted"] = false
+                var updatedResult = result
+                updatedResult["id_persisted"] = false
+                res = updatedResult
             }
         }
         return res
     }
 
+    private static func removeReplayStagedFile(_ value: Any?) {
+        guard let staged = value as? [String: Any],
+              let fileName = staged["fileName"] as? String,
+              let offset = (staged["offset"] as? NSNumber)?.uint64Value,
+              let length = (staged["length"] as? NSNumber)?.uint64Value,
+              let reference = try? StagedFileReference(
+                fileName: fileName, offset: offset, length: length
+              ), let url = AppGroupPaths.stagedFileURL(
+                reference, containerURL: AppGroupPaths.containerURL()
+              ) else {
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Fail-closed identity gate for replay dispatch. A replay may dispatch
+    /// only when the running identity is known and, for owned entries, matches
+    /// the entry's source identity. Unowned (legacy) entries are stamped with
+    /// the running identity before the streaming pass, so a nil source with a
+    /// known running identity may dispatch; an unknown running identity holds
+    /// every entry, owned or not.
+    static func isReplayHeld(sourceIdentityHashHex: String?, currentSourceIdentityHashHex: String?) -> Bool {
+        guard let current = currentSourceIdentityHashHex else { return true }
+        guard let source = sourceIdentityHashHex else { return false }
+        return source != current
+    }
+
     /// Replay any durable outbox entries through the (deduped) send path. Called
-    /// once at the end of `start()`, after the Python node is fully up (P1 #3:
-    /// stranded sends). Each entry is sent with its stable `sendId`; the dedup
+    /// at the end of `start()` and whenever the app wakes a healthy node after
+    /// durable admission (P1 #3: stranded sends). Each entry is sent with its
+    /// stable `sendId`; the dedup
     /// check means a send already recorded (from a live attempt whose reply was
     /// lost) is NOT re-sent, so replay is idempotent. A nil-id entry (pre-migration)
     /// is always sent.
+    /// Re-fetch the running identity when the cache is empty (e.g. `localInfo()`
+    /// failed during `start()`). Fail-closed: a failed refresh leaves the cache
+    /// nil, so replay stays held rather than dispatching under an unknown
+    /// identity.
+    private func refreshSourceIdentity() {
+        // Serialize with start()/stop() (both hold lifecycleLock): a lookup
+        // started under the previous identity must never overwrite the cache
+        // after a restart has saved the new identity.
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        guard currentSourceIdentityHashHex == nil else { return }
+        if let info = localInfo(),
+           let obj = Self.dict(from: info),
+           let hash = obj["identity_hash"] as? String, !hash.isEmpty {
+            currentSourceIdentityHashHex = hash
+        }
+    }
+
     func replayOutbox() -> Bool {
         replayLock.lock()
         defer { replayLock.unlock() }
         guard !Task.isCancelled else { return false }
+        let outboxReplay: OutboxReplayCoordinator
         do {
-            return try outboxReplay.queue.replay(large: { frame in
-                guard !Task.isCancelled else { return .retry }
-                let args: [String: Any] = [
+            outboxReplay = try self.outboxReplay.get()
+        } catch {
+            ExtensionDiagLog.log("[NE-PY-RNS] durable outbox initialization failed; retaining queue")
+            return true
+        }
+        // Retry the identity lookup before gating: a transient `localInfo()`
+        // failure at `start()` must not strand the queue behind `.held`
+        // forever, since `.held` stops the retry worker. An unknown running
+        // identity is transient, so keep the retry worker alive even when the
+        // outbox is empty: a later durable admission (engine-side or proxy
+        // wake-up) is then picked up without a restart.
+        refreshSourceIdentity()
+        if currentSourceIdentityHashHex == nil { return true }
+        if let current = currentSourceIdentityHashHex {
+            _ = outboxReplay.stampUnowned(sourceIdentityHashHex: current)
+        }
+        // Record only staged file names while streaming, never the queue
+        // itself: a large deferred backlog must not be materialized into
+        // `Data` just to learn which staged files are still referenced.
+        // References go to a disk-backed store, so neither the reference set
+        // nor the staging directory listing is ever materialized in memory.
+        // Any incomplete scan (header failure, undecodable frame, appends
+        // after the snapshot, or a failed reference record) disables cleanup
+        // entirely.
+        var referenceScanComplete = true
+        let referenceStore: StagedReferenceStore?
+        do {
+            referenceStore = try StagedReferenceStore(containerURL: AppGroupPaths.containerURL())
+        } catch {
+            referenceStore = nil
+            referenceScanComplete = false
+        }
+        defer { referenceStore?.remove() }
+        func recordReference(_ fileName: String) {
+            if let referenceStore, !referenceStore.record(fileName) {
+                referenceScanComplete = false
+            }
+        }
+        do {
+            let result = try outboxReplay.queue.replay(large: { frame in
+                // Cancellation before the header is read leaves this frame's
+                // staged file unrecorded; mark the scan incomplete so cleanup
+                // cannot delete a still-queued entry's fields.
+                guard !Task.isCancelled else {
+                    referenceScanComplete = false
+                    return .retry
+                }
+                var args: [String: Any] = [
                     "fd": Int(frame.descriptor), "offset": frame.offset, "length": frame.length
                 ]
-                guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else { return .retry }
-                if header["unreadable"] as? Bool == true { return .unreadable }
+                guard let header = Self.dict(from: call("outbox_header", kwargs: args)) else {
+                    referenceScanComplete = false
+                    return .retry
+                }
+                if header["unreadable"] as? Bool == true {
+                    referenceScanComplete = false
+                    return .unreadable
+                }
+                if let staged = header["staged_file"] as? [String: Any],
+                   let fileName = staged["fileName"] as? String {
+                    recordReference(fileName)
+                }
+                let source = header["source_identity_hash_hex"] as? String
+                if Self.isReplayHeld(sourceIdentityHashHex: source, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
+                    return .held
+                }
                 let id = header["send_id"] as? String
-                if let id, outboxReplay.sentIds.contains(id) { return .confirmed }
+                if let id, outboxReplay.sentIds.contains(id, sourceIdentityHashHex: source) {
+                    Self.removeReplayStagedFile(header["staged_file"])
+                    return .confirmed
+                }
+                if let stagingDirectory = AppGroupPaths.stagedFieldsDirectoryURL(
+                    containerURL: AppGroupPaths.containerURL()
+                ) {
+                    args["staging_dir"] = stagingDirectory.path
+                }
+                // Re-validate the entry's source identity inside Python's
+                // send lock at dispatch time: the Swift gate above can race
+                // a stop/restart, but Python's check is atomic with the
+                // local-destination selection.
+                args["expected_source_identity_hash_hex"] = source ?? ""
                 guard let result = Self.dict(from: call("send_outbox_frame", kwargs: args)) else { return .retry }
                 if result["unreadable"] as? Bool == true { return .unreadable }
                 guard result["ok"] as? Bool == true else { return .retry }
-                return outboxReplay.markSent(id) ? .confirmed : .retry
-            }, confirm: { entry in
-                guard !Task.isCancelled else { return false }
-                if let id = entry.sendId, outboxReplay.sentIds.contains(id) { return true }
+                let confirmed = outboxReplay.markSent(id, sourceIdentityHashHex: source)
+                if confirmed {
+                    Self.removeReplayStagedFile(result["staged_file"])
+                }
+                return confirmed ? .confirmed : .retry
+            }, onStagedFile: { recordReference($0) },
+               onIncompleteScan: { referenceScanComplete = false },
+               confirm: { entry in
+                if let fileName = entry.stagedFile?.fileName {
+                    recordReference(fileName)
+                }
+                guard !Task.isCancelled else { return .retry }
+                if Self.isReplayHeld(sourceIdentityHashHex: entry.sourceIdentityHashHex, currentSourceIdentityHashHex: self.currentSourceIdentityHashHex) {
+                    return .held
+                }
+                if let id = entry.sendId,
+                   outboxReplay.sentIds.contains(id, sourceIdentityHashHex: entry.sourceIdentityHashHex) {
+                    return .confirmed
+                }
                 let result = lxmfSend(
                     destHashHex: entry.destHashHex, content: entry.content, method: entry.method,
                     fieldsHex: entry.fieldsData.map(OutboxEntry.hex) ?? "",
                     sendId: entry.sendId, failureFallbackMethod: entry.failureFallbackMethod,
-                    replay: true
+                    replay: true, sourceIdentityHashHex: entry.sourceIdentityHashHex
                 )
-                guard result?["ok"] as? Bool == true else { return false }
-                return result?["id_persisted"] as? Bool != false
+                guard result?["ok"] as? Bool == true else { return .retry }
+                return result?["id_persisted"] as? Bool != false ? .confirmed : .retry
             })
+            // Reclaim staged files orphaned by failed admission, but only
+            // when the streaming pass saw every entry: a partial reference
+            // set could delete files still pending in the queue.
+            if referenceScanComplete, let referenceStore {
+                AppGroupPaths.cleanupStaleStagedFields(
+                    containerURL: AppGroupPaths.containerURL(),
+                    referenceStore: referenceStore
+                )
+            }
+            return result
         } catch {
             ExtensionDiagLog.log("[NE-PY-RNS] outbox replay I/O failed; retaining queue")
             return true
@@ -733,6 +992,22 @@ final class PythonNodeEngine: @unchecked Sendable {
     /// back to `bytes`.
     private static func b64Wrapper(_ data: Data) -> [String: String] {
         ["__b64__": data.base64EncodedString()]
+    }
+
+    /// Decode the hex `fieldsHex` staged for a live send back to bytes for
+    /// durable admission. Returns nil on malformed hex (the caller then
+    /// admits the entry without fields rather than dropping the send).
+    private static func data(fromHex hex: String) -> Data? {
+        guard hex.count % 2 == 0 else { return nil }
+        var out = Data(capacity: hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            out.append(byte)
+            index = next
+        }
+        return out
     }
 
     /// Build the `{"args":[], "kwargs":{...}}` payload JSON for `callBridge`.

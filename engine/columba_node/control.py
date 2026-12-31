@@ -21,7 +21,7 @@ import, so it builds and tests on any CPython.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .canonical import canonical_bytes
 

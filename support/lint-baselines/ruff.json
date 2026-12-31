@@ -1,0 +1,308 @@
+[
+  {
+    "file": "Tests/static/test_ci_artifact_isolation.py",
+    "rule": "B023",
+    "expression": "return Completed(stdout=payload)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ci_artifact_isolation.py",
+    "rule": "B023",
+    "expression": "return base_run(command, **kwargs)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ci_artifact_isolation.py",
+    "rule": "B023",
+    "expression": "return original_run(command, **kwargs)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_bridge_contract.py",
+    "rule": "E741",
+    "expression": "code = \"\\n\".join(l.split(\"//\", 1)[0] for l in body.splitlines())",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_bridge_contract.py",
+    "rule": "E741",
+    "expression": "code = \"\\n\".join(l.split(\"//\", 1)[0] for l in body.splitlines())",
+    "occurrence": 2
+  },
+  {
+    "file": "Tests/static/test_ios_ble_bridge_contract.py",
+    "rule": "F841",
+    "expression": "app = APP.read_text()",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr( bridge, \"set_ble_callback\", lambda slot, callback: callbacks.__setitem__(slot, callback), )",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(bluetooth_driver, \"BLEDevice\", object)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(bluetooth_driver, \"BLEDriverInterface\", BLEDriverInterface)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(bluetooth_driver, \"DriverState\", DriverState)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(bridge, \"callbacks\", callbacks)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(rns, \"LOG_DEBUG\", 7)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(rns, \"LOG_ERROR\", 3)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(rns, \"LOG_WARNING\", 4)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ios_ble_driver_callbacks.py",
+    "rule": "B010",
+    "expression": "setattr(rns, \"log\", lambda *args, **kwargs: None)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_low_memory_resource_receive.py",
+    "rule": "E701",
+    "expression": "except Exception: pass",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_low_memory_resource_receive.py",
+    "rule": "E701",
+    "expression": "try: input_file.close()",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "rule": "B023",
+    "expression": "clock[0] += seconds",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "rule": "B023",
+    "expression": "emitted.append(line)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "rule": "B023",
+    "expression": "if clock[0] >= 360:",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "rule": "B023",
+    "expression": "samples.append(clock[0])",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "rule": "B023",
+    "expression": "samples.append(clock[0])",
+    "occurrence": 2
+  },
+  {
+    "file": "Tests/static/test_memory_attribution.py",
+    "rule": "B023",
+    "expression": "self.ns.update(time=types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep), threading=types.SimpleNamespace(Thread=Thread), _memory_attribution_lines=sample, _table_census=lambda: {\"pt\": 1}, _census_line=lambda _: \"[MEM] pt=1\", _diag_append=output, print=output)",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_ne_sampler_retention.py",
+    "rule": "B905",
+    "expression": "self.assertTrue(all(a < b for a, b in zip(buckets, buckets[1:])))",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_nomadnet_request_payload.py",
+    "rule": "B010",
+    "expression": "setattr( fake_vendor, \"umsgpack\", types.SimpleNamespace(packb=lambda _value: b\"prematurely-packed\"), )",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_qr_contact_send_path_contract.py",
+    "rule": "B009",
+    "expression": "destination_hash = bytes(getattr(destination, \"hash\"))",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_rns_memory_limits.py",
+    "rule": "B905",
+    "expression": "objs = [cls() for cls, count in zip(types_, (80, 70, 60, 50, 40, 30, 20, 10)) for _ in range(count)]",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_tag_version_stamp.py",
+    "rule": "E741",
+    "expression": "lines = [ l.strip() for l in XCCONFIG.read_text().splitlines() if l.strip().startswith(\"MARKETING_VERSION\") ]",
+    "occurrence": 1
+  },
+  {
+    "file": "Tests/static/test_tag_version_stamp.py",
+    "rule": "E741",
+    "expression": "lines = [ l.strip() for l in self.xcconfig.read_text().splitlines() if l.strip().startswith(\"MARKETING_VERSION\") ]",
+    "occurrence": 1
+  },
+  {
+    "file": "app/ble/IOSBLEDriver.py",
+    "rule": "B904",
+    "expression": "raise RuntimeError(f\"IOSBLEDriver: failed to dlopen current process: {e}\")",
+    "occurrence": 1
+  },
+  {
+    "file": "app/ble/IOSBLEInterface.py",
+    "rule": "E402",
+    "expression": "from IOSBLEDriver import IOSBLEDriver",
+    "occurrence": 1
+  },
+  {
+    "file": "app/ble/IOSBLEInterface.py",
+    "rule": "E402",
+    "expression": "from ble_reticulum.BLEInterface import BLEInterface",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "E702",
+    "expression": "self.arxc += 1; self.arxb += size",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "E702",
+    "expression": "self.atxc += 1; self.atxb += size",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "F541",
+    "expression": "RNS.log(f\"Old read thread did not stop within timeout - aborting start to prevent race\", RNS.LOG_ERROR)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "F541",
+    "expression": "RNS.log(f\"Stopping existing read loop thread before starting new one...\", RNS.LOG_INFO)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "E402",
+    "expression": "import ctypes",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "E701",
+    "expression": "class ifaddrs(_ct.Structure): pass",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "E701",
+    "expression": "if not isinstance(s, str): s = str(s)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "E741",
+    "expression": "def _on_closed(l: Any) -> None:",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "F841",
+    "expression": "except BaseException as e:",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "F841",
+    "expression": "except BaseException as e:",
+    "occurrence": 2
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise RuntimeError(\"cannot read native ABI export manifest: {}\".format(error))",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError( \"{} tool invocation failed: {}\".format(description, error) )",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError( \"{} contains a non-UTF-8 @rpath dependency\".format(label) )",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError( \"codesign returned malformed entitlements for {}: {}\".format(label, error) )",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError(\"Model B PlugIns cannot be inspected: {}\".format(error))",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError(\"application bundle cannot resolve safely: {}\".format(error))",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError(\"application bundle traversal failed closed: {}\".format(error))",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError(\"{} Info.plist is missing or malformed: {}\".format(label, error))",
+    "occurrence": 1
+  },
+  {
+    "file": "support/verify-flavor-artifact.py",
+    "rule": "B904",
+    "expression": "raise VerificationError(\"{} cannot resolve safely: {}\".format(label, error))",
+    "occurrence": 1
+  }
+]

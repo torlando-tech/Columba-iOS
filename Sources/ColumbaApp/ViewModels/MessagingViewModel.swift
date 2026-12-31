@@ -39,6 +39,7 @@ public final class MessagingViewModel {
     struct PendingDeliveryProof: Equatable {
         let state: LXMessageState
         let method: RNSAPI.LXDeliveryMethod?
+        var sendId: String? = nil
     }
 
     // MARK: - Published Properties
@@ -87,6 +88,7 @@ public final class MessagingViewModel {
     private var unsavedFailedOutboundIDs: Set<String> = []
     private var stagedRetryRecoveryHashes: [String: Data] = [:]
     private var pendingOutboundAliases: [String: String] = [:]
+    private var pendingOutboundSendIds: [String: String] = [:]
     private var canonicalizedOutboundAliases: [String: String] = [:]
     private var pendingDeliveryProofs: [String: PendingDeliveryProof] = [:]
 
@@ -139,6 +141,7 @@ public final class MessagingViewModel {
                   let state = notification.userInfo?["state"] as? String else { return }
             let proofPersisted = notification.userInfo?["persisted"] as? Bool ?? false
             let deliveryMethod = notification.userInfo?["deliveryMethod"] as? String
+            let sendId = notification.userInfo?["sendId"] as? String
             let hashHex = hashData.map { String(format: "%02x", $0) }.joined()
             Task { @MainActor in
                 let proofState: LXMessageState
@@ -152,14 +155,26 @@ public final class MessagingViewModel {
                     return
                 }
                 let proofMethod = Self.deliveryMethod(from: deliveryMethod)
-                let wasAliased = self.pendingOutboundAliases[hashHex] != nil
-                let visibleID = Self.visibleMessageID(
+                // Empty-hash queued sends alias under the local fallback hash,
+                // not the real hash, so resolve late proofs by durable sendId.
+                var visibleID = Self.visibleMessageID(
                     for: hashHex,
                     aliases: self.pendingOutboundAliases
                 )
+                // Prefer a canonical bubble already in the open chat: a
+                // send-ID alias registered for a live (canonical-hash) send
+                // must not redirect the proof to the obsolete optimistic ID
+                // after persistence/reload replaced that bubble.
+                if visibleID == hashHex, let sendId, !sendId.isEmpty,
+                   !self.messages.contains(where: { $0.id == hashHex }),
+                   let bySendId = self.pendingOutboundSendIds[sendId] {
+                    visibleID = bySendId
+                }
+                let wasAliased = visibleID != hashHex
                 let incomingProof = PendingDeliveryProof(
                     state: proofState,
-                    method: proofMethod
+                    method: proofMethod,
+                    sendId: sendId
                 )
                 // Reduce every callback against any earlier proof, including
                 // callbacks which already reached Room. A stale persisted
@@ -177,7 +192,8 @@ public final class MessagingViewModel {
                     displayProofPersisted = (try? await self.repository.applyDeliveryProof(
                         canonicalHash: hashData,
                         state: displayProof.state,
-                        method: displayProof.method
+                        method: displayProof.method,
+                        sendId: sendId
                     )) == true
                 }
                 // Second-chance interface capture on terminal success
@@ -202,11 +218,15 @@ public final class MessagingViewModel {
                     if let method = displayProof.method {
                         self.messages[index].deliveryMethod = method.rawValue
                     }
+                    // The pending alias may be keyed by the fallback hash for
+                    // empty-hash sends; drop any entry pointing at this bubble.
                     Self.recordCanonicalAlias(
                         canonicalID: hashHex,
+                        optimisticID: visibleID,
                         pendingAliases: &self.pendingOutboundAliases,
                         canonicalizedAliases: &self.canonicalizedOutboundAliases
                     )
+                    if let sendId { self.pendingOutboundSendIds.removeValue(forKey: sendId) }
                     self.pendingDeliveryProofs.removeValue(forKey: hashHex)
                     await self.invalidatePaginationAndRefresh()
                 } else {
@@ -303,6 +323,9 @@ public final class MessagingViewModel {
             )
             let trimmedToPriorWindow = retainedCount < records.count
             records = Array(records.prefix(retainedCount))
+            for record in records {
+                restorePendingOutboundAlias(from: record)
+            }
             let loaded = records.reversed()
                 .map { Message(from: $0, localHash: appServices.localIdentityHash) }
                 .filter { !$0.isEmpty }  // Hide telemetry-only messages (e.g. location sharing)
@@ -415,6 +438,9 @@ public final class MessagingViewModel {
                     allMessagesLoaded = true
                 } else {
                     pageCursor.recordFetchedPage(recordCount: records.count)
+                    for record in records {
+                        restorePendingOutboundAlias(from: record)
+                    }
                     let older = records.reversed()
                         .map { Message(from: $0, localHash: appServices.localIdentityHash) }
                         .filter { !$0.isEmpty }  // Hide telemetry-only messages
@@ -467,22 +493,50 @@ public final class MessagingViewModel {
     }
 
     @MainActor
-    func reconcilePendingDeliveryProof(for hash: Data) async {
+    func reconcilePendingDeliveryProof(for hash: Data, sendId: String? = nil) async {
         let hashHex = Self.hexString(hash)
-        Self.recordCanonicalAlias(
-            canonicalID: hashHex,
-            pendingAliases: &pendingOutboundAliases,
-            canonicalizedAliases: &canonicalizedOutboundAliases
-        )
-        guard let proof = pendingDeliveryProofs[hashHex] else { return }
+        // A proof buffered before the optimistic row was persisted is keyed
+        // by the real hash, which differs from the locally generated hash
+        // used for empty-hash durable admission. Match it by the durable
+        // `sendId` so `applyDeliveryProof` can rekey the optimistic row.
+        var proofKey = hashHex
+        var proof = pendingDeliveryProofs[hashHex]
+        if proof == nil, let sendId, !sendId.isEmpty {
+            for (key, candidate) in pendingDeliveryProofs where candidate.sendId == sendId {
+                proofKey = key
+                proof = candidate
+                break
+            }
+        }
+        guard let proof, let canonicalHash = Self.hexToData(proofKey) else {
+            // No proof buffered yet: finalize a known real-hash alias so a
+            // reload does not leave the pending alias pointing at a bubble
+            // that the reload replaces. Fallback-hash aliases (key == value)
+            // stay pending until the real hash is known.
+            if let optimisticID = pendingOutboundAliases[hashHex], optimisticID != hashHex {
+                Self.recordCanonicalAlias(
+                    canonicalID: hashHex,
+                    optimisticID: optimisticID,
+                    pendingAliases: &pendingOutboundAliases,
+                    canonicalizedAliases: &canonicalizedOutboundAliases
+                )
+            }
+            return
+        }
+        // Map the visible optimistic bubble to the proof's canonical hash
+        // (not the locally generated hash, which would alias it to itself).
+        if let optimisticID = pendingOutboundAliases.removeValue(forKey: hashHex) {
+            canonicalizedOutboundAliases[optimisticID] = proofKey
+        }
         do {
-            let rowUpdated = try await repository.updateMessageState(
-                id: hash,
+            let rowUpdated = try await repository.applyDeliveryProof(
+                canonicalHash: canonicalHash,
                 state: proof.state,
-                method: proof.method
+                method: proof.method,
+                sendId: proof.sendId
             )
-            if rowUpdated, pendingDeliveryProofs[hashHex] == proof {
-                pendingDeliveryProofs.removeValue(forKey: hashHex)
+            if rowUpdated, pendingDeliveryProofs[proofKey] == proof {
+                pendingDeliveryProofs.removeValue(forKey: proofKey)
             }
         } catch {
             logger.error("[MSG_VM] failed to persist delivery proof: \(error.localizedDescription)")
@@ -495,12 +549,33 @@ public final class MessagingViewModel {
             guard pendingOutboundAliases[hashHex] == nil,
                   let hash = Self.hexToData(hashHex) else { continue }
             do {
-                let rowUpdated = try await repository.updateMessageState(
-                    id: hash,
+                // Retries must preserve the send-ID linkage so
+                // `applyDeliveryProof` can rekey an optimistic row that is
+                // still awaiting its canonical hash.
+                let rowUpdated = try await repository.applyDeliveryProof(
+                    canonicalHash: hash,
                     state: proof.state,
-                    method: proof.method
+                    method: proof.method,
+                    sendId: proof.sendId
                 )
                 if rowUpdated, pendingDeliveryProofs[hashHex] == proof {
+                    // `applyDeliveryProof` may have rekeyed an empty-hash
+                    // optimistic row to this canonical hash. Record the
+                    // old-to-new mapping before dropping the buffered proof
+                    // so `currentMessage(for:)` still resolves an open
+                    // detail sheet after `loadMessages()` replaces the
+                    // optimistic bubble.
+                    if let sendId = proof.sendId,
+                       let optimisticID = pendingOutboundSendIds[sendId],
+                       optimisticID != hashHex {
+                        Self.recordCanonicalAlias(
+                            canonicalID: hashHex,
+                            optimisticID: optimisticID,
+                            pendingAliases: &pendingOutboundAliases,
+                            canonicalizedAliases: &canonicalizedOutboundAliases
+                        )
+                        pendingOutboundSendIds.removeValue(forKey: sendId)
+                    }
                     pendingDeliveryProofs.removeValue(forKey: hashHex)
                 }
             } catch {
@@ -551,6 +626,9 @@ public final class MessagingViewModel {
             pendingDeliveryProofs.removeValue(forKey: hash)
         }
         canonicalizedOutboundAliases.removeValue(forKey: visibleID)
+        for sendId in pendingOutboundSendIds.filter({ $0.value == visibleID }).keys {
+            pendingOutboundSendIds.removeValue(forKey: sendId)
+        }
     }
 
     private static func hexString(_ data: Data) -> String {
@@ -566,16 +644,51 @@ public final class MessagingViewModel {
 
     static func recordCanonicalAlias(
         canonicalID: String,
+        optimisticID: String,
         pendingAliases: inout [String: String],
         canonicalizedAliases: inout [String: String]
     ) {
-        guard let optimisticID = pendingAliases.removeValue(forKey: canonicalID) else { return }
+        for key in pendingAliases.filter({ $0.value == optimisticID }).keys {
+            pendingAliases.removeValue(forKey: key)
+        }
         canonicalizedAliases[optimisticID] = canonicalID
     }
 
+    /// Restore the send-ID alias for a persisted optimistic outbound row
+    /// loaded from the database. Only rows still awaiting a canonical hash
+    /// (`.sending`, optimistic marker, durable `sendId`) qualify; canonical,
+    /// failed, delivered, and incoming rows never acquire pending aliases.
     @MainActor
-    func registerPendingOutboundAlias(canonicalHash: Data, optimisticID: String) {
+    private func restorePendingOutboundAlias(from record: RNSAPI.MessageRecord) {
+        guard record.direction == .outbound,
+              record.state == LXMessageState.sending.rawValue,
+              record.receivingInterface == MessageRepository.optimisticOutboundMarker,
+              let sendId = record.sendId, !sendId.isEmpty,
+              !record.messageId.isEmpty else { return }
+        registerPendingOutboundAlias(
+            canonicalHash: record.messageId,
+            optimisticID: Self.hexString(record.messageId),
+            sendId: sendId,
+            emptyHashAdmission: true
+        )
+    }
+
+    @MainActor
+    func registerPendingOutboundAlias(
+        canonicalHash: Data,
+        optimisticID: String,
+        sendId: String? = nil,
+        emptyHashAdmission: Bool = false
+    ) {
         pendingOutboundAliases[Self.hexString(canonicalHash)] = optimisticID
+        // Only empty-hash admissions need a send-ID alias: their durable row
+        // keeps the optimistic hash, so a later proof keyed by the real hash
+        // can only resolve the bubble via `sendId`. Canonical-hash sends
+        // already resolve by hash, and a stale send-ID alias would redirect
+        // proofs to the obsolete optimistic ID after reload.
+        if emptyHashAdmission, let sendId, !sendId.isEmpty {
+            pendingOutboundSendIds[sendId] = optimisticID
+        }
     }
 
     private static func deliveryMethod(from value: String?) -> RNSAPI.LXDeliveryMethod? {
@@ -686,14 +799,20 @@ public final class MessagingViewModel {
         incoming: PendingDeliveryProof
     ) -> PendingDeliveryProof {
         guard let existing else { return incoming }
+        // Keep the durable `sendId` link when the winning proof predates it.
+        let preserved = PendingDeliveryProof(
+            state: existing.state,
+            method: existing.method,
+            sendId: existing.sendId ?? incoming.sendId
+        )
         if existing.state == .delivered || incoming.state == .delivered {
-            return incoming.state == .delivered ? incoming : existing
+            return incoming.state == .delivered ? incoming : preserved
         }
         if existing.state == .sent && incoming.state == .sending {
-            return existing
+            return preserved
         }
         if existing.state == .failed && incoming.state == .sending {
-            return existing
+            return preserved
         }
         return incoming
     }
@@ -765,8 +884,19 @@ public final class MessagingViewModel {
         }
     }
 
-    private static func queuedHash(from outcome: SendOutcome) throws -> Data {
-        if case .queued(let hashHex) = outcome {
+    private static func queuedSendId(from outcome: SendOutcome) -> String? {
+        if case .queued(_, let sendId) = outcome { return sendId }
+        return nil
+    }
+
+    private static func queuedHash(from outcome: SendOutcome, fallback: Data) throws -> Data {
+        if case .queued(let hashHex, _) = outcome {
+            // Durable outbox admission returns an empty hash: the outbox owns
+            // the send and the canonical hash is only computed NE-side at
+            // pack time. Keep the optimistic row hash and treat the send as
+            // queued instead of throwing, which would trigger a relay retry
+            // with a new sendId and duplicate the outbox entry.
+            if hashHex.isEmpty { return fallback }
             guard let hash = Data(hexString: hashHex), hash.count == 32 else {
                 throw SendFailure(
                     category: "invalid-message-hash",
@@ -926,7 +1056,8 @@ public final class MessagingViewModel {
     ///   - text: Message text (can be empty if attachments provided)
     ///   - imageData: PNG/JPEG image bytes for FIELD_IMAGE
     ///   - imageFormat: Image format string ("png" or "jpeg")
-    ///   - attachments: File attachments as (name, data) tuples for FIELD_FILE_ATTACHMENTS
+    ///   - fileAttachments: Ordinary files for FIELD_FILE_ATTACHMENTS. Local
+    ///   persistence/display uses an explicitly materialized Data copy.
     ///   - replyToId: Hex hash of message being replied to (optional)
     /// - Returns: True if message was sent successfully
     @MainActor
@@ -934,12 +1065,27 @@ public final class MessagingViewModel {
         text: String,
         imageData: Data?,
         imageFormat: String?,
-        attachments: [(name: String, data: Data)]?,
+        fileAttachments: [RnsFileAttachment]?,
         audioAttachment: AudioAttachment? = nil,
         replyToId: String? = nil,
         localRetryHash: Data? = nil,
         replacedStorageHash: Data? = nil
     ) async -> Bool {
+        // Local messages and retries remain Data-based. Materialize once here,
+        // failing closed rather than persisting or sending an empty placeholder.
+        let attachments: [(name: String, data: Data)]?
+        do {
+            attachments = try fileAttachments?.map { attachment in
+                if let fileURL = attachment.fileURL {
+                    return (attachment.name, try Data(contentsOf: fileURL))
+                }
+                return (attachment.name, attachment.data)
+            }
+        } catch {
+            errorMessage = "An attachment could not be read. Please choose it again."
+            return false
+        }
+
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty || imageData != nil
               || (attachments != nil && !attachments!.isEmpty)
@@ -987,7 +1133,8 @@ public final class MessagingViewModel {
             logger.error("FIELD_IMAGE dropped — need both data and format (haveData=\(imageData != nil, privacy: .public) format=\(imageFormat ?? "nil", privacy: .public))")
         }
 
-        // Add file attachments field (FIELD_FILE_ATTACHMENTS = 0x05): [[name, data], ...]
+        // Add the explicit Data-backed local copy (FIELD_FILE_ATTACHMENTS = 0x05).
+        // OutboundSendRequest below retains the original file-backed inputs.
         if let attachments, !attachments.isEmpty {
             fields[LXMessage.FIELD_FILE_ATTACHMENTS] = attachments.map { [$0.name, $0.data] as [Any] } as [Any]
         }
@@ -1106,9 +1253,7 @@ public final class MessagingViewModel {
                     failureFallbackMethod: deliveryPlan.failureFallbackMethod,
                     imageData: imageData,
                     imageFormat: imageFormat,
-                    fileAttachments: attachments?.map {
-                        RnsFileAttachment(name: $0.name, data: $0.data)
-                    },
+                    fileAttachments: fileAttachments,
                     audioAttachment: audioAttachment.map { RnsAudio(mode: Int($0.mode.rawValue), bytes: $0.bytes) },
                     iconAppearance: icon,
                     replyToMessageHashHex: replyToId,
@@ -1117,8 +1262,15 @@ public final class MessagingViewModel {
                 ),
                 backend: backend
             )
-            let sentHash = try Self.queuedHash(from: outcome)
+            let sentHash = try Self.queuedHash(from: outcome, fallback: optimisticHash)
+            lxMessage.sendId = Self.queuedSendId(from: outcome)
             lxMessage.hash = sentHash
+            // Empty-hash durable admission keeps the optimistic row hash, which
+            // is not a canonical message hash: mark it so reloads do not treat
+            // it as safe for replies or reactions until the real hash is known.
+            if case .queued(let hashHex, _) = outcome, hashHex.isEmpty {
+                lxMessage.receivingInterface = MessageRepository.optimisticOutboundMarker
+            }
             // `.queued` means the local router accepted ownership. It does not
             // prove packet transmission, relay storage, or recipient delivery.
             lxMessage.state = .sending
@@ -1127,13 +1279,15 @@ public final class MessagingViewModel {
             lxMessage.sentInterface = await sentInterfaceSnapshot(method: selectedDeliveryMethod)
             registerPendingOutboundAlias(
                 canonicalHash: sentHash,
-                optimisticID: optimisticId
+                optimisticID: optimisticId,
+                sendId: lxMessage.sendId,
+                emptyHashAdmission: sentHash == optimisticHash
             )
 
             // Persist so a subsequent loadMessages() doesn't wipe it.
             do {
                 try await persistMessage(lxMessage, replacing: localRetryHash)
-                await reconcilePendingDeliveryProof(for: sentHash)
+                await reconcilePendingDeliveryProof(for: sentHash, sendId: lxMessage.sendId)
                 unpersistedOutboundIDs.remove(optimisticId)
                 unsavedFailedOutboundIDs.remove(optimisticId)
                 stagedRetryRecoveryHashes.removeValue(forKey: optimisticId)
@@ -1199,9 +1353,7 @@ public final class MessagingViewModel {
                             failureFallbackMethod: nil,
                             imageData: imageData,
                             imageFormat: imageFormat,
-                            fileAttachments: attachments?.map {
-                                RnsFileAttachment(name: $0.name, data: $0.data)
-                            },
+                            fileAttachments: fileAttachments,
                             audioAttachment: audioAttachment.map { RnsAudio(mode: Int($0.mode.rawValue), bytes: $0.bytes) },
                             iconAppearance: icon,
                             replyToMessageHashHex: replyToId,
@@ -1210,18 +1362,24 @@ public final class MessagingViewModel {
                         ),
                         backend: backend
                     )
-                    let retryHash = try Self.queuedHash(from: retryOutcome)
+                    let retryHash = try Self.queuedHash(from: retryOutcome, fallback: optimisticHash)
+                    retryMessage.sendId = Self.queuedSendId(from: retryOutcome)
                     retryMessage.hash = retryHash
+                    if case .queued(let hashHex, _) = retryOutcome, hashHex.isEmpty {
+                        retryMessage.receivingInterface = MessageRepository.optimisticOutboundMarker
+                    }
                     retryMessage.state = .sending
                     retryMessage.method = .propagated
                     retryMessage.sentInterface = await sentInterfaceSnapshot(method: .propagated)
                     registerPendingOutboundAlias(
                         canonicalHash: retryHash,
-                        optimisticID: optimisticId
+                        optimisticID: optimisticId,
+                        sendId: retryMessage.sendId,
+                        emptyHashAdmission: retryHash == optimisticHash
                     )
                     do {
                         try await persistMessage(retryMessage, replacing: localRetryHash)
-                        await reconcilePendingDeliveryProof(for: retryHash)
+                        await reconcilePendingDeliveryProof(for: retryHash, sendId: retryMessage.sendId)
                         unpersistedOutboundIDs.remove(optimisticId)
                         unsavedFailedOutboundIDs.remove(optimisticId)
                         stagedRetryRecoveryHashes.removeValue(forKey: optimisticId)
@@ -1324,6 +1482,33 @@ public final class MessagingViewModel {
             }
             return false
         }
+    }
+
+    /// Compatibility wrapper for retries and other callers that still hold Data.
+    @MainActor
+    public func sendMessage(
+        text: String,
+        imageData: Data?,
+        imageFormat: String?,
+        attachments: [(name: String, data: Data)]?,
+        audioAttachment: AudioAttachment? = nil,
+        replyToId: String? = nil,
+        localRetryHash: Data? = nil,
+        replacedStorageHash: Data? = nil
+    ) async -> Bool {
+        let fileAttachments = attachments?.map {
+            RnsFileAttachment(name: $0.name, data: $0.data)
+        }
+        return await sendMessage(
+            text: text,
+            imageData: imageData,
+            imageFormat: imageFormat,
+            fileAttachments: fileAttachments,
+            audioAttachment: audioAttachment,
+            replyToId: replyToId,
+            localRetryHash: localRetryHash,
+            replacedStorageHash: replacedStorageHash
+        )
     }
 
     /// Retry sending a failed message.

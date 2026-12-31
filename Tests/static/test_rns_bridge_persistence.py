@@ -2,24 +2,22 @@
 durable inbox + GRDB store connections.
 
 Bug: `_set_inbox_path` / `_set_grdb_store` set the new per-identity path and then
-call `_open_inbox()` / `_open_grdb()`. But both openers early-return when a
+call `InboxStore.set_path()` / `_open_grdb()`. But both openers early-return when a
 connection already exists, so after an in-NE identity switch (A -> B, same process)
 the module keeps holding identity A's SQLite connection and writes identity B's
 durable events into A's database. This is a silent cross-identity data leak.
 
-These tests load the persistence functions out of `app/rns_bridge.py` in an
-isolated namespace (the module has iOS-only top-level side effects, e.g. it
-replaces `sys.stdout`, so the whole module cannot be imported here - same pattern
-as `test_async_propagation_fallback.py`). They assert against rows in REAL temp
-files opened by an independent connection, not against the internals.
+These tests load fresh copies of the import-safe `app/rns_bridge.py` module with
+test-only runtime doubles. They assert against rows in REAL temp files opened by
+an independent connection, not against the internals.
 """
 
-import ast
 import json
 import mmap
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,8 +28,16 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+try:
+    from Tests.static.bridge_test_support import load_bridge
+    from Tests.static.synthetic_user_state import make_grdb_store
+    from app.inbound_persistence import InboxStore
+except ModuleNotFoundError:  # Direct script invocation puts Tests/static on sys.path.
+    from bridge_test_support import load_bridge
+    from synthetic_user_state import make_grdb_store
+    from app.inbound_persistence import InboxStore
+
 ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "app" / "rns_bridge.py"
 
 _INBOX_TABLE = """CREATE TABLE IF NOT EXISTS ne_inbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,24 +45,6 @@ _INBOX_TABLE = """CREATE TABLE IF NOT EXISTS ne_inbox (
     payload TEXT NOT NULL,
     created_at REAL NOT NULL
 )"""
-
-
-def _extract(names):
-    tree = ast.parse(BRIDGE.read_text())
-    wanted = set(names)
-    if "_cleanup_ingress_retry_store" in wanted:
-        wanted.update({"_retry_lines", "_retry_line", "_RETRY_LINE_LIMIT",
-                       "_migrate_legacy_wires", "_extract_legacy_wire"})
-    # Extract the real bounded-read dependencies as well as the functions.
-    # Omitting these makes drain_inbox catch NameError and return an empty page.
-    if "drain_inbox" in wanted:
-        wanted.update({"_quarantine_inbox_event", "_INBOX_BATCH_ROWS", "_INBOX_BATCH_BYTES"})
-    return [n for n in tree.body if
-            isinstance(n, ast.FunctionDef) and n.name in wanted or
-            isinstance(n, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id in wanted for t in n.targets) or
-            isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
-            and n.target.id in wanted]
 
 
 class RnsBridgePersistenceTest(unittest.TestCase):
@@ -79,31 +67,15 @@ class RnsBridgePersistenceTest(unittest.TestCase):
                 LOG_ERROR=0,
                 LOG_WARNING=0,
             ),
-            "_inbox_path": None,
-            "_inbox_conn": None,
-            "_inbox_bound_path": None,
-            "_inbox_lock": threading.Lock(),
+            "_inbox_store": InboxStore(post=lambda name: None, log=lambda message, level: None),
+            "_post_darwin": lambda *args: None,
             "_durable_mode": False,
             "_grdb_path": None,
             "_grdb_conn": None,
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
-            "_coalesced_events_ping": lambda: None,
-            "_post_link_events_ping": lambda: None,
         }
-        exec(
-            compile(
-                ast.Module(body=_extract([
-                    "_set_inbox_path", "_open_inbox",
-                    "_set_grdb_store", "_open_grdb",
-                    "_publish_durable", "_put",
-                ]), type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        self.ns = ns
+        self.ns = load_bridge(ns)
 
     # -- real-file helper ------------------------------------------------
 
@@ -163,34 +135,110 @@ class RnsBridgePersistenceTest(unittest.TestCase):
             "A must NOT receive B's write (would be a cross-identity leak)",
         )
 
-    def test_open_inbox_rebinds_when_path_changes(self):
-        """`_open_inbox` must reopen when the path changed, not keep the old conn."""
+    def test_store_rebinds_when_path_changes(self):
+        """The extracted store must reopen when the identity path changes."""
         a = self._test_dir() / "a.db"
         b = self._test_dir() / "b.db"
         self._create_store(a)
         self._create_store(b)
 
-        self.ns["_inbox_path"] = str(a)
-        self.ns["_open_inbox"]()
-        self.assertIsNotNone(self.ns["_inbox_conn"], "should open a conn at A")
-
-        # Simulate the path being repointed (as _set_inbox_path does) then a re-open.
-        self.ns["_inbox_path"] = str(b)
-        self.ns["_open_inbox"]()
+        store = self.ns["_inbox_store"]
+        store.set_path(str(a))
+        self.assertIsNotNone(store.connection, "should open a conn at A")
+        store.set_path(str(b))
 
         # The live connection must now target B: writing through it lands in B.
-        with self.ns["_inbox_lock"]:
-            self.ns["_inbox_conn"].execute(
+        with store._lock:
+            store.connection.execute(
                 "INSERT INTO ne_inbox (kind, payload, created_at) VALUES (?, ?, ?)",
                 ("state", json.dumps({"t": time.time()}), time.time()),
             )
-            self.ns["_inbox_conn"].commit()
+            store.connection.commit()
 
         self.assertEqual(
             1, self._inbox_count(b),
             "the re-opened connection must write to B, not the stale A",
         )
         self.assertEqual(0, self._inbox_count(a))
+
+    def test_buffered_announces_stay_with_their_originating_identity(self):
+        """A queued announce must not be flushed into the next identity's DB."""
+        a = self._test_dir() / "announce-a.db"
+        b = self._test_dir() / "announce-b.db"
+        self._create_store(a)
+        self._create_store(b)
+
+        store = self.ns["_inbox_store"]
+        store._announce_flush_interval = 600.0
+        store._announce_flush_max = 10_000
+        store._announce_last_flush = float("inf")
+        store.set_path(str(a))
+        store.queue_announce({"dest_hash": "a" * 32, "app_data": "from-a", "t": 1.0})
+        store.set_path(str(b))
+        store.flush()
+
+        self.assertEqual(0, self._inbox_count(b), "B must not receive A's buffered announce")
+        self.assertEqual(0, self._inbox_count(a), "A's announce remains buffered while A is inactive")
+
+        store.set_path(str(a))
+        store.flush()
+        conn = sqlite3.connect(str(a))
+        try:
+            rows = conn.execute("SELECT kind, payload FROM ne_inbox").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(1, len(rows))
+        self.assertEqual("announce", rows[0][0])
+        self.assertEqual("from-a", json.loads(rows[0][1])["app_data"])
+        self.assertEqual(0, self._inbox_count(b))
+
+    def test_in_flight_announce_is_retained_after_identity_switch(self):
+        """A batch already removed from the buffer must still honor ownership."""
+        a = self._test_dir() / "in-flight-a.db"
+        b = self._test_dir() / "in-flight-b.db"
+        self._create_store(a)
+        self._create_store(b)
+
+        store = self.ns["_inbox_store"]
+        store._announce_flush_interval = 600.0
+        store._announce_flush_max = 10_000
+        store._announce_last_flush = float("inf")
+        store.set_path(str(a))
+        store.queue_announce({"dest_hash": "a" * 32, "app_data": "from-a", "t": 1.0})
+
+        original_append = store._append_announces
+        entered = threading.Event()
+        resume = threading.Event()
+        self.addCleanup(resume.set)
+
+        def delayed_append(batch, path, generation):
+            entered.set()
+            if not resume.wait(5.0):
+                raise TimeoutError("timed out waiting to resume announce append")
+            original_append(batch, path, generation)
+
+        store._append_announces = delayed_append
+        flushed = threading.Thread(target=store.flush)
+        flushed.start()
+        self.assertTrue(entered.wait(5.0), "flush did not reach the append seam")
+        store.set_path(str(b))
+        resume.set()
+        flushed.join(5.0)
+        store._append_announces = original_append
+        self.assertFalse(flushed.is_alive(), "flush did not finish")
+
+        self.assertEqual(0, self._inbox_count(b))
+        self.assertEqual(0, self._inbox_count(a))
+        store.set_path(str(a))
+        store.flush()
+        conn = sqlite3.connect(str(a))
+        try:
+            rows = conn.execute("SELECT kind, payload FROM ne_inbox").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(1, len(rows))
+        self.assertEqual("from-a", json.loads(rows[0][1])["app_data"])
+        self.assertEqual(0, self._inbox_count(b))
 
     # -- grdb: same rebind discipline ------------------------------------
 
@@ -277,27 +325,6 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
     router work. We then assert on `_durable_mode` + the inbox path globals.
     """
 
-    _PERSIST_FN_NAMES = [
-        "start",
-        "_set_inbox_path", "_open_inbox",
-        "_set_grdb_store", "_open_grdb",
-        # start() also applies the RNS memory caps and arms the [MEM] census
-        # thread; both are stubbed out here (RNS.Transport is absent, so the
-        # caps no-op) but their globals must exist for the module-level wiring.
-        "_apply_memory_limits", "_start_census_thread",
-        "_ne_diag_path", "_diag_append", "_startup_checkpoint", "_table_census", "_census_line",
-        "_MEMORY_LIMITS", "_MEMORY_LIMITS_DISABLED_ENV",
-        "_CENSUS_EVERY_SECONDS", "_CENSUS_STARTED", "_DIAG_PATH",
-        "_cleanup_resource_staging",
-        "_cleanup_ingress_retry_store", "_reconcile_ingress_cleanup_record",
-        "_ingress_retry_path", "_ingress_retry_sidecar_path",
-        "_ingress_retry_sidecar_dir", "_ne_wire_directory",
-        "_ne_wire_filename", "_ne_wire_path", "_ne_wire_marker",
-        "_is_ne_wire_filename", "_ne_wire_filename_from_marker",
-        "_identity_store_dirs_for_ne_wire", "_collect_sibling_wire_references", "_committed_wire_references",
-        "_NE_WIRE_MARKER_PREFIX", "_NE_WIRE_DIRECTORY_NAME",
-    ]
-
     class _StopAfterPersistence(Exception):
         """Sentinel raised by the stubbed RNS.Reticulum to stop start() right
         after the persistence globals are wired."""
@@ -318,6 +345,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
                     self._StopAfterPersistence()
                 ),
             ),
+            "LXMF": types.SimpleNamespace(),
             "_lock": threading.Lock(),
             "_state": {
                 "started": False,
@@ -328,35 +356,19 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
                 "handler": None,
                 "config_dir": None,
             },
-            "_inbox_path": None,
-            "_inbox_conn": None,
-            "_inbox_bound_path": None,
-            "_inbox_lock": threading.Lock(),
+            "_inbox_store": InboxStore(post=lambda name: None, log=lambda message, level: None),
+            "_post_darwin": lambda *args: None,
             "_durable_mode": False,
             "_grdb_path": None,
             "_grdb_conn": None,
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
-            "_ingress_retry_lock": threading.Lock(),
-            "_retrying_ingress": False,
             "_NE_WIRE_MARKER_PREFIX": b"NE-WIRE-V1:",
             "_NE_WIRE_DIRECTORY_NAME": "ne-wire",
-            "_coalesced_events_ping": lambda: None,
-            "_post_link_events_ping": lambda: None,
             "_local_info": lambda: {},
             "_uninstall_native_stamp_search": lambda: None,
         }
-        exec(
-            compile(
-                ast.Module(
-                    body=_extract(self._PERSIST_FN_NAMES), type_ignores=[]
-                ),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        return ns
+        return load_bridge(ns)
 
     def test_start_default_keeps_inprocess_mode(self):
         ns = self._build()
@@ -372,7 +384,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
             "default Python API start must NOT enter durable mode",
         )
         self.assertIsNone(
-            ns["_inbox_path"],
+            ns["_inbox_store"].path,
             "default start must not point the durable inbox at a store",
         )
         self.assertIsNone(
@@ -452,7 +464,7 @@ class RnsBridgeStartPersistenceModeTest(unittest.TestCase):
         )
         self.assertEqual(
             str(cfg / "ne-inbox.db"),
-            ns["_inbox_path"],
+            ns["_inbox_store"].path,
             "NE mode must point the inbox at <config_dir>/ne-inbox.db",
         )
         self.assertEqual(
@@ -494,42 +506,6 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
     _PATTERN = bytes(((i % 251) + 1) for i in range(64 * 1024))
     _PATTERN_REPEATS = _PACKED_SIZE // len(_PATTERN)
 
-    _FN_NAMES = [
-        "_write_inbound_to_grdb",
-        "_write_inbound_to_grdb_impl",
-        "_open_grdb",
-        "_is_telemetry_only_inbound",
-        "_ingress_retry_path",
-        "_packed_blob_view",
-        "_close_packed_blob_view",
-        "_ingress_retry_sidecar_dir",
-        "_GRDB_LARGE_WIRE_THRESHOLD",
-        "_GRDB_LARGE_WIRE_CHUNK",
-        "_NE_WIRE_MARKER_PREFIX",
-        "_NE_WIRE_DIRECTORY_NAME",
-        "_ne_wire_directory",
-        "_ne_wire_filename",
-        "_ne_wire_path",
-        "_ne_wire_marker",
-        "_write_view_to_file",
-        "_persist_ne_wire",
-        "_ingress_retry_sidecar_path",
-        "_delete_ingress_retry_sidecar",
-        "_wire_file_is_referenced",
-        "_delete_retained_wire",
-        "_is_ne_wire_filename",
-        "_ne_wire_filename_from_marker",
-        "_identity_store_dirs_for_ne_wire",
-        "_collect_sibling_wire_references", "_committed_wire_references",
-        "_cleanup_ingress_retry_store",
-        "_reconcile_ingress_cleanup_record",
-        "_ingress_retry_fields",
-        "_store_ingress_retry_artifact",
-        "_reconstruct_ingress_message",
-        "_retry_pending_ingress",
-        "_INGRESS_RETRY_PACKED_HEX_LIMIT",
-    ]
-
     def _build(self):
         ns = {
             "Any": object,
@@ -547,14 +523,8 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
             "_grdb_bound_path": None,
             "_grdb_lock": threading.Lock(),
             "_GRDB_STATE_DELIVERED": 0x08,
-            "_ingress_retry_lock": threading.Lock(),
-            "_retrying_ingress": False,
         }
-        exec(
-            compile(ast.Module(body=_extract(self._FN_NAMES), type_ignores=[]), str(BRIDGE), "exec"),
-            ns,
-        )
-        return ns
+        return load_bridge(ns)
 
     def _msg(self, *, src: bytes = b"aa" * 32, dst: bytes = b"bb" * 32, content: bytes = b"hello"):
         return types.SimpleNamespace(
@@ -634,6 +604,291 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         ns["_retry_pending_ingress"]()
         self.assertEqual(1, self._grdb_message_count(store),
                          "a retried message must be projected exactly once (idempotent)")
+
+    def test_retry_identity_switch_aborts_without_cross_identity_write(self):
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+        ns["_set_grdb_store"](str(a))
+
+        first = self._msg(content=b"first")
+        first.hash = b"\x11" * 32
+        second = self._msg(content=b"second")
+        second.hash = b"\x22" * 32
+        self._store_artifact_directly(ns, first)
+        self._store_artifact_directly(ns, second)
+
+        original_write = ns["_write_inbound_to_grdb_impl"]
+        writes = 0
+
+        def switch_after_first(message, **kwargs):
+            nonlocal writes
+            result = original_write(message, **kwargs)
+            writes += 1
+            if writes == 1:
+                ns["_set_grdb_store"](str(b))
+            return result
+
+        ns["_write_inbound_to_grdb_impl"] = switch_after_first
+        ns["_retry_pending_ingress"]()
+
+        with sqlite3.connect(str(a)) as conn:
+            a_ids = {row[0] for row in conn.execute("SELECT message_id FROM messages")}
+        with sqlite3.connect(str(b)) as conn:
+            b_ids = {row[0] for row in conn.execute("SELECT message_id FROM messages")}
+        self.assertEqual({first.hash}, a_ids)
+        self.assertEqual(set(), b_ids, "identity B must not receive A's retry pass")
+
+        queue = a_dir / "ingress-retry.jsonl"
+        retained = [json.loads(line) for line in queue.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(
+            {first.hash.hex(), second.hash.hex()},
+            {record["message_id_hex"] for record in retained},
+            "an aborted pass must retain every retry record",
+        )
+
+    def test_initial_write_identity_switch_retains_in_originating_identity(self):
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+
+        msg = self._msg(content=b"origin-a")
+        msg.hash = b"\x33" * 32
+        msg.destination_hash = b"\xaa" * 32
+
+        def fail_and_switch(message, **kwargs):
+            ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xbb" * 32)}
+            ns["_grdb_path"] = str(b)
+            ns["_ingress_retry_generation"] = 2
+            ns["_ingress_retry_store"].set_path(str(b))
+            return False
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        ns["_write_inbound_to_grdb_impl"] = fail_and_switch
+        self.assertFalse(ns["_write_inbound_to_grdb"](msg))
+        ns["_write_inbound_to_grdb_impl"] = real_impl
+
+        a_queue = a_dir / "ingress-retry.jsonl"
+        self.assertTrue(a_queue.is_file(), "artifact must land in A's queue")
+        record = json.loads(a_queue.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual("aa" * 32, record["identity_hash"])
+        self.assertEqual(str(a), record["database_path"])
+        self.assertEqual(1, record["generation"])
+        self.assertFalse((b_dir / "ingress-retry.jsonl").exists(),
+                         "artifact must not land in B's queue")
+        self.assertEqual(0, self._grdb_message_count(a))
+        self.assertEqual(0, self._grdb_message_count(b))
+
+        self.assertEqual(0, ns["_retry_pending_ingress"](),
+                         "retry under B must not project A's artifact")
+        self.assertEqual(0, self._grdb_message_count(b))
+        self.assertEqual(1, len(a_queue.read_text(encoding="utf-8").splitlines()))
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual(0, self._grdb_message_count(b))
+
+    def test_durable_record_retries_after_same_identity_restart(self):
+        # Same-process stop/start bumps _ingress_retry_generation while the
+        # identity and database stay the same. Durable records must still
+        # project; generation is a session counter, not durable provenance.
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        a = a_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+
+        msg = self._msg(content=b"restart-a")
+        msg.hash = b"\x55" * 32
+        msg.destination_hash = b"\xaa" * 32
+
+        def fail(message, **kwargs):
+            return False
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        ns["_write_inbound_to_grdb_impl"] = fail
+        self.assertFalse(ns["_write_inbound_to_grdb"](msg))
+        ns["_write_inbound_to_grdb_impl"] = real_impl
+
+        a_queue = a_dir / "ingress-retry.jsonl"
+        self.assertTrue(a_queue.is_file(), "artifact must be retained")
+        record = json.loads(a_queue.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(1, record["generation"])
+
+        # Restart: same identity and database, generation counter moved on.
+        ns["_ingress_retry_generation"] = 2
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual([], a_queue.read_text(encoding="utf-8").splitlines())
+
+    def test_relocated_store_projects_record_with_stale_database_path(self):
+        # Same identity, store moved to a new absolute path: the durable
+        # ownership is the identity hash, so a record stamped with the old
+        # path must still project into the relocated store.
+        ns = self._build()
+        root = self._dir()
+        old_dir = root / "old"
+        new_dir = root / "new"
+        old = old_dir / "lxmf-swift.db"
+        new = new_dir / "lxmf-swift.db"
+        self._make_grdb(old)
+        self._make_grdb(new)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(old)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(old))
+
+        stale_msg = self._msg(content=b"relocated-stale")
+        stale_msg.hash = b"\x66" * 32
+        stale_msg.destination_hash = b"\xaa" * 32
+        self._store_artifact_directly(ns, stale_msg)
+        stale_line = (old_dir / "ingress-retry.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()[0]
+        self.assertEqual(str(old), json.loads(stale_line)["database_path"])
+
+        # Relocate the store; a fresh record is retained under the new path.
+        ns["_grdb_path"] = str(new)
+        ns["_ingress_retry_generation"] = 2
+        ns["_ingress_retry_store"].set_path(str(new))
+        valid_msg = self._msg(content=b"relocated-valid")
+        valid_msg.hash = b"\x77" * 32
+        valid_msg.destination_hash = b"\xaa" * 32
+        self._store_artifact_directly(ns, valid_msg)
+        new_queue = new_dir / "ingress-retry.jsonl"
+        new_queue.write_text(
+            stale_line + "\n" + new_queue.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(2, ns["_retry_pending_ingress"]())
+        self.assertEqual(2, self._grdb_message_count(new))
+        self.assertEqual(0, self._grdb_message_count(old))
+        self.assertEqual([], new_queue.read_text(encoding="utf-8").splitlines())
+
+    def test_stale_identity_record_quarantined_while_valid_record_projects(self):
+        # A record owned by identity A sitting ahead of a valid B record must
+        # not abort the pass: B projects, A's record is preserved, and
+        # restoring A projects it exactly once.
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        a_msg = self._msg(content=b"owned-by-a")
+        a_msg.hash = b"\x88" * 32
+        a_msg.destination_hash = b"\xaa" * 32
+        self._store_artifact_directly(ns, a_msg)
+        a_line = (a_dir / "ingress-retry.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()[0]
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xbb" * 32)}
+        ns["_grdb_path"] = str(b)
+        ns["_ingress_retry_generation"] = 2
+        ns["_ingress_retry_store"].set_path(str(b))
+        b_msg = self._msg(content=b"owned-by-b")
+        b_msg.hash = b"\x99" * 32
+        b_msg.destination_hash = b"\xbb" * 32
+        self._store_artifact_directly(ns, b_msg)
+        b_queue = b_dir / "ingress-retry.jsonl"
+        b_queue.write_text(
+            a_line + "\n" + b_queue.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(b))
+        self.assertEqual(0, self._grdb_message_count(a))
+        retained = [json.loads(line) for line in b_queue.read_text(
+            encoding="utf-8").splitlines()]
+        self.assertEqual([a_msg.hash.hex()],
+                         [record["message_id_hex"] for record in retained])
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        # A's queue still holds its original line; the quarantined copy in
+        # B's queue is not re-projected under A (different queue file).
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual(1, self._grdb_message_count(b))
+
+    def test_initial_write_large_wire_sidecar_uses_originating_identity(self):
+        ns = self._build()
+        root = self._dir()
+        a_dir = root / "a"
+        b_dir = root / "b"
+        a = a_dir / "lxmf-swift.db"
+        b = b_dir / "lxmf-swift.db"
+        self._make_grdb(a)
+        self._make_grdb(b)
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+
+        msg = self._msg(content=b"large-a")
+        msg.hash = b"\x44" * 32
+        msg.destination_hash = b"\xaa" * 32
+        msg.packed = b"\x07" * 70_000
+
+        def fail_and_switch(message, **kwargs):
+            ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xbb" * 32)}
+            ns["_grdb_path"] = str(b)
+            ns["_ingress_retry_generation"] = 2
+            ns["_ingress_retry_store"].set_path(str(b))
+            return False
+
+        real_impl = ns["_write_inbound_to_grdb_impl"]
+        ns["_write_inbound_to_grdb_impl"] = fail_and_switch
+        self.assertFalse(ns["_write_inbound_to_grdb"](msg))
+        ns["_write_inbound_to_grdb_impl"] = real_impl
+
+        sidecar = a_dir / "ne-wire" / (msg.hash.hex() + ".lxmf")
+        self.assertTrue(sidecar.is_file(), "large wire sidecar must use A's captured path")
+        self.assertFalse((b_dir / "ne-wire" / (msg.hash.hex() + ".lxmf")).exists())
+        self.assertEqual(0, ns["_retry_pending_ingress"]())
+        self.assertEqual(0, self._grdb_message_count(b))
+
+        ns["_state"] = {"identity": types.SimpleNamespace(hash=b"\xaa" * 32)}
+        ns["_grdb_path"] = str(a)
+        ns["_ingress_retry_generation"] = 1
+        ns["_ingress_retry_store"].set_path(str(a))
+        self.assertEqual(1, ns["_retry_pending_ingress"]())
+        self.assertEqual(1, self._grdb_message_count(a))
+        self.assertEqual(0, self._grdb_message_count(b))
 
     def test_single_legacy_wire_stays_bounded_through_retry(self):
         ns = self._build()
@@ -848,9 +1103,9 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         real_impl = ns["_write_inbound_to_grdb_impl"]
         appended = False
 
-        def wrapper(message):
+        def wrapper(message, **kwargs):
             nonlocal appended
-            ok = real_impl(message)
+            ok = real_impl(message, **kwargs)
             if not appended:
                 appended = True
                 with open(queue_path, "a", encoding="utf-8") as fh:
@@ -1480,27 +1735,7 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
         ns["_store_ingress_retry_artifact"](fields)
 
     def _make_grdb(self, path):
-        conn = sqlite3.connect(str(path))
-        try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS messages ("
-                " message_id BLOB PRIMARY KEY, conversation_hash BLOB, destination_hash BLOB,"
-                " source_hash BLOB, signature BLOB, timestamp REAL, title BLOB, content BLOB,"
-                " fields BLOB, stamp BLOB, state INTEGER, method INTEGER, delivery_attempts INTEGER,"
-                " progress REAL, incoming INTEGER, rssi REAL, snr REAL, q REAL, ratchet_id BLOB,"
-                " packed_lxmf BLOB, receiving_interface TEXT, reply_to_id BLOB,"
-                " reactions_json TEXT, created_at REAL, updated_at REAL)"
-            )
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS conversations ("
-                " destination_hash BLOB, display_name TEXT, last_message_timestamp REAL,"
-                " last_message_preview TEXT, unread_count INTEGER, is_unread INTEGER,"
-                " is_favorite INTEGER, icon_name TEXT, icon_fg_color TEXT, icon_bg_color TEXT,"
-                " created_at REAL, updated_at REAL, is_pinned INTEGER NOT NULL DEFAULT 0)"
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        make_grdb_store(path, legacy=True)
 
     def _grdb_message_count(self, path):
         conn = sqlite3.connect(str(path))
@@ -1560,24 +1795,8 @@ class RnsBridgeIngressRetryTest(unittest.TestCase):
 class RnsBridgeIncomingSizeLimitTest(unittest.TestCase):
     """Incoming size-limit normalization for router construction and live updates."""
 
-    _FN_NAMES = [
-        "_bounded_incoming_message_size_limit_kb",
-        "_INCOMING_SIZE_LIMIT_DEFAULT_KB",
-        "_INCOMING_SIZE_LIMIT_MIN_KB",
-        "_INCOMING_SIZE_LIMIT_MAX_KB",
-    ]
-
     def _build(self):
-        ns = {"Any": object}
-        exec(
-            compile(
-                ast.Module(body=_extract(self._FN_NAMES), type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        return ns["_bounded_incoming_message_size_limit_kb"]
+        return load_bridge({"Any": object})["_bounded_incoming_message_size_limit_kb"]
 
     def test_none_and_invalid_inputs_return_default(self):
         bounded = self._build()
@@ -1624,27 +1843,11 @@ class RnsBridgeInboxDrainTest(unittest.TestCase):
                 LOG_ERROR=0,
                 LOG_WARNING=0,
             ),
-            "_inbox_path": None,
-            "_inbox_conn": None,
-            "_inbox_bound_path": None,
-            "_inbox_lock": threading.Lock(),
+            "_inbox_store": InboxStore(post=lambda name: None, log=lambda message, level: None),
+            "_post_darwin": lambda *args: None,
             "_durable_mode": False,
-            "_coalesced_events_ping": lambda: None,
-            "_post_link_events_ping": lambda: None,
         }
-        exec(
-            compile(
-                ast.Module(body=_extract([
-                    "_set_inbox_path", "_open_inbox",
-                    "_publish_durable", "_put",
-                    "drain_inbox", "ack_inbox",
-                ]), type_ignores=[]),
-                str(BRIDGE),
-                "exec",
-            ),
-            ns,
-        )
-        self.ns = ns
+        self.ns = load_bridge(ns)
 
     def _create_store(self, path):
         conn = sqlite3.connect(str(path))
@@ -1760,15 +1963,18 @@ class RnsBridgeNEImportHazardTest(unittest.TestCase):
     start. Sidecar names therefore use `os.urandom`; keep `uuid` out of the bridge."""
 
     def test_bridge_does_not_import_uuid(self):
-        tree = ast.parse(BRIDGE.read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                modules = [alias.name.split(".", 1)[0] for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                modules = [(node.module or "").split(".", 1)[0]]
-            else:
-                continue
-            self.assertNotIn("uuid", modules)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys; import app.rns_bridge; assert 'uuid' not in sys.modules",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
 
 
 class ResourceStagingCleanupTests(unittest.TestCase):
@@ -1778,11 +1984,6 @@ class ResourceStagingCleanupTests(unittest.TestCase):
     touching sibling storage directories."""
 
     def _load_cleanup(self):
-        tree = ast.parse(BRIDGE.read_text())
-        node = next(
-            n for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "_cleanup_resource_staging"
-        )
         ns = {
             "os": os,
             "RNS": types.SimpleNamespace(
@@ -1791,8 +1992,7 @@ class ResourceStagingCleanupTests(unittest.TestCase):
                 LOG_WARNING=0,
             ),
         }
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(BRIDGE), "exec"), ns)
-        return ns["_cleanup_resource_staging"]
+        return load_bridge(ns)["_cleanup_resource_staging"]
 
     def test_startup_cleanup_removes_orphaned_resource_files_only(self):
         cleanup = self._load_cleanup()

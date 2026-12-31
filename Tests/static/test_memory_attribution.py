@@ -1,9 +1,7 @@
-import ast
 from array import array
 from collections import deque
 import ctypes
 import os
-from pathlib import Path
 import queue
 import re
 import sys
@@ -11,20 +9,10 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 from typing import Any
 
-
-BRIDGE = Path(__file__).resolve().parents[2] / "app" / "rns_bridge.py"
-FUNCTIONS = {
-    "_memory_children", "_bounded_graph_size", "_parse_pymalloc_stats",
-    "_pymalloc_stats", "_memory_attribution_roots", "_memory_attribution_lines",
-    "_start_census_thread",
-}
-CONSTANTS = {
-    "_MEMORY_ATTRIBUTION_ENV", "_MEMORY_ATTRIBUTION_SECONDS",
-    "_MEMORY_GRAPH_NODES", "_MEMORY_GRAPH_REFS", "_MEMORY_GRAPH_DEPTH",
-    "_MEMORY_GRAPH_SECONDS", "_MEMORY_SAMPLE_SECONDS", "_PYMALLOC_BUFFER_BYTES",
-}
+from Tests.static.bridge_test_support import load_bridge
 REPORT = b"""Small block threshold = 512, in 32 size classes.
 # arenas allocated current         =                    2
 2 arenas * 1048576 bytes/arena      =            2,097,152
@@ -35,22 +23,13 @@ REPORT = b"""Small block threshold = 512, in 32 size classes.
 
 
 def load_functions():
-    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
-    nodes = [node for node in tree.body if (
-        isinstance(node, ast.FunctionDef) and node.name in FUNCTIONS
-    ) or (
-        isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id in CONSTANTS
-                for target in node.targets)
-    )]
     namespace = dict(Any=Any, array=array, deque=deque, ctypes=ctypes, re=re, sys=sys,
                      time=time, threading=threading, os=os,
                      _lock=threading.Lock(), _state={"router": None},
                      _events=queue.Queue(),
                      RNS=types.SimpleNamespace(Transport=types.SimpleNamespace(),
                                                Identity=types.SimpleNamespace()))
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(BRIDGE), "exec"), namespace)
-    return namespace
+    return load_bridge(namespace)
 
 
 class GraphSizeTests(unittest.TestCase):
@@ -58,7 +37,7 @@ class GraphSizeTests(unittest.TestCase):
         self.ns = load_functions()
 
     def size(self, root, **limits):
-        return self.ns["_bounded_graph_size"](root, seconds=1.0, **limits)
+        return self.ns["heap_sampler"].sample(root, seconds=1.0, **limits)
 
     def test_literal_dictionary_counts_keys_values_and_payload(self):
         key, number, payload = "literal-key", 1234567, b"literal-payload"
@@ -150,8 +129,9 @@ class GraphSizeTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
 
     def test_expired_deadline_does_not_visit_graph(self):
-        self.ns["time"] = types.SimpleNamespace(monotonic=lambda: 10.0)
-        result = self.size([b"unvisited"], deadline=9.0)
+        clock = types.SimpleNamespace(monotonic=lambda: 10.0)
+        with mock.patch.object(self.ns["heap_sampler"], "time", clock):
+            result = self.size([b"unvisited"], deadline=9.0)
         self.assertEqual(result["visited"], 0)
         self.assertEqual(result["deadline"], 1)
         self.assertEqual(result["status"], "partial")
@@ -189,8 +169,8 @@ class GraphSizeTests(unittest.TestCase):
             yield 1
             raise RuntimeError("PRIVATE_KEY")
 
-        self.ns["_memory_children"] = mutating_children
-        result = self.size([1])
+        with mock.patch.object(self.ns["heap_sampler"], "_memory_children", mutating_children):
+            result = self.size([1])
         self.assertEqual(result["mutated"], 1)
         self.assertEqual(result["status"], "partial")
         self.assertNotIn("PRIVATE_KEY", str(result))
@@ -332,7 +312,7 @@ class AttributionIntegrationTests(unittest.TestCase):
             self.assertTrue(line.endswith("status=unavailable"))
             self.assertNotIn("reachable_bytes=", line)
         # None remains a supported real leaf inside a present graph.
-        self.assertEqual(self.ns["_bounded_graph_size"](None)["reachable_bytes"],
+        self.assertEqual(self.ns["heap_sampler"].sample(None)["reachable_bytes"],
                          sys.getsizeof(None))
 
 
@@ -355,7 +335,7 @@ class AttributionIntegrationTests(unittest.TestCase):
     def test_traversal_and_allocator_capture_do_not_hold_bridge_lock(self):
         lock = self.ns["_lock"]
         self.ns["RNS"].Transport.path_table = {}
-        size = self.ns["_bounded_graph_size"]
+        size = self.ns["heap_sampler"].sample
 
         def checked_size(root, **options):
             self.assertFalse(lock.locked())
@@ -365,9 +345,9 @@ class AttributionIntegrationTests(unittest.TestCase):
             self.assertFalse(lock.locked())
             return {"status": "unavailable"}
 
-        self.ns["_bounded_graph_size"] = checked_size
-        self.ns["_pymalloc_stats"] = checked_allocator
-        self.ns["_memory_attribution_lines"]()
+        with mock.patch.object(self.ns["heap_sampler"], "sample", checked_size):
+            self.ns["_pymalloc_stats"] = checked_allocator
+            self.ns["_memory_attribution_lines"]()
 
     def test_census_worker_gates_first_sample_and_300_second_cadence(self):
         class StopLoop(BaseException):

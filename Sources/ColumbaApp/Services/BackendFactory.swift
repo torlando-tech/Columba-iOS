@@ -5,13 +5,23 @@ import RNSAPI
 /// outbox admission, and node commands are identical in both hosting modes.
 @available(iOS 17.0, macOS 14.0, *)
 enum BackendFactory {
-    static func make(mode: NodeHostingMode, proxySend: @escaping @Sendable (Data) async -> Data?) -> any RnsBackend {
+    static func make(
+        mode: NodeHostingMode,
+        proxySend: @escaping @Sendable (Data) async -> Data?,
+        outboxQueue: OutboxQueue? = nil
+    ) throws -> any RnsBackend {
+        let queue: OutboxQueue
+        if let outboxQueue {
+            queue = outboxQueue
+        } else {
+            queue = try OutboxQueue()
+        }
         switch mode {
         case .networkExtension:
-            return ProxyRnsBackend(send: proxySend)
+            return ProxyRnsBackend(send: proxySend, outboxQueue: queue)
         case .foreground:
             let local = LocalNodeAdapter()
-            return ProxyRnsBackend(send: { await local.send($0) })
+            return ProxyRnsBackend(send: { await local.send($0) }, outboxQueue: queue)
         }
     }
 }

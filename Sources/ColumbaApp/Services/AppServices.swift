@@ -355,258 +355,6 @@ actor PythonHostEventProcessingGate {
     }
 }
 
-/// Low-overhead, privacy-safe runtime instrumentation for physical-device soak tests.
-///
-/// Samples cumulative process CPU every 15 seconds, observes thermal-state changes,
-/// and aggregates announce and path-table persistence activity. Diagnostic output
-/// contains counts and interface classes only: no endpoints, hashes, names, or content.
-final class RuntimeActivityMonitor: @unchecked Sendable {
-    static let shared = RuntimeActivityMonitor()
-
-    struct Lease: Hashable, Sendable {
-        fileprivate let generation: UInt64
-        fileprivate let identifier: UInt64
-    }
-
-    private enum AnnounceSource {
-        case tcp
-        case ble
-        case auto
-        case other
-    }
-
-    private struct Counters {
-        var announceTCP = 0
-        var announceBLE = 0
-        var announceAuto = 0
-        var announceOther = 0
-        var pathWrites = 0
-        var pathWriteMilliseconds = 0.0
-        var pathWriteMaxMilliseconds = 0.0
-
-        var announceTotal: Int {
-            announceTCP + announceBLE + announceAuto + announceOther
-        }
-    }
-
-    private let lock = NSLock()
-    private let queue = DispatchQueue(label: "network.columba.runtime-activity", qos: .utility)
-    private var timer: DispatchSourceTimer?
-    private var thermalObserver: NSObjectProtocol?
-    private var counters = Counters()
-    private var lastSampleUptime = ProcessInfo.processInfo.systemUptime
-    private var lastCPUSeconds = 0.0
-    private var generationCounter: UInt64 = 0
-    private var activeGeneration: UInt64?
-    private var nextLeaseIdentifier: UInt64 = 0
-    private var activeLeases: Set<Lease> = []
-
-    init() {}
-
-    var activeLeaseCountForTesting: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return activeLeases.count
-    }
-
-    var isRunningForTesting: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return activeGeneration != nil
-    }
-
-    func acquire() -> Lease {
-        lock.lock()
-        nextLeaseIdentifier &+= 1
-
-        if let generation = activeGeneration {
-            let lease = Lease(
-                generation: generation,
-                identifier: nextLeaseIdentifier
-            )
-            activeLeases.insert(lease)
-            lock.unlock()
-            return lease
-        }
-
-        precondition(timer == nil && activeLeases.isEmpty)
-        generationCounter &+= 1
-        let generation = generationCounter
-        activeGeneration = generation
-        let lease = Lease(
-            generation: generation,
-            identifier: nextLeaseIdentifier
-        )
-        activeLeases.insert(lease)
-        counters = Counters()
-        lastSampleUptime = ProcessInfo.processInfo.systemUptime
-        lastCPUSeconds = Self.processCPUSeconds()
-
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 15, repeating: 15)
-        timer.setEventHandler { [weak self] in
-            self?.emitSample(reason: "periodic", generation: generation)
-        }
-        self.timer = timer
-        thermalObserver = NotificationCenter.default.addObserver(
-            forName: ProcessInfo.thermalStateDidChangeNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            self?.emitSample(reason: "thermal_change", generation: generation)
-        }
-        lock.unlock()
-
-        timer.activate()
-        emitSample(reason: "start", generation: generation)
-        return lease
-    }
-
-    func release(_ lease: Lease) {
-        lock.lock()
-        guard activeGeneration == lease.generation,
-              activeLeases.remove(lease) != nil else {
-            lock.unlock()
-            return
-        }
-        guard activeLeases.isEmpty else {
-            lock.unlock()
-            return
-        }
-        guard let timer else {
-            activeGeneration = nil
-            lock.unlock()
-            return
-        }
-
-        let observer = thermalObserver
-        let finalLine = makeSampleLineLocked(reason: "stop")
-        activeGeneration = nil
-
-        // The last release owns teardown while holding the monitor lock. New
-        // acquisitions and accepted callbacks cannot cross the final sample.
-        timer.setEventHandler {}
-        timer.cancel()
-        if let observer {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        DiagLog.log(finalLine)
-        self.timer = nil
-        thermalObserver = nil
-        lock.unlock()
-    }
-
-    func recordAnnounce(interfaceName: String, configuredType: InterfaceType?) {
-        let source = Self.classify(
-            interfaceName: interfaceName,
-            configuredType: configuredType
-        )
-        lock.lock()
-        guard activeGeneration != nil else {
-            lock.unlock()
-            return
-        }
-        switch source {
-        case .tcp: counters.announceTCP += 1
-        case .ble: counters.announceBLE += 1
-        case .auto: counters.announceAuto += 1
-        case .other: counters.announceOther += 1
-        }
-        lock.unlock()
-    }
-
-    func recordPathTableWrite(durationMilliseconds: Double) {
-        lock.lock()
-        guard activeGeneration != nil else {
-            lock.unlock()
-            return
-        }
-        counters.pathWrites += 1
-        counters.pathWriteMilliseconds += durationMilliseconds
-        counters.pathWriteMaxMilliseconds = max(
-            counters.pathWriteMaxMilliseconds,
-            durationMilliseconds
-        )
-        lock.unlock()
-    }
-
-    private static func classify(
-        interfaceName: String,
-        configuredType: InterfaceType?
-    ) -> AnnounceSource {
-        if let configuredType {
-            switch configuredType {
-            case .tcpClient, .tcpServer: return .tcp
-            case .ble: return .ble
-            case .autoInterface, .multipeer: return .auto
-            case .rnode: return .other
-            }
-        }
-
-        // Dynamically spawned Auto/BLE peer interfaces do not have a matching
-        // InterfaceEntity, so retain a class-name fallback for those children.
-        let normalized = interfaceName.lowercased()
-        if normalized.contains("tcp") { return .tcp }
-        if normalized.contains("bluetooth") || normalized.contains("ble") { return .ble }
-        if normalized.contains("auto") || normalized.contains("multipeer") { return .auto }
-        return .other
-    }
-
-    private func emitSample(reason: String, generation: UInt64) {
-        lock.lock()
-        guard activeGeneration == generation else {
-            lock.unlock()
-            return
-        }
-        let line = makeSampleLineLocked(reason: reason)
-        // Publication is part of the generation's critical section. Teardown
-        // cannot capture its final sample until every accepted callback line
-        // has reached the diagnostic stream.
-        DiagLog.log(line)
-        lock.unlock()
-    }
-
-    /// Build and reset one interval while the caller holds `lock`.
-    private func makeSampleLineLocked(reason: String) -> String {
-        let now = ProcessInfo.processInfo.systemUptime
-        let cpuNow = Self.processCPUSeconds()
-        let elapsed = max(0.001, now - lastSampleUptime)
-        let cpuPercent = max(0, cpuNow - lastCPUSeconds) / elapsed * 100
-        let snapshot = counters
-        counters = Counters()
-        lastSampleUptime = now
-        lastCPUSeconds = cpuNow
-
-        let announceRate = Double(snapshot.announceTotal) / elapsed * 60
-        let pathAverage = snapshot.pathWrites == 0
-            ? 0
-            : snapshot.pathWriteMilliseconds / Double(snapshot.pathWrites)
-        return "[PERF] reason=\(reason) thermal=\(Self.thermalStateName()) sample_seconds=\(String(format: "%.1f", elapsed)) cpu_pct=\(String(format: "%.1f", cpuPercent)) announce_total=\(snapshot.announceTotal) announce_per_min=\(String(format: "%.1f", announceRate)) announce_tcp=\(snapshot.announceTCP) announce_ble=\(snapshot.announceBLE) announce_auto=\(snapshot.announceAuto) announce_other=\(snapshot.announceOther) path_writes=\(snapshot.pathWrites) path_write_ms_avg=\(String(format: "%.3f", pathAverage)) path_write_ms_max=\(String(format: "%.3f", snapshot.pathWriteMaxMilliseconds))"
-    }
-
-    private static func thermalStateName() -> String {
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: return "nominal"
-        case .fair: return "fair"
-        case .serious: return "serious"
-        case .critical: return "critical"
-        @unknown default: return "unknown"
-        }
-    }
-
-    private static func processCPUSeconds() -> Double {
-        #if canImport(Darwin)
-        var usage = rusage()
-        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0 }
-        let user = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
-        let system = Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
-        return user + system
-        #else
-        return 0
-        #endif
-    }
-}
-
 /// RAII fallback for callers that fail to invoke AppServices.shutdown().
 /// Normal mutation is main-actor confined by AppServices; holder destruction
 /// releases any remaining generation-bound lease without actor-isolated access.
@@ -1048,6 +796,8 @@ public final class AppServices {
 
     /// Interface state observer task (cancelled on deinit).
     private var stateObserverTask: Task<Void, Never>?
+    /// Last connection error reported by the state observer, reset with each observer.
+    private var lastReportedConnectionError: String?
 
     /// Registry of interface ids that were spawned as peer-children of an
     /// AutoInterface / BLEInterface / MPCInterface parent, recorded from
@@ -1083,7 +833,7 @@ public final class AppServices {
 
     /// Suffix of the shared keychain access group (app + Network Extension). The full
     /// group is `<team-id-prefix>.<suffix>` — see ColumbaApp.entitlements.
-    private static let keychainGroupSuffix = "network.columba.Columba.shared"
+    private static let keychainGroupSuffix = sharedKeychainGroupSuffix
 
     /// The shared keychain access group, resolved at runtime so the team-id prefix is
     /// NOT hardcoded in source (no deployment-identifying PII). Returns nil on unsigned /
@@ -1452,6 +1202,13 @@ public final class AppServices {
     /// Call `initialize(tcpServerAddress:)` to set up all components.
     public init() {}
 
+    /// Create services around an existing canonical repository. This keeps the
+    /// inbound persistence path executable in hosted tests without starting a
+    /// network runtime.
+    init(messageRepository: MessageRepository) {
+        self.messageRepository = messageRepository
+    }
+
     /// Initialize all LXMF components.
     ///
     /// This async method sets up the complete LXMF stack:
@@ -1605,7 +1362,7 @@ public final class AppServices {
         // (it may not be assigned until startPythonBackend, and
         // restartPythonBackend reassigns it).
         let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
-            await MainActor.run { self?.backend?.telephony }
+            await MainActor.run { [weak self] in self?.backend?.telephony }
         }
         await cm.initialize(identity: newIdentity, transport: newTransport, pathTable: newPathTable, database: newDatabase, backendProvider: mbProvider)
         cm.callHistoryRepository = self.callHistoryRepository
@@ -1785,6 +1542,21 @@ public final class AppServices {
             DiagLog.log("[TUNNEL-GATE] no tunnel manager — skipping (degraded)")
             return
         }
+        #if DEBUG
+        if AppGroupPaths.isStartupMemoryTestActive {
+            // The smoke runner supplies its own disposable namespace. Do not
+            // prompt for, or rewrite, the user's saved background-delivery
+            // approval while bringing up the test tunnel.
+            try? await tunnel.install()
+            try? await tunnel.start()
+            if await tunnel.waitUntilConnected(timeoutMs: 20_000) {
+                DiagLog.log("[TEST-STARTUP-MEMORY] test tunnel connected")
+            } else {
+                DiagLog.log("[TEST-STARTUP-MEMORY] test tunnel connection failed")
+            }
+            return
+        }
+        #endif
         if SharedDefaults.suite.bool(forKey: Self.backgroundDeliveryEnabledKey) {
             // Returning user: bring the tunnel up without prompting. Tight
             // deadline: no approval prompt can appear here, so a lost
@@ -1916,7 +1688,7 @@ public final class AppServices {
             // state from a Sendable async context — see `applyPythonInterfaceStatus`
             // callers). `TunnelManager` is Sendable and `proxySend` is non-isolated,
             // so the IPC call itself needs no hop.
-            guard let tunnel = await MainActor.run(body: { self?.tunnelManager }) else {
+            guard let tunnel = await MainActor.run(body: { [weak self] in self?.tunnelManager }) else {
                 return nil
             }
             return await tunnel.proxySend(data)
@@ -2022,7 +1794,7 @@ public final class AppServices {
             DiagLog.log("[TUNNEL] foreground teardown end status=\(String(describing: tunnelManager?.status))")
         }
         hostingMode = NodeHostingMode.current
-        let backend = BackendFactory.make(mode: NodeHostingMode.current, proxySend: proxySend)
+        let backend = try BackendFactory.make(mode: NodeHostingMode.current, proxySend: proxySend)
         self.backend = backend
         backendGeneration &+= 1
 
@@ -2685,32 +2457,6 @@ public final class AppServices {
 
     }
 
-    /// Parse the endpoint + peer name out of a Python friendly `str(iface)`
-    /// of the form `TypeLabel[<peer>/<host:port>]` (e.g.
-    /// `TCPInterface[Home/10.0.4.63:4242]`, `BackboneInterface[Synth
-    /// Hub/127.0.0.1:43221]`). Splits the bracketed content on the LAST `/`
-    /// so IPv6 brackets (`[2001:db8::1]:4242`) and peer names containing
-    /// spaces survive. Returns `(peer, endpoint)`; either may be nil when the
-    /// name has no bracketed endpoint (e.g. a bare section name).
-    static func parseFriendlyEndpoint(_ friendly: String) -> (peer: String?, endpoint: String?) {
-        guard let open = friendly.firstIndex(of: "["),
-              let close = friendly.lastIndex(of: "]"),
-              open < close else { return (nil, nil) }
-        let inner = friendly[friendly.index(after: open)..<close]
-        // Only treat it as a peer/endpoint split when there's a "/" AND the
-        // last segment looks host-ish (contains ":" or a dotted-quad). This
-        // keeps "en0/fe80::1"-style AutoInterfacePeer addresses from being
-        // mislabelled, though that path is handled separately.
-        guard let slash = inner.lastIndex(of: "/"), slash > inner.startIndex else {
-            return (String(inner), nil)
-        }
-        let peer = String(inner[inner.startIndex..<slash])
-        let endpoint = String(inner[inner.index(after: slash)...])
-        let endpointLooksHostlike = endpoint.contains(":") || endpoint.split(separator: ".").count >= 2
-        guard endpointLooksHostlike else { return (peer, nil) }
-        return (peer, endpoint)
-    }
-
     /// Look up the matching Python interface for each user `InterfaceEntity`
     /// and update the Compat TCPInterface stub's `state` to reflect the
     /// `online` flag RNS.Transport reports.
@@ -2800,7 +2546,7 @@ public final class AppServices {
                 // + host:port endpoint, badged "via discovery". Peel the
                 // bracketed "<peer>/<host:port>" and split on the LAST "/"
                 // so IPv6 brackets ("[2001:db8::1]:4242") survive.
-                let parts = Self.parseFriendlyEndpoint(status.name)
+                let parts = FriendlyEndpointParser.parse(status.name)
                 auxiliary.append(InterfaceSnapshot(
                     id: "py-aux:\(status.sectionName.isEmpty ? status.name : status.sectionName)",
                     name: parts.peer ?? status.name,
@@ -2874,7 +2620,7 @@ public final class AppServices {
                 // row read "TCPClient" (issue #193 follow-up). Refresh every
                 // poll: the endpoint can change (reconnect to a new host), so
                 // assign unconditionally (cheap string compare avoids log spam).
-                let endpoint = Self.parseFriendlyEndpoint(status.name).endpoint
+                let endpoint = FriendlyEndpointParser.parse(status.name).endpoint
                 if iface.endpoint != endpoint {
                     iface.endpoint = endpoint
                 }
@@ -3489,7 +3235,7 @@ public final class AppServices {
     /// run side-channel handling (reactions/replies/telemetry/icon/cease) through
     /// IncomingMessageHandler. Returns nil if blocked or persistence failed.
     @discardableResult
-    private func persistInboundFromPython(sourceHash: Data, messageHashHex: String, content: String, title: String, fields: [UInt8: Any]?, method: LXDeliveryMethod?, rssi: Double? = nil, snr: Double? = nil, timestamp: Date) async -> LXMessage? {
+    func persistInboundFromPython(sourceHash: Data, messageHashHex: String, content: String, title: String, fields: [UInt8: Any]?, method: LXDeliveryMethod?, rssi: Double? = nil, snr: Double? = nil, timestamp: Date) async -> LXMessage? {
         // Route Python-path inbound persistence through the GRDB canonical
         // store (the same one the UI reads and the Swift/NE path writes), via
         // the shared MessageRepository's RNSAPI-typed methods — NOT the
@@ -3735,7 +3481,7 @@ public final class AppServices {
         case .state(let value, _):
             DiagLog.log("[RNS] state \(value)")
             logger.info("Python state: \(value, privacy: .public)")
-        case .delivery(let messageHash, let state, let method, _):
+        case .delivery(let messageHash, let state, let method, let sendId, _):
             DiagLog.log("[RNS] delivery \(messageHash.prefix(16)) state=\(state)")
             guard let hashData = Data(hexString: messageHash) else { return }
             let newState: LXMessageState
@@ -3765,7 +3511,8 @@ public final class AppServices {
                 proofPersisted = (try? await repo.applyDeliveryProof(
                     canonicalHash: hashData,
                     state: newState,
-                    method: acceptedMethod
+                    method: acceptedMethod,
+                    sendId: sendId
                 )) ?? false
                 if proofPersisted,
                    let persisted = try? await repo.persistedDeliveryProof(canonicalHash: hashData) {
@@ -3786,6 +3533,7 @@ public final class AppServices {
                     "state": effectiveEventState,
                     "deliveryMethod": effectiveMethod?.rawValue ?? "",
                     "persisted": proofPersisted,
+                    "sendId": sendId as Any,
                 ]
             )
         case .linkState(let linkId, let state, let reason, let inbound, _):
@@ -4009,7 +3757,7 @@ public final class AppServices {
         // restartPythonBackend reassigning `self.backend`). Foreground hosting builds
         // its in-process transport from `transport` and ignores this.
         let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
-            await MainActor.run { self?.backend?.telephony }
+            await MainActor.run { [weak self] in self?.backend?.telephony }
         }
         await cm.initialize(identity: identity, transport: newTransport, pathTable: newPathTable, database: newDatabase, backendProvider: mbProvider)
         cm.callHistoryRepository = self.callHistoryRepository
@@ -4251,9 +3999,8 @@ public final class AppServices {
     /// then batches all @MainActor property mutations into a single MainActor.run.
     private func startStateObserver() {
         stateObserverTask?.cancel()
+        lastReportedConnectionError = nil
         stateObserverTask = Task.detached { [weak self] in
-            // Track the last error we reported to avoid spamming logs
-            var lastReportedError: String?
 
             // Poll interface state periodically
             // (TCPInterface doesn't expose AsyncStream for state changes)
@@ -4306,6 +4053,7 @@ public final class AppServices {
 
                 let anyConnected = tcpConnected || autoConnected || rnodeConnected || bleConnected || auxOnlineCount > 0
                 let tcpReconnecting = anyTCPReconnecting && !anyTCPConnected
+                let connectionErrorDescription = errorDesc
 
                 // Batch all UI mutations into a single MainActor.run
                 let shouldAnnounce: Bool = await MainActor.run {
@@ -4319,8 +4067,8 @@ public final class AppServices {
                             self.logger.info("Connection state changed: connected")
                             needsAnnounce = true
                         }
-                        if lastReportedError != nil {
-                            lastReportedError = nil
+                        if self.lastReportedConnectionError != nil {
+                            self.lastReportedConnectionError = nil
                             self.connectionError = nil
                         }
                     } else if tcpReconnecting {
@@ -4329,8 +4077,8 @@ public final class AppServices {
                             self.isReconnecting = true
                             self.logger.info("Connection state changed: reconnecting")
                         }
-                        if let desc = errorDesc, desc != lastReportedError {
-                            lastReportedError = desc
+                        if let desc = connectionErrorDescription, desc != self.lastReportedConnectionError {
+                            self.lastReportedConnectionError = desc
                             self.connectionError = desc
                         }
                     } else {
@@ -4877,7 +4625,7 @@ public final class AppServices {
             // restartPythonBackend reassigns it). Foreground hosting ignores the provider
             // and builds its in-process transport from `transport`.
             let mbProvider: (@Sendable () async -> (any RnsTelephony)?)? = { [weak self] in
-                await MainActor.run { self?.backend?.telephony }
+                await MainActor.run { [weak self] in self?.backend?.telephony }
             }
             await cm.initialize(identity: identity, transport: transport, pathTable: pt, database: db, backendProvider: mbProvider)
             cm.callHistoryRepository = self.callHistoryRepository

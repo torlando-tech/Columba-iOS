@@ -98,6 +98,14 @@ public final class NodeInboundReplay {
     private func saveCheckpoint(_ cp: Checkpoint) {
         if let data = try? JSONEncoder().encode(cp) {
             SharedDefaults.suite.set(data, forKey: checkpointKey)
+            #if DEBUG
+            if let directory = AppGroupPaths.startupMemoryTestDirectory {
+                try? data.write(
+                    to: directory.appendingPathComponent("inbound-replay-checkpoint.json"),
+                    options: .atomic
+                )
+            }
+            #endif
         }
     }
 

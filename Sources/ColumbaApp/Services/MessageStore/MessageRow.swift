@@ -95,6 +95,12 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
     /// Human-readable name of the interface that received this message
     public var receivingInterface: String?
 
+    /// Stable send id for optimistic (empty-hash) outbound rows. Durable
+    /// linkage between the optimistic row and the backend's send, so a
+    /// delivery proof keyed by the real hash can resolve the row after
+    /// process death. Cleared once the row is rekeyed to the canonical hash.
+    public var sendId: String?
+
     /// Interface name snapshotted at send time for outbound messages —
     /// the next-hop interface RNS reported when the message was queued /
     /// delivered (Android-parity `sentInterface`). Null for received
@@ -139,6 +145,7 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
         case q
         case ratchetId = "ratchet_id"
         case receivingInterface = "receiving_interface"
+        case sendId = "send_id"
         case sentInterface = "sent_interface"
         case replyToId = "reply_to_id"
         case reactionsJson = "reactions_json"
@@ -174,6 +181,7 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
         q: Double?,
         ratchetId: Data?,
         receivingInterface: String?,
+        sendId: String? = nil,
         sentInterface: String? = nil,
         replyToId: String?,
         reactionsJson: String?,
@@ -201,6 +209,7 @@ public struct MessageRow: Codable, FetchableRecord, PersistableRecord {
         self.q = q
         self.ratchetId = ratchetId
         self.receivingInterface = receivingInterface
+        self.sendId = sendId
         self.sentInterface = sentInterface
         self.replyToId = replyToId
         self.reactionsJson = reactionsJson

@@ -1,0 +1,278 @@
+[
+  {
+    "file": "Sources/ColumbaApp/Services/IdentityManager.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(atPath: dbPath)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/RNSBackendProxy/ProxyRnsBackend.swift",
+    "rule": "payload-to-hex",
+    "expression": ".linkSend(linkId: linkId, dataHex: data.toHex()),",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/RNSHost/LocalNodeAdapter.swift",
+    "rule": "xcode-target-membership",
+    "expression": "missing Xcode target membership: ColumbaNetworkExtension",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/RNSHost/NodeHostObservers.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "guard let raw = try? Data(contentsOf: URL(fileURLWithPath: payloadPath)) else {",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/RNSHost/PythonNodeEngine.swift",
+    "rule": "payload-to-hex",
+    "expression": "fieldsHex: entry.fieldsData.map(OutboxEntry.hex) ?? \"\",",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: library.appendingPathComponent(startupMemoryTestMarkerName))",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? FileManager.default.removeItem(at: url)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: container",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/AppGroupPaths.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "return try? Data(contentsOf: url, options: .mappedIfSafe)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/OutboxEntry.swift",
+    "rule": "payload-to-hex",
+    "expression": "let fieldsIdentity = fieldsData.map(Self.hex) ?? stagedFile.map {",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/OutboxQueue.swift",
+    "rule": "ignored-durable-write-error",
+    "expression": "try? writeLocked(survivors)",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/OutboxQueue.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: fileURL),",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/SentIdStore.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/SentIdStore.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: fileURL) else { return }",
+    "occurrence": 1
+  },
+  {
+    "file": "Sources/Shared/SharedFrameQueue.swift",
+    "rule": "ne-whole-file-read",
+    "expression": "let data = try? Data(contentsOf: fileURL),",
+    "occurrence": 1
+  },
+  {
+    "file": "app/ingress_retry.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "payload-to-hex",
+    "expression": "RNS.log(f\"RNode USB parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "payload-to-hex",
+    "expression": "RNS.log(f\"RNode parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "sensitive-logging",
+    "expression": "RNS.log(f\"RNode USB parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rnode/IOSRNodeInterface.py",
+    "rule": "sensitive-logging",
+    "expression": "RNS.log(f\"RNode parsing {len(data)} bytes: {data.hex()}\", RNS.LOG_DEBUG)",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception:",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 2
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 3
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 4
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 5
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 6
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 7
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 8
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 9
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 10
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 11
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 12
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 13
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 14
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 15
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 16
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 17
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except Exception: # noqa: BLE001",
+    "occurrence": 18
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "ignored-durable-write-error",
+    "expression": "except OSError:",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "payload-to-hex",
+    "expression": "\"content_hex\": bytes(getattr(message, \"content\", None) or b\"\").hex(),",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "payload-to-hex",
+    "expression": "\"title_hex\": bytes(getattr(message, \"title\", None) or b\"\").hex(),",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "payload-to-hex",
+    "expression": "_put(\"link_packet\", link_id=link_id, data_hex=data.hex() if data else \"\")",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "payload-to-hex",
+    "expression": "fields[\"packed_hex\"] = bytes(view).hex()",
+    "occurrence": 1
+  },
+  {
+    "file": "app/rns_bridge.py",
+    "rule": "payload-to-hex",
+    "expression": "fields_hex = umsgpack.packb(message.fields).hex()",
+    "occurrence": 1
+  }
+]

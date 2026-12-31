@@ -1,8 +1,91 @@
 import XCTest
 import Foundation
 import CoreFoundation
+import Darwin
 import RNSAPI
 @testable import ColumbaApp
+
+/// A running-node test double at the IPC boundary. Replay still uses the real
+/// durable `OutboxQueue` streaming/confirmation path; only Python RNS sending is
+/// replaced so the test can observe the exact admitted entry.
+private final class HealthyOutboxNode: @unchecked Sendable {
+    private let queue: OutboxQueue
+    private let lock = NSLock()
+    private var starts = 0
+    private var replayed: [OutboxEntry] = []
+    private var liveSendId: String?
+    private var liveFallback: String?
+    private var liveStagedLength: UInt64 = 0
+    private var replayExpectation: XCTestExpectation?
+
+    init(queue: OutboxQueue) {
+        self.queue = queue
+    }
+
+    func start() {
+        lock.lock(); starts += 1; lock.unlock()
+        _ = replay()
+    }
+
+    func expectReplay(_ expectation: XCTestExpectation) {
+        lock.lock(); replayExpectation = expectation; lock.unlock()
+    }
+
+    func handle(_ request: ProxyRequest) -> ProxyResponse {
+        switch request {
+        case .start:
+            start()
+            return .unsupported
+        case .lxmfSendStaged(_, _, _, let stagedFile, let sendId, let fallback, _):
+            lock.lock()
+            liveStagedLength = stagedFile.length
+            liveSendId = sendId
+            liveFallback = fallback
+            lock.unlock()
+            return .error("fields-too-large")
+        case .wakeOutboxReplay:
+            _ = replay()
+            return .ok(nil)
+        default:
+            return .unsupported
+        }
+    }
+
+    private func replay() -> Bool {
+        do {
+            return try queue.replay(large: { frame in
+                var data = Data(count: frame.length)
+                let count = data.withUnsafeMutableBytes { buffer in
+                    Darwin.pread(frame.descriptor, buffer.baseAddress, frame.length, off_t(frame.offset))
+                }
+                guard count == frame.length,
+                      let entry = try? JSONDecoder().decode(OutboxEntry.self, from: data) else {
+                    return .retry
+                }
+                record(entry)
+                return .confirmed
+            }, confirm: { entry in
+                record(entry)
+                return .confirmed
+            })
+        } catch {
+            return true
+        }
+    }
+
+    private func record(_ entry: OutboxEntry) {
+        lock.lock()
+        replayed.append(entry)
+        let expectation = replayExpectation
+        lock.unlock()
+        expectation?.fulfill()
+    }
+
+    func snapshot() -> (starts: Int, replayed: [OutboxEntry], sendId: String?, fallback: String?, stagedLength: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        return (starts, replayed, liveSendId, liveFallback, liveStagedLength)
+    }
+}
 
 /// P2 #1 (ne-python-architecture-review): event-drain shutdown race.
 ///
@@ -22,7 +105,19 @@ import RNSAPI
 /// transport: the stub suspends the `.drainEvents` reply so the test can interleave
 /// a `stop()` while the drain is suspended, then release the held reply. The
 /// public `events` stream is the observation surface.
+
 final class ProxyDrainRaceTests: XCTestCase {
+
+    private func makeBackend(
+        send: @escaping @Sendable (Data) async -> Data?,
+        outboxQueue: OutboxQueue? = nil,
+        sourceIdentityHashHexProvider: @escaping @Sendable () -> String? = { nil }
+    ) -> ProxyRnsBackend {
+        let queue = outboxQueue ?? OutboxQueue(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        )
+        return ProxyRnsBackend(send: send, outboxQueue: queue, sourceIdentityHashHexProvider: sourceIdentityHashHexProvider)
+    }
 
     // MARK: - IPC reply latch (control the drainEvents reply from the test)
 
@@ -141,7 +236,7 @@ final class ProxyDrainRaceTests: XCTestCase {
     /// Proves the pipeline works, so the stale-drain test's "no event" is meaningful.
     func testLiveDrainYieldsAnnounce() async throws {
         let gate = DrainGate()
-        let backend = ProxyRnsBackend(send: stub(gate))
+        let backend = makeBackend(send: stub(gate))
         var events: [BackendEvent] = []
         let lock = NSLock()
         let consumer = Task {
@@ -157,7 +252,7 @@ final class ProxyDrainRaceTests: XCTestCase {
     }
 
     func testReleasingStartedFacadeRemovesDarwinObserver() async throws {
-        var backend: ProxyRnsBackend? = ProxyRnsBackend(send: { wire in
+        var backend: ProxyRnsBackend? = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             if case .start = request {
                 return ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode(
@@ -184,7 +279,7 @@ final class ProxyDrainRaceTests: XCTestCase {
     /// stale event (the node is stopped).
     func testStaleDrainDoesNotYieldAfterStop() async throws {
         let gate = DrainGate()
-        let backend = ProxyRnsBackend(send: stub(gate))
+        let backend = makeBackend(send: stub(gate))
         var events: [BackendEvent] = []
         let lock = NSLock()
         let consumer = Task {
@@ -218,7 +313,7 @@ extension ProxyDrainRaceTests {
         let lock = NSLock()
         var acknowledged: [Int] = []
         var reads = 0
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -258,7 +353,7 @@ extension ProxyDrainRaceTests {
         var ackAttempts = 0
         var reads = 0
         var failedAt: Date?
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -304,7 +399,7 @@ extension ProxyDrainRaceTests {
         let ackGate = DrainGate()
         let lock = NSLock()
         var reads = 0
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -344,7 +439,7 @@ extension ProxyDrainRaceTests {
         let empty = ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode([ProxyEvent]())))
         let ack = ProxyIPC.encodeResponse(.ok(try? JSONEncoder().encode(true)))
         defer { oldAck.resolve(ack); newDrain.resolve(empty) }
-        let backend = ProxyRnsBackend(send: { wire in
+        let backend = makeBackend(send: { wire in
             guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
             switch request {
             case .start:
@@ -396,5 +491,117 @@ extension ProxyDrainRaceTests {
         await backend.stop()
         lock.lock(); let finalReads = reads; lock.unlock()
         XCTAssertEqual(finalReads, 3)
+    }
+
+
+    func testLaterOversizedAppendWakesHealthyNodeWithoutRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = OutboxQueue(fileURL: root.appendingPathComponent("outbox"))
+        let node = HealthyOutboxNode(queue: queue)
+        node.start() // startup replay sees an empty/drained queue
+        XCTAssertTrue(queue.pending().isEmpty)
+
+        // A sparse file keeps the test's source allocation small while producing
+        // a real staged attachment larger than the NE live-send limit.
+        let source = root.appendingPathComponent("oversized.bin")
+        XCTAssertTrue(FileManager.default.createFile(atPath: source.path, contents: nil))
+        let sourceHandle = try FileHandle(forWritingTo: source)
+        try sourceHandle.truncate(atOffset: UInt64(16 * 1024 * 1024 + 1))
+        try sourceHandle.close()
+
+        let replayed = expectation(description: "healthy node replayed later append")
+        node.expectReplay(replayed)
+        let backend = ProxyRnsBackend(send: { wire in
+            guard let request = try? ProxyIPC.decodeRequest(wire) else { return nil }
+            return ProxyIPC.encodeResponse(node.handle(request))
+        }, outboxQueue: queue, stagingContainerURL: root)
+
+        let outcome = try await backend.sendLxmfMessage(
+            destHashHex: "aa", content: "oversized", method: .propagated,
+            failureFallbackMethod: .direct, imageData: nil, imageFormat: nil,
+            fileAttachments: [RnsFileAttachment(name: "large.bin", fileURL: source)],
+            audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil)
+
+        if case .queued(let hash, _) = outcome {
+            XCTAssertEqual(hash, "")
+        } else {
+            XCTFail("expected .queued, got \(outcome)")
+        }
+        await fulfillment(of: [replayed], timeout: 5)
+        let state = node.snapshot()
+        XCTAssertEqual(state.starts, 1, "the healthy node must not be restarted")
+        XCTAssertGreaterThan(state.stagedLength, UInt64(16 * 1024 * 1024))
+        XCTAssertEqual(state.replayed.count, 1)
+        XCTAssertNotNil(state.sendId)
+        XCTAssertEqual(state.replayed.first?.sendId, state.sendId, "replay must retain the stable sendId")
+        XCTAssertEqual(state.fallback, "direct")
+        XCTAssertEqual(state.replayed.first?.failureFallbackMethod, "direct")
+        XCTAssertTrue(queue.pending().isEmpty, "confirmed replay must drain the durable queue")
+    }
+
+    /// Admission captures the app-side source identity even when the NE is down
+    /// (nil reply), and the live request carries the same identity.
+    func testAdmissionCapturesSourceIdentityWhenNEDown() async throws {
+        let identity = String(repeating: "a", count: 64)
+        let queue = OutboxQueue(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var seenSource: String?
+        let backend = makeBackend(send: { wire in
+            if let request = try? ProxyIPC.decodeRequest(wire),
+               case .lxmfSend(_, _, _, _, _, _, let source) = request {
+                seenSource = source
+            }
+            return nil
+        }, outboxQueue: queue, sourceIdentityHashHexProvider: { identity })
+        let outcome = try await backend.sendLxmfMessage(
+            destHashHex: "aa", content: "hi", method: .propagated,
+            failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
+            fileAttachments: nil, audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil)
+        XCTAssertEqual(seenSource, identity, "live request must carry the originating identity")
+        if case .queued = outcome {
+        } else {
+            XCTFail("NE down must queue durably: \(outcome)")
+        }
+        XCTAssertEqual(queue.pending().first?.sourceIdentityHashHex, identity,
+                       "admission must stamp the app-side identity, not the NE's cached localInfo")
+    }
+
+    /// Reaction admission is identity-scoped too (inline fieldsData path).
+    func testReactionAdmissionCapturesSourceIdentity() async throws {
+        let identity = String(repeating: "b", count: 64)
+        let queue = OutboxQueue(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let backend = makeBackend(send: { _ in nil }, outboxQueue: queue,
+                                  sourceIdentityHashHexProvider: { identity })
+        let outcome = try await backend.sendReaction(
+            destHashHex: "aa", targetMessageHashHex: String(repeating: "0", count: 64), emoji: "👍")
+        if case .queued = outcome {
+        } else {
+            XCTFail("reaction with NE down must queue durably: \(outcome)")
+        }
+        XCTAssertEqual(queue.pending().first?.sourceIdentityHashHex, identity)
+    }
+
+    func testDurableAdmissionFailureIsNotReportedAsQueued() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("outbox")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let backend = makeBackend(send: { _ in nil }, outboxQueue: OutboxQueue(fileURL: url))
+
+        let outcome = try await backend.sendLxmfMessage(
+            destHashHex: "aa", content: "hi", method: .propagated,
+            failureFallbackMethod: nil, imageData: nil, imageFormat: nil,
+            fileAttachments: nil, audioAttachment: nil, iconAppearance: nil,
+            replyToMessageHashHex: nil, replyQuotedContent: nil, extraFields: nil)
+
+        if case .other = outcome {
+            // The failed durable append is surfaced as a send failure.
+        } else {
+            XCTFail("durable admission failure must not be reported as queued: \(outcome)")
+        }
     }
 }
